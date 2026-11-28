@@ -55,6 +55,23 @@ public final class DateUtils {
     private static final java.util.TimeZone TIMEZONE_GMT = java.util.TimeZone.getTimeZone("GMT");
 
     /**
+     * Indicates if a modification date can be used as a strong validator (RFC 9110 section
+     * 8.8.2.2): it must be at least one second older than the reference date, generally the date of
+     * the message that carries it, otherwise the representation may still change within the same
+     * second without the date changing.
+     *
+     * @param modificationDate The modification date (a "Last-Modified" value).
+     * @param referenceDate The date of the message ("Date" value).
+     * @return True if both dates are known and the modification date is at least one second before
+     *     the reference date.
+     */
+    public static boolean isStrong(final Date modificationDate, final Date referenceDate) {
+        return modificationDate != null
+                && referenceDate != null
+                && referenceDate.getTime() - modificationDate.getTime() >= 1000;
+    }
+
+    /**
      * Compares two date with a precision of one second.
      *
      * @param baseDate The base date

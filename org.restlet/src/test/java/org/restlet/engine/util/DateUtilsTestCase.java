@@ -9,6 +9,7 @@
 package org.restlet.engine.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Calendar;
@@ -111,5 +112,25 @@ class DateUtilsTestCase {
         assertTrue(yesterday.before(DateUtils.unmodifiable(now)));
         assertTrue(DateUtils.unmodifiable(yesterday).before(DateUtils.unmodifiable(now)));
         assertTrue(DateUtils.unmodifiable(yesterday).before(now));
+    }
+
+    @Test
+    void isStrong_requiresTheReferenceToBeAtLeastOneSecondLater() {
+        Date modified = new Date(1_700_000_000_000L);
+
+        assertFalse(DateUtils.isStrong(modified, new Date(modified.getTime())));
+        assertFalse(DateUtils.isStrong(modified, new Date(modified.getTime() + 999)));
+        assertTrue(DateUtils.isStrong(modified, new Date(modified.getTime() + 1000)));
+        assertTrue(DateUtils.isStrong(modified, new Date(modified.getTime() + 3_600_000L)));
+        assertFalse(DateUtils.isStrong(modified, new Date(modified.getTime() - 5000)));
+    }
+
+    @Test
+    void isStrong_withoutADate_isNotStrong() {
+        Date date = new Date();
+
+        assertFalse(DateUtils.isStrong(null, date));
+        assertFalse(DateUtils.isStrong(date, null));
+        assertFalse(DateUtils.isStrong(null, null));
     }
 }
