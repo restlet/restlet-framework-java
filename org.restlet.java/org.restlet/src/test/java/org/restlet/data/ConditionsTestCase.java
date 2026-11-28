@@ -117,6 +117,24 @@ class ConditionsTestCase {
         assertEquals(Status.SUCCESS_OK, conditions.getRangeStatus(null, date));
     }
 
+    /** RFC 9110 section 13.1.5: an {@code If-Range} date is honoured only if it is strong. */
+    @Test
+    void getRangeStatus_recentlyModified_dateIsWeakAndNeverMatches() {
+        Date justNow = new Date();
+        Conditions conditions = new Conditions();
+        conditions.setRangeDate(justNow);
+        assertEquals(
+                Status.CLIENT_ERROR_PRECONDITION_FAILED, conditions.getRangeStatus(null, justNow));
+    }
+
+    @Test
+    void getRangeStatus_modifiedSeveralSecondsAgo_dateIsStrongAndMatches() {
+        Date earlier = new Date(System.currentTimeMillis() - 3_600_000L);
+        Conditions conditions = new Conditions();
+        conditions.setRangeDate(earlier);
+        assertEquals(Status.SUCCESS_OK, conditions.getRangeStatus(null, earlier));
+    }
+
     @Test
     void getRangeStatus_noConditionsSet_returnsPreconditionFailed() {
         Conditions conditions = new Conditions();

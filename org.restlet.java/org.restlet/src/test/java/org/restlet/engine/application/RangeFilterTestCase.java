@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Date;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -316,6 +317,37 @@ class RangeFilterTestCase {
     void afterHandle_rangeOnGet_stillGivesPartialContent() {
         Response response = successResponse(Method.GET, new StringRepresentation("0123456789"));
         response.getRequest().getRanges().add(new Range(0, 4));
+
+        filter.afterHandle(response.getRequest(), response);
+
+        assertEquals(Status.SUCCESS_PARTIAL_CONTENT, response.getStatus());
+    }
+
+    /**
+     * RFC 9110 section 13.1.5: a weak {@code If-Range} date is ignored, the whole entity is sent.
+     */
+    @Test
+    void afterHandle_ifRangeDateOfARecentModification_servesTheWholeEntity() {
+        Date justNow = new Date();
+        StringRepresentation entity = new StringRepresentation("0123456789");
+        entity.setModificationDate(justNow);
+        Response response = successResponse(Method.GET, entity);
+        response.getRequest().getRanges().add(new Range(0, 4));
+        response.getRequest().getConditions().setRangeDate(justNow);
+
+        filter.afterHandle(response.getRequest(), response);
+
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+    }
+
+    @Test
+    void afterHandle_ifRangeDateOfAnOldModification_givesPartialContent() {
+        Date earlier = new Date(System.currentTimeMillis() - 3_600_000L);
+        StringRepresentation entity = new StringRepresentation("0123456789");
+        entity.setModificationDate(earlier);
+        Response response = successResponse(Method.GET, entity);
+        response.getRequest().getRanges().add(new Range(0, 4));
+        response.getRequest().getConditions().setRangeDate(earlier);
 
         filter.afterHandle(response.getRequest(), response);
 
