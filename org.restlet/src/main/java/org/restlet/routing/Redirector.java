@@ -24,9 +24,9 @@ import org.restlet.util.Resolver;
 /**
  * Rewrites URIs then redirects the call or the client to a new destination. There are various
  * redirection modes that you can choose from: client-side redirections ({@link #MODE_CLIENT_FOUND},
- * {@link #MODE_CLIENT_PERMANENT}, {@link #MODE_CLIENT_SEE_OTHER}, {@link #MODE_CLIENT_TEMPORARY})
- * or server-side redirections, similar to a reverse proxy ( {@link #MODE_SERVER_OUTBOUND} and
- * {@link #MODE_SERVER_INBOUND}).<br>
+ * {@link #MODE_CLIENT_PERMANENT}, {@link #MODE_CLIENT_PERMANENT_STRICT}, {@link
+ * #MODE_CLIENT_SEE_OTHER}, {@link #MODE_CLIENT_TEMPORARY}) or server-side redirections, similar to
+ * a reverse proxy ( {@link #MODE_SERVER_OUTBOUND} and {@link #MODE_SERVER_INBOUND}).<br>
  * <br>
  * When setting the redirection URIs, you can also use special URI variables to reuse most
  * properties from the original request as well as URI template variables. For a complete list of
@@ -59,10 +59,23 @@ public class Redirector extends Restlet {
      * In this mode, the client is permanently redirected to the URI generated from the target URI
      * pattern, using the {@link Status#REDIRECTION_PERMANENT} status. Note: this is a client-side
      * redirection.<br>
+     * <br>
+     * With the 301 status, a user agent may change the method of the new request (a POST can become
+     * a GET): use {@link #MODE_CLIENT_PERMANENT_STRICT} to keep it.
      *
      * @see Status#REDIRECTION_PERMANENT
      */
     public static final int MODE_CLIENT_PERMANENT = 1;
+
+    /**
+     * In this mode, the client is permanently redirected to the URI generated from the target URI
+     * pattern, using the {@link Status#REDIRECTION_PERMANENT_STRICT} status (308): the client must
+     * repeat the request to the new URI with the same method and content, unlike with {@link
+     * #MODE_CLIENT_PERMANENT}. Note: this is a client-side redirection.<br>
+     *
+     * @see Status#REDIRECTION_PERMANENT_STRICT
+     */
+    public static final int MODE_CLIENT_PERMANENT_STRICT = 5;
 
     /**
      * In this mode, the client is simply redirected to the URI generated from the target URI
@@ -258,6 +271,18 @@ public class Redirector extends Restlet {
                 }
 
                 response.redirectPermanent(targetRef);
+                break;
+
+            case MODE_CLIENT_PERMANENT_STRICT:
+                if (request.isLoggable()) {
+                    getLogger()
+                            .fine(
+                                    () ->
+                                            "Permanently redirecting client, same method, to: "
+                                                    + targetRef);
+                }
+
+                response.redirectPermanentStrict(targetRef);
                 break;
 
             case MODE_CLIENT_FOUND:

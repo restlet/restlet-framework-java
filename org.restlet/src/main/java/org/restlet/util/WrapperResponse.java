@@ -253,8 +253,8 @@ public class WrapperResponse extends Response {
     }
 
     /**
-     * Permanently redirects the client to a target URI. The client is expected to reuse the same
-     * method for the new request.
+     * Permanently redirects the client to a target URI (301). A user agent may change the method of
+     * the new request: see {@link #redirectPermanentStrict(Reference)}.
      *
      * @param targetRef The target URI reference.
      */
@@ -264,14 +264,36 @@ public class WrapperResponse extends Response {
     }
 
     /**
-     * Permanently redirects the client to a target URI. The client is expected to reuse the same
-     * method for the new request.
+     * Permanently redirects the client to a target URI (301). A user agent may change the method of
+     * the new request: see {@link #redirectPermanentStrict(String)}.
      *
      * @param targetUri The target URI.
      */
     @Override
     public void redirectPermanent(String targetUri) {
         getWrappedResponse().redirectPermanent(targetUri);
+    }
+
+    /**
+     * Permanently redirects the client to a target URI (308). The client must repeat the request to
+     * the new URI with the same method and content.
+     *
+     * @param targetRef The target URI reference.
+     */
+    @Override
+    public void redirectPermanentStrict(Reference targetRef) {
+        getWrappedResponse().redirectPermanentStrict(targetRef);
+    }
+
+    /**
+     * Permanently redirects the client to a target URI (308). The client must repeat the request to
+     * the new URI with the same method and content.
+     *
+     * @param targetUri The target URI.
+     */
+    @Override
+    public void redirectPermanentStrict(String targetUri) {
+        getWrappedResponse().redirectPermanentStrict(targetUri);
     }
 
     /**

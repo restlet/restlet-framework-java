@@ -552,8 +552,9 @@ public class Response extends Message {
     }
 
     /**
-     * Permanently redirects the client to a target URI. The client is expected to reuse the same
-     * method for the new request.
+     * Permanently redirects the client to a target URI (301). A user agent may change the method of
+     * the new request, for example a POST into a GET: use {@link
+     * #redirectPermanentStrict(Reference)} to have the same method reused.
      *
      * @param targetRef The target URI reference.
      */
@@ -563,8 +564,9 @@ public class Response extends Message {
     }
 
     /**
-     * Permanently redirects the client to a target URI. The client is expected to reuse the same
-     * method for the new request.<br>
+     * Permanently redirects the client to a target URI (301). A user agent may change the method of
+     * the new request, for example a POST into a GET: use {@link #redirectPermanentStrict(String)}
+     * to have the same method reused.<br>
      * <br>
      * If you pass a relative target URI, it will be resolved with the current base reference of the
      * request's resource reference (see {@link Request#getResourceRef()} and {@link
@@ -575,6 +577,36 @@ public class Response extends Message {
     public void redirectPermanent(String targetUri) {
         setLocationRef(targetUri);
         setStatus(Status.REDIRECTION_PERMANENT);
+    }
+
+    /**
+     * Permanently redirects the client to a target URI (308). The client must repeat the request to
+     * the new URI with the same method and content, unlike with {@link
+     * #redirectPermanent(Reference)}.
+     *
+     * @param targetRef The target URI reference.
+     * @see Status#REDIRECTION_PERMANENT_STRICT
+     */
+    public void redirectPermanentStrict(Reference targetRef) {
+        setLocationRef(targetRef);
+        setStatus(Status.REDIRECTION_PERMANENT_STRICT);
+    }
+
+    /**
+     * Permanently redirects the client to a target URI (308). The client must repeat the request to
+     * the new URI with the same method and content, unlike with {@link #redirectPermanent(String)}.
+     * <br>
+     * <br>
+     * If you pass a relative target URI, it will be resolved with the current base reference of the
+     * request's resource reference (see {@link Request#getResourceRef()} and {@link
+     * Reference#getBaseRef()}.
+     *
+     * @param targetUri The target URI.
+     * @see Status#REDIRECTION_PERMANENT_STRICT
+     */
+    public void redirectPermanentStrict(String targetUri) {
+        setLocationRef(targetUri);
+        setStatus(Status.REDIRECTION_PERMANENT_STRICT);
     }
 
     /**
