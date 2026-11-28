@@ -103,6 +103,10 @@ Changes log
           first scope outermost. `McpRequestContext.transportResponse()` gives the transport
           response.
     - Bugs fixed
+        - An "If-Range" header carrying a date is now honoured only if that date is a strong
+          validator, as RFC 9110 section 13.1.5 requires: a "Last-Modified" less than one second
+          older than the response is weak, so the range is ignored and the whole entity is sent
+          instead of a partial content (#1742).
         - A HEAD request answered 304 (Not Modified) now carries the same headers as the GET
           request: the validators and caching headers only, not the other entity headers such as
           `Content-Type` and `Last-Modified` (RFC 9110, section 15.4.5) (#1738).
