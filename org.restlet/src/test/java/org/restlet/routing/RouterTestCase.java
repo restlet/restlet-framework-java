@@ -398,4 +398,15 @@ class RouterTestCase {
         router.handle(request, response);
         return response.getEntityAsText();
     }
+
+    @Test
+    void redirectPermanentStrict_attachesRedirectorWithPermanentStrictMode() {
+        Router router = new Router(new Context());
+
+        TemplateRoute route = router.redirectPermanentStrict("/old", "/new");
+
+        assertTrue(route.getNext() instanceof Redirector);
+        assertEquals(
+                Redirector.MODE_CLIENT_PERMANENT_STRICT, ((Redirector) route.getNext()).getMode());
+    }
 }

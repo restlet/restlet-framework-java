@@ -33,6 +33,12 @@ Changes log
           stricter than `SunX509` on unusual chains: set the trust manager algorithm to `SunX509`
           to get the previous behavior.
     - Enhancements
+        - `Redirector.MODE_CLIENT_PERMANENT_STRICT` answers 308 (Permanent Redirect), which makes
+          the client repeat the request with the same method and content, unlike
+          `MODE_CLIENT_PERMANENT` (301) that lets a user agent turn a POST into a GET. It comes with
+          `Response.redirectPermanentStrict(...)`, `ServerResource.redirectPermanentStrict(...)` and
+          `Router.redirectPermanentStrict(...)`. The Javadoc of the 301 helpers no longer promises
+          that the method is kept (#1746).
         - `McpServerAdapter.setJsonMapper` and `McpClientAdapter.setJsonMapper` (for the
           2026-07-28 client) let the application supply the JSON mapper of the MCP messages, the
           SDK's Jackson 3 one by default (#1705).
