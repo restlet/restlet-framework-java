@@ -590,8 +590,9 @@ public class Router extends Restlet {
 	}
 
 	/**
-	 * Attaches a permanent redirection to this router based on a given URI pattern.
-	 * The client is expected to reuse the same method for the new request.
+	 * Attaches a permanent redirection (301) to this router based on a given URI
+	 * pattern. A user agent may change the method of the new request: see
+	 * {@link #redirectPermanentStrict(String, String)}.
 	 * 
 	 * @param pathTemplate The URI path template that must match the relative part
 	 *                     of the resource URI.
@@ -600,6 +601,21 @@ public class Router extends Restlet {
 	 */
 	public TemplateRoute redirectPermanent(String pathTemplate, String targetUri) {
 		return attach(pathTemplate, new Redirector(getContext(), targetUri, Redirector.MODE_CLIENT_PERMANENT));
+	}
+
+	/**
+	 * Attaches a permanent redirection (308) to this router based on a given URI
+	 * pattern. The client must repeat the request to the new URI with the same
+	 * method and content.
+	 * 
+	 * @param pathTemplate The URI path template that must match the relative part
+	 *                     of the resource URI.
+	 * @param targetUri    The target URI.
+	 * @return The created route.
+	 */
+	public TemplateRoute redirectPermanentStrict(String pathTemplate, String targetUri) {
+		return attach(pathTemplate,
+				new Redirector(getContext(), targetUri, Redirector.MODE_CLIENT_PERMANENT_STRICT));
 	}
 
 	/**
