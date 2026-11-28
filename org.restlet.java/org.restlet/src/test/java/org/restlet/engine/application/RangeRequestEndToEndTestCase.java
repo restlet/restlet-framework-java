@@ -17,6 +17,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.util.Date;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import org.restlet.Server;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
+import org.restlet.engine.util.DateUtils;
 import org.restlet.representation.StringRepresentation;
 
 /**
@@ -48,6 +50,9 @@ class RangeRequestEndToEndTestCase {
 
     private URI uri;
 
+    /** Modification date of the served entity, null for none. */
+    private volatile Date modified;
+
     @BeforeEach
     void setUpEach() throws Exception {
         component = new Component();
@@ -61,9 +66,11 @@ class RangeRequestEndToEndTestCase {
                                 return new Restlet() {
                                     @Override
                                     public void handle(Request request, Response response) {
-                                        response.setEntity(
+                                        StringRepresentation entity =
                                                 new StringRepresentation(
-                                                        BODY, MediaType.TEXT_PLAIN));
+                                                        BODY, MediaType.TEXT_PLAIN);
+                                        entity.setModificationDate(modified);
+                                        response.setEntity(entity);
                                     }
                                 };
                             }
@@ -192,5 +199,38 @@ class RangeRequestEndToEndTestCase {
     @Test
     void get_withRange_stillReturnsPartialContent() throws Exception {
         assertPartial("bytes=0-3", "0123", "bytes 0-3/10");
+    }
+
+    private HttpResponse<String> getIfRange(Date ifRange) throws Exception {
+        HttpRequest request =
+                HttpRequest.newBuilder(uri)
+                        .GET()
+                        .header("Range", "bytes=0-3")
+                        .header("If-Range", DateUtils.format(ifRange))
+                        .build();
+        return client.send(request, BodyHandlers.ofString());
+    }
+
+    /** RFC 9110 section 13.1.5: an {@code If-Range} date that is not strong is ignored (#1742). */
+    @Test
+    void ifRangeDate_ofARecentModification_returnsTheWholeEntity() throws Exception {
+        modified = new Date();
+
+        HttpResponse<String> response = getIfRange(modified);
+
+        assertEquals(200, response.statusCode());
+        assertEquals(BODY, response.body());
+        assertEquals(null, header(response, "Content-Range"));
+    }
+
+    @Test
+    void ifRangeDate_ofAnOldModification_returnsPartialContent() throws Exception {
+        modified = new Date(System.currentTimeMillis() - 3_600_000L);
+
+        HttpResponse<String> response = getIfRange(modified);
+
+        assertEquals(206, response.statusCode());
+        assertEquals("0123", response.body());
+        assertEquals("bytes 0-3/10", header(response, "Content-Range"));
     }
 }
