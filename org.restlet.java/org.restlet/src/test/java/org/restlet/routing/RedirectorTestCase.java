@@ -123,4 +123,19 @@ class RedirectorTestCase {
         assertEquals(List.of("http://backend/a/c/d"), seen);
         assertEquals("http://localhost/old", request.getResourceRef().toString());
     }
+
+    /** #1746: 308 keeps the method of the request, unlike 301. */
+    @Test
+    void handle_clientPermanentStrictMode_redirectsWith308() {
+        Redirector redirector =
+                new Redirector(new Context(), "/new", Redirector.MODE_CLIENT_PERMANENT_STRICT);
+        Request request = new Request(Method.POST, "http://localhost/old");
+        Response response = new Response(request);
+
+        redirector.handle(request, response);
+
+        assertEquals(Status.REDIRECTION_PERMANENT_STRICT, response.getStatus());
+        assertEquals("http://localhost/new", response.getLocationRef().getTargetRef().toString());
+        assertEquals(Method.POST, request.getMethod());
+    }
 }
