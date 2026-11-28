@@ -488,4 +488,23 @@ class ServerResourceTestCase {
 
         assertEquals(callback, resource.getOnSent());
     }
+
+    @Test
+    void redirectPermanentStrict_withStringUri_setsLocationAnd308() {
+        EchoServerResource resource = createInitializedResource(Method.GET);
+
+        resource.redirectPermanentStrict("http://localhost/target");
+
+        assertEquals(Status.REDIRECTION_PERMANENT_STRICT, resource.getStatus());
+        assertEquals("http://localhost/target", resource.getLocationRef().toString());
+    }
+
+    @Test
+    void redirectPermanentStrict_withReference_setsLocationAnd308() {
+        EchoServerResource resource = createInitializedResource(Method.GET);
+
+        resource.redirectPermanentStrict(new org.restlet.data.Reference("http://localhost/target"));
+
+        assertEquals(Status.REDIRECTION_PERMANENT_STRICT, resource.getStatus());
+    }
 }

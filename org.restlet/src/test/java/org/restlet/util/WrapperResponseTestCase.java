@@ -138,6 +138,12 @@ class WrapperResponseTestCase {
         wrapper.redirectPermanent(new Reference("http://localhost/permanent2"));
         assertEquals(Status.REDIRECTION_PERMANENT, wrapped.getStatus());
 
+        wrapper.redirectPermanentStrict("http://localhost/strict");
+        assertEquals(Status.REDIRECTION_PERMANENT_STRICT, wrapped.getStatus());
+
+        wrapper.redirectPermanentStrict(new Reference("http://localhost/strict2"));
+        assertEquals(Status.REDIRECTION_PERMANENT_STRICT, wrapped.getStatus());
+
         wrapper.redirectSeeOther("http://localhost/other");
         assertEquals(Status.REDIRECTION_SEE_OTHER, wrapped.getStatus());
 
