@@ -82,7 +82,11 @@ public final class Conditions {
      * updates within the same second could not be told apart.<br>
      * <br>
      * Note that {@code new Tag(String)} creates a weak tag, which never matches an "If-Match"
-     * condition.
+     * condition.<br>
+     * <br>
+     * The date rule compares the modification date with the {@link Response#getDate() date of the
+     * response}. If the origin server sent an invalid "Date" header, the time of reception is used
+     * (RFC 9110 section 6.6.1), so the rule is then only as reliable as the clock of the client.
      *
      * @param read The response to the request that read the resource, with its entity.
      * @return The conditions of a request guarded against concurrent updates.
@@ -107,12 +111,8 @@ public final class Conditions {
             return result;
         }
 
-        Date modified = entity.getModificationDate();
-        Date responseDate = read.getDate();
-
-        if (modified != null
-                && responseDate != null
-                && responseDate.getTime() - modified.getTime() >= 1000) {
+        if (DateUtils.isStrong(entity.getModificationDate(), read.getDate())) {
+            Date modified = entity.getModificationDate();
             result.setUnmodifiedSince(modified);
             return result;
         }
@@ -230,7 +230,12 @@ public final class Conditions {
     }
 
     /**
-     * Returns the range conditional status of an entity.
+     * Returns the range conditional status of an entity.<br>
+     * <br>
+     * RFC 9110 section 13.1.5: a tag must match with the strong comparison, and a date is honoured
+     * only if it is a strong validator, that is if the modification date is at least one second
+     * older than the response (section 8.8.2.2). A modification date that recent never satisfies
+     * the condition, so the range is ignored and the whole entity is sent.
      *
      * @param tag The tag of the entity.
      * @param modificationDate The modification date of the entity.
@@ -249,8 +254,11 @@ public final class Conditions {
 
         } else if (getRangeDate() != null
                 && modificationDate != null
-                && DateUtils.equals(getRangeDate(), modificationDate)) {
-            // The dates of the headers have a precision of one second
+                && DateUtils.equals(getRangeDate(), modificationDate)
+                && DateUtils.isStrong(modificationDate, new Date())) {
+            // The dates of the headers have a precision of one second. RFC 9110 section 13.1.5: a
+            // date is honoured only if it is a strong validator (section 8.8.2.2). The "Date" of
+            // the response is written after this test and cannot be earlier than now.
             result = Status.SUCCESS_OK;
         }
 
