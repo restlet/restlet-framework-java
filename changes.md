@@ -1,8 +1,6 @@
 Changes log
 ===========
 
-
-
 - 3.0 Milestone 3 (month-day-2026)
     - Breaking changes
         - `CacheDirective` no longer has the `digit` attribute: `isDigit()`, `setDigit(boolean)` and
@@ -46,6 +44,12 @@ Changes log
           with a "Certificate chaining error". The `PKIX` validation is the standard one, and
           stricter than `SunX509` on unusual chains: set the trust manager algorithm to `SunX509`
           to get the previous behavior.
+        - `GrpcClientAdapter` now uses TLS unless `setPlaintext(true)` is set, instead of failing to
+          start with `UnsupportedOperationException`. TLS requires a borrowed HTTPS client, and
+          plaintext a borrowed HTTP client, both of the core Netty connector. Targets are
+          validated at start: a port between 1 and 65535 is required, IPv6 hosts must be
+          bracketed and without zone, other hosts must be ASCII host names, and user information
+          and percent-encoding are refused.
     - Enhancements
         - `Redirector.MODE_CLIENT_PERMANENT_STRICT` answers 308 (Permanent Redirect), which makes
           the client repeat the request with the same method and content, unlike
@@ -134,6 +138,18 @@ Changes log
           application context around them (`ScopedValue`s, `ThreadLocal`s, MDC, tracing), the
           first scope outermost. `McpRequestContext.transportResponse()` gives the transport
           response.
+        - The gRPC extension supports TLS. `GrpcClientAdapter` sends calls through its borrowed
+          HTTPS client, which negotiates HTTP/2 with ALPN, resolves the target and checks the
+          server certificate against the target's host name, also sent with SNI. TLS settings
+          (trust store, "hostnameVerification", "sslContextFactory", ...) and HTTPS proxy are the
+          client's.
+          `GrpcServerAdapter` serves calls on an HTTPS listener negotiating HTTP/2 with ALPN. Both
+          adapters report the transport security level, so call credentials requiring privacy and
+          integrity can be used; the client reports no security when "hostnameVerification" is
+          off, since the peer is then not authenticated. The client's TLS settings must not change
+          while the adapter is started, and plaintext calls must not go through an HTTP forward
+          proxy.
+
     - Bugs fixed
         - A request whose preconditions fail ("If-Match", "If-None-Match"...) with a method that the
           resource does not support is now answered 405 (Method Not Allowed) with the "Allow"
@@ -189,26 +205,6 @@ Changes log
           an incoming `+json` entity was not converted, and a `+json` response was left to another
           converter (such as JAXB) when it scored higher than the 0.5 given by Jackson. A custom
           converter that won for these media types may now lose to the JSON converters.
-    - Breaking changes
-        - `GrpcClientAdapter` now uses TLS unless `setPlaintext(true)` is set, instead of failing to
-          start with `UnsupportedOperationException`. TLS requires a borrowed HTTPS client, and
-          plaintext a borrowed HTTP client, both of the core Netty connector. Targets are
-          validated at start: a port between 1 and 65535 is required, IPv6 hosts must be
-          bracketed and without zone, other hosts must be ASCII host names, and user information
-          and percent-encoding are refused.
-    - Enhancements
-        - The gRPC extension supports TLS. `GrpcClientAdapter` sends calls through its borrowed
-          HTTPS client, which negotiates HTTP/2 with ALPN, resolves the target and checks the
-          server certificate against the target's host name, also sent with SNI. TLS settings
-          (trust store, "hostnameVerification", "sslContextFactory", ...) and HTTPS proxy are the
-          client's.
-          `GrpcServerAdapter` serves calls on an HTTPS listener negotiating HTTP/2 with ALPN. Both
-          adapters report the transport security level, so call credentials requiring privacy and
-          integrity can be used; the client reports no security when "hostnameVerification" is
-          off, since the peer is then not authenticated. The client's TLS settings must not change
-          while the adapter is started, and plaintext calls must not go through an HTTP forward
-          proxy.
-    - Bugs fixed
         - The gRPC client dropped the metadata having a standard HTTP header name, such as the
           "authorization" bearer token of call credentials: it is now sent as is, repeated values
           included, except "host", "proxy-authorization", "content-type", "content-encoding" and
