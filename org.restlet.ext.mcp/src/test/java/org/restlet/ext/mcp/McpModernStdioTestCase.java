@@ -351,28 +351,12 @@ class McpModernStdioTestCase {
         assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
     }
 
-    /** A clean end of the input is not a warning, but an error on it is. */
+    /** A clean end of the input is not a warning. */
     @Test
-    void onlyAnInputErrorIsLoggedAsAWarning() throws Exception {
-        java.util.logging.Logger root = java.util.logging.Logger.getLogger("");
+    void aCleanEndOfInputIsNotLoggedAsAWarning() throws Exception {
         List<java.util.logging.LogRecord> warnings = new CopyOnWriteArrayList<>();
-        java.util.logging.Handler handler =
-                new java.util.logging.Handler() {
-                    @Override
-                    public void publish(java.util.logging.LogRecord record) {
-                        if (record.getLevel().intValue()
-                                        >= java.util.logging.Level.WARNING.intValue()
-                                && String.valueOf(record.getMessage()).contains("MCP STDIO")) {
-                            warnings.add(record);
-                        }
-                    }
-
-                    @Override
-                    public void flush() {}
-
-                    @Override
-                    public void close() {}
-                };
+        java.util.logging.Logger root = java.util.logging.Logger.getLogger("");
+        java.util.logging.Handler handler = warningsOfTheConnector(warnings);
         root.addHandler(handler);
         try {
             toServer.close();
@@ -381,6 +365,45 @@ class McpModernStdioTestCase {
         } finally {
             root.removeHandler(handler);
         }
+    }
+
+    /**
+     * The control of the test above: the same handler does capture the warning of an error on the
+     * input, so an empty capture is not a handler that sees nothing.
+     */
+    @Test
+    void anErrorOnTheInputIsLoggedAsAWarning() throws Exception {
+        List<java.util.logging.LogRecord> warnings = new CopyOnWriteArrayList<>();
+        java.util.logging.Logger root = java.util.logging.Logger.getLogger("");
+        java.util.logging.Handler handler = warningsOfTheConnector(warnings);
+        root.addHandler(handler);
+        try {
+            requestPipe.source().close();
+            assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+            assertEquals(1, warnings.size(), warnings.toString());
+        } finally {
+            root.removeHandler(handler);
+        }
+    }
+
+    /** A handler that keeps the warnings and worse of the STDIO connector. */
+    private static java.util.logging.Handler warningsOfTheConnector(
+            List<java.util.logging.LogRecord> warnings) {
+        return new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getLevel().intValue() >= java.util.logging.Level.WARNING.intValue()
+                        && String.valueOf(record.getMessage()).contains("MCP STDIO")) {
+                    warnings.add(record);
+                }
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
     }
 
     /** An error on the input is a fault: what is in flight is aborted, and gets no answer. */
