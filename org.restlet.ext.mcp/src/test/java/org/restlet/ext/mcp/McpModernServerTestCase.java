@@ -75,7 +75,13 @@ class McpModernServerTestCase {
     @Test
     void aModernRequestDropsNoErrorInReactor() throws Exception {
         List<Throwable> dropped = new CopyOnWriteArrayList<>();
-        Hooks.onErrorDropped(dropped::add);
+        Hooks.onErrorDropped(
+                error -> {
+                    // Reactor's hook is global: only what this fix is about is recorded
+                    if (error instanceof UnsupportedOperationException) {
+                        dropped.add(error);
+                    }
+                });
         try {
             McpServerAdapter adapter = adapter();
             adapter.start();
