@@ -141,4 +141,38 @@ class TagTestCase {
         assertTrue(tags.contains(new Tag("1", false)));
         assertFalse(tags.contains(WEAK_1));
     }
+
+    /**
+     * RFC 9110 section 8.8.3: an entity tag is strong unless it carries the "W/" prefix (#1694).
+     */
+    @Test
+    void newTag_isStrongByDefault() {
+        assertFalse(new Tag("v1").isWeak());
+        assertFalse(new Tag().isWeak());
+        assertEquals("\"v1\"", new Tag("v1").format());
+        assertTrue(new Tag("v1").strongMatch(new Tag("v1")));
+    }
+
+    @Test
+    void explicitWeakness_isKept() {
+        assertTrue(new Tag("v1", true).isWeak());
+        assertFalse(new Tag("v1", false).isWeak());
+        assertEquals("W/\"v1\"", new Tag("v1", true).format());
+    }
+
+    @Test
+    void factories_createStrongAndWeakTags() {
+        assertFalse(Tag.strong("v1").isWeak());
+        assertTrue(Tag.weak("v1").isWeak());
+        assertEquals(new Tag("v1", false), Tag.strong("v1"));
+        assertEquals(new Tag("v1", true), Tag.weak("v1"));
+        assertFalse(Tag.strong("v1").strongMatch(Tag.weak("v1")));
+        assertTrue(Tag.strong("v1").weakMatch(Tag.weak("v1")));
+    }
+
+    @Test
+    void parse_andFormat_roundTripWithTheDefaultTag() {
+        assertEquals(new Tag("v1"), Tag.parse(new Tag("v1").format()));
+        assertEquals(Tag.weak("v1"), Tag.parse(Tag.weak("v1").format()));
+    }
 }

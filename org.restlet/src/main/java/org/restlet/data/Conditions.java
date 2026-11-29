@@ -22,11 +22,10 @@ import org.restlet.representation.RepresentationInfo;
  * <br>
  * The entity tags are compared as RFC 9110 section 13.1 requires: "If-Match" and "If-Range" use the
  * strong comparison ({@link Tag#strongMatch(Tag)}, a weak tag never matches), "If-None-Match" uses
- * the weak comparison ({@link Tag#weakMatch(Tag)}). Note that {@code new Tag(String)} creates a
- * <b>weak</b> tag: use {@code new Tag(String, false)} for a resource that clients must be able to
- * update with "If-Match" or to resume with "If-Range". The dates have a precision of one second,
- * and an "If-Modified-Since" date later than the current time is ignored (RFC 2616 section 14.25,
- * kept although RFC 9110 does not require it).
+ * the weak comparison ({@link Tag#weakMatch(Tag)}). A tag created with {@code new Tag(String)} is
+ * strong; a weak tag ({@link Tag#weak(String)}) never matches an "If-Match" or "If-Range"
+ * condition. The dates have a precision of one second, and an "If-Modified-Since" date later than
+ * the current time is ignored (RFC 2616 section 14.25, kept although RFC 9110 does not require it).
  *
  * @see <a href= "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.24" >If-Match</a>
  * @see <a href= "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.25"
@@ -80,8 +79,7 @@ public final class Conditions {
      * least one second after the modification date (RFC 9110 section 8.8.2.2), otherwise two
      * updates within the same second could not be told apart.<br>
      * <br>
-     * Note that {@code new Tag(String)} creates a weak tag, which never matches an "If-Match"
-     * condition.<br>
+     * Note that a weak tag ({@link Tag#weak(String)}) never matches an "If-Match" condition.<br>
      * <br>
      * The date rule compares the modification date with the {@link Response#getDate() date of the
      * response}. If the origin server sent an invalid "Date" header, the time of reception is used

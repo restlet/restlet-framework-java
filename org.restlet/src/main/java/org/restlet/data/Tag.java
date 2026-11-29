@@ -63,6 +63,28 @@ public final class Tag {
         return result;
     }
 
+    /**
+     * Creates a strong tag: two representations with the same strong tag are identical byte for
+     * byte.
+     *
+     * @param opaqueTag The tag value.
+     * @return A new strong tag.
+     */
+    public static Tag strong(String opaqueTag) {
+        return new Tag(opaqueTag, false);
+    }
+
+    /**
+     * Creates a weak tag: two representations with the same weak tag are only semantically
+     * equivalent. A weak tag never matches an "If-Match" or "If-Range" condition.
+     *
+     * @param opaqueTag The tag value.
+     * @return A new weak tag.
+     */
+    public static Tag weak(String opaqueTag) {
+        return new Tag(opaqueTag, true);
+    }
+
     /** The name. */
     private final String name;
 
@@ -70,20 +92,24 @@ public final class Tag {
     private final boolean weak;
 
     /**
-     * Default constructor. The opaque tag is set to null, and the weakness indicator is set to
-     * true.
+     * Default constructor. The opaque tag is set to null, and the tag is strong (RFC 9110 section
+     * 8.8.3: an entity tag is strong unless it carries the "W/" prefix).
      */
     public Tag() {
-        this(null, true);
+        this(null, false);
     }
 
     /**
-     * Constructor of weak tags.
+     * Constructor of strong tags. Use {@link #Tag(String, boolean)} or {@link #weak(String)} to
+     * create a weak tag.<br>
+     * <br>
+     * Note that before Restlet 3.0, this constructor created a <b>weak</b> tag, which never matches
+     * an "If-Match" or "If-Range" condition (strong comparison).
      *
      * @param opaqueTag The tag value.
      */
     public Tag(String opaqueTag) {
-        this(opaqueTag, true);
+        this(opaqueTag, false);
     }
 
     /**
