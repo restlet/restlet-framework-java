@@ -250,6 +250,13 @@ public abstract class ServerResource extends Resource {
      * retrieving the validators is neither a success (2xx) nor 412 (Precondition Failed): errors
      * and redirections take precedence over the preconditions.<br>
      * <br>
+     * A resource that supports the method but not GET (for example an annotated {@code @Put} only,
+     * or one that declares its methods with {@link #updateAllowedMethods()}) cannot be read, so no
+     * validator is known: the preconditions are evaluated as for a resource with no known
+     * representation ({@code If-Match} fails with 412, {@code If-None-Match} passes). To get real
+     * conditional writes on such a resource, override {@link #getInfo()} to provide the validators.
+     * <br>
+     * <br>
      * To add a precondition, override {@link #hasPreconditions()} and {@link
      * #getPreconditionStatus(RepresentationInfo)} rather than this method.
      *
@@ -266,11 +273,7 @@ public abstract class ServerResource extends Resource {
 
         RepresentationInfo resultInfo = null;
         if (existing) {
-            resultInfo = doGetInfoAndHandleErrors();
-
-            if (resultInfo != null) {
-                doConditionalHandle(resultInfo);
-            }
+            resultInfo = retrieveValidatorsAndEvaluate();
         } else {
             doConditionalHandle(resultInfo);
         }
@@ -290,6 +293,30 @@ public abstract class ServerResource extends Resource {
         }
 
         return result;
+    }
+
+    /**
+     * Retrieves the validators of the current representation of an existing resource and evaluates
+     * the preconditions against them.
+     *
+     * @return The current representation, or null if it could not be retrieved.
+     */
+    private RepresentationInfo retrieveValidatorsAndEvaluate() {
+        Status before = getStatus();
+        RepresentationInfo resultInfo = doGetInfoAndHandleErrors();
+
+        if (resultInfo != null) {
+            doConditionalHandle(resultInfo);
+        } else if (isGetNotAllowed()) {
+            // The resource supports the method but cannot be read, so no validator is known
+            // (#1753): the 405 of the missing GET does not concern this request. The
+            // preconditions are evaluated as for a resource with no known representation.
+            setStatus(before);
+            getAllowedMethods().clear();
+            doConditionalHandle((RepresentationInfo) null);
+        }
+
+        return resultInfo;
     }
 
     /**
@@ -323,6 +350,19 @@ public abstract class ServerResource extends Resource {
                 setStatus(status);
             }
         }
+    }
+
+    /**
+     * Indicates that retrieving the validators answered 405 because the resource declares that it
+     * does not support GET, for a request whose method is not GET nor HEAD.
+     *
+     * @return True if the validators cannot be retrieved for that reason.
+     */
+    private boolean isGetNotAllowed() {
+        return Status.CLIENT_ERROR_METHOD_NOT_ALLOWED.equals(getStatus())
+                && !Method.GET.equals(getMethod())
+                && !Method.HEAD.equals(getMethod())
+                && isDeclaredUnsupported(Method.GET);
     }
 
     /**

@@ -58,6 +58,15 @@ class MethodNotAllowedWireTestCase {
         }
     }
 
+    /** Annotated resource that only writes (#1753). */
+    public static class WriteOnlyResource extends ServerResource {
+
+        @Put
+        public void replace(Representation entity) {
+            // Accepted.
+        }
+    }
+
     private Server server;
 
     @BeforeEach
@@ -70,6 +79,7 @@ class MethodNotAllowedWireTestCase {
         org.restlet.routing.Router router = new org.restlet.routing.Router(context);
         router.attach("/readonly", new Finder(context, ReadOnlyResource.class));
         router.attach("/readwrite", new Finder(context, ReadWriteResource.class));
+        router.attach("/writeonly", new Finder(context, WriteOnlyResource.class));
         server = new Server(context, Protocol.HTTP, 0, router);
         server.start();
     }
@@ -120,5 +130,25 @@ class MethodNotAllowedWireTestCase {
         String response = put("/readwrite", "If-Match: \"other\"\r\n");
 
         assertTrue(response.startsWith("HTTP/1.1 412"), response);
+    }
+
+    /** The 405 of the missing GET (used to get the validators) must not hide the PUT (#1753). */
+    @Test
+    void conditionalPut_withAFailingIfMatch_toAWriteOnlyResource_answers412() throws Exception {
+        String response = put("/writeonly", "If-Match: \"other\"\r\n");
+
+        assertTrue(response.startsWith("HTTP/1.1 412"), response);
+    }
+
+    @Test
+    void conditionalPut_withIfNoneMatchAll_toAWriteOnlyResource_succeeds() throws Exception {
+        String response = put("/writeonly", "If-None-Match: *\r\n");
+
+        assertTrue(response.startsWith("HTTP/1.1 2"), response);
+    }
+
+    @Test
+    void unconditionalPut_toAWriteOnlyResource_succeeds() throws Exception {
+        assertTrue(put("/writeonly", "").startsWith("HTTP/1.1 2"));
     }
 }
