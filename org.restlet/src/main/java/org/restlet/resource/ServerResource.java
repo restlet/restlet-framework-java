@@ -11,6 +11,7 @@ package org.restlet.resource;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -321,10 +322,45 @@ public abstract class ServerResource extends Resource {
 
         if (status != null) {
             if (status.isError()) {
-                doError(status);
+                // RFC 9110 section 13.2.1: a failure that does not depend on the preconditions,
+                // such as a method that the resource does not support, takes precedence.
+                doError(
+                        isDeclaredUnsupported(getMethod())
+                                ? Status.CLIENT_ERROR_METHOD_NOT_ALLOWED
+                                : status);
             } else {
                 setStatus(status);
             }
+        }
+    }
+
+    /**
+     * Indicates if the resource declares the supported methods (see {@link
+     * #updateAllowedMethods()}) and the given method is not one of them. A resource that declares
+     * nothing, such as one that overrides the methods of this class without annotating them, is not
+     * guessed at: the method is then not considered as unsupported.
+     *
+     * @param method The request method.
+     * @return True if the supported methods are declared and do not contain the method.
+     */
+    private boolean isDeclaredUnsupported(Method method) {
+        Set<Method> allowed = getAllowedMethods();
+
+        if (allowed == null) {
+            return false;
+        }
+
+        // Keep the allowed methods as they were: they are only written for a 405.
+        Set<Method> previous = new HashSet<>(allowed);
+
+        try {
+            updateAllowedMethods();
+            Set<Method> declared = getAllowedMethods();
+            return !declared.isEmpty() && !declared.contains(method);
+        } finally {
+            Set<Method> current = getAllowedMethods();
+            current.clear();
+            current.addAll(previous);
         }
     }
 
@@ -371,7 +407,15 @@ public abstract class ServerResource extends Resource {
      * </pre>
      *
      * Note that the validators of the resource are retrieved before this method is invoked (see
-     * {@link #getInfo()}), so the 428 costs one call to it.
+     * {@link #getInfo()}), so the 428 costs one call to it.<br>
+     * <br>
+     * If the status returned is an error but the resource declares its supported methods (see
+     * {@link #updateAllowedMethods()}) without the method of the request, the answer is {@link
+     * Status#CLIENT_ERROR_METHOD_NOT_ALLOWED} instead: RFC 9110 section 13.2.1 gives precedence to
+     * the failures that do not depend on the preconditions. It is the case of the annotated
+     * methods, which are the declaration by default. A resource that overrides the methods of this
+     * class instead of annotating them declares nothing, and is not guessed at: it can override
+     * {@link #updateAllowedMethods()} to declare them.
      *
      * @param resultInfo The current representation of the resource, or null if the resource does
      *     not exist.
@@ -1787,7 +1831,15 @@ public abstract class ServerResource extends Resource {
     /**
      * Invoked when the list of allowed methods needs to be updated. The {@link
      * #getAllowedMethods()} or the {@link #setAllowedMethods(Set)} methods should be used. The
-     * default implementation lists the annotated methods.
+     * default implementation lists the annotated methods.<br>
+     * <br>
+     * This is the declaration of the methods that the resource supports: it is written in the
+     * "Allow" header of a 405 response, and a request that fails its preconditions with a method
+     * that is not declared is answered with a 405 instead (see {@link
+     * #getPreconditionStatus(RepresentationInfo)}). An empty declaration means that nothing is
+     * declared. A resource that overrides the methods of this class (such as {@link
+     * #put(Representation)}) instead of annotating them should override this method to declare
+     * them.
      */
     public void updateAllowedMethods() {
         getAllowedMethods().clear();
