@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
@@ -308,6 +309,78 @@ class McpModernStdioTestCase {
         toServer.close();
 
         assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+        assertNull(lines.poll(), "a frame followed the acknowledgement");
+    }
+
+    /** A listen with an id another request has is cancelled too: no cancellation names it. */
+    @Test
+    void aListenWithADuplicateIdIsCancelledAtTheEndOfInput() throws Exception {
+        for (int i = 0; i < 2; i++) {
+            send(
+                    request(
+                            11,
+                            McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                            Map.of("notifications", Map.of("toolsListChanged", true)),
+                            meta()));
+            assertEquals(
+                    McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, read().get("method"));
+        }
+
+        toServer.close();
+
+        // not after the request timeout and its grace, which would be 35 seconds
+        assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+    }
+
+    /** The same for a 2025-11-25 request, which the connector serves with its own slots. */
+    @Test
+    void aLegacyRequestInFlightAtTheEndOfInputIsAnswered() throws Exception {
+        Map<String, Object> legacy = new LinkedHashMap<>();
+        legacy.put(MetaKeys.PROTOCOL_VERSION, McpProtocol.VERSION);
+        send(request(12, "tools/call", Map.of("name", "gated", "arguments", Map.of()), legacy));
+        assertTrue(gateStarted.await(10, TimeUnit.SECONDS), "the tool did not start");
+
+        toServer.close();
+
+        assertNull(lines.poll(300, TimeUnit.MILLISECONDS), "answered before the tool ended");
+        assertEquals(1, outputClosed.getCount(), "closed with a request in flight");
+        gate.complete("go");
+        Map<String, Object> answer = read();
+        assertEquals(12, ((Number) answer.get("id")).intValue(), answer.toString());
+        assertEquals("released", firstText(result(answer)));
+        assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+    }
+
+    /** A clean end of the input is not a warning, but an error on it is. */
+    @Test
+    void onlyAnInputErrorIsLoggedAsAWarning() throws Exception {
+        java.util.logging.Logger root = java.util.logging.Logger.getLogger("");
+        List<java.util.logging.LogRecord> warnings = new CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler =
+                new java.util.logging.Handler() {
+                    @Override
+                    public void publish(java.util.logging.LogRecord record) {
+                        if (record.getLevel().intValue()
+                                        >= java.util.logging.Level.WARNING.intValue()
+                                && String.valueOf(record.getMessage()).contains("MCP STDIO")) {
+                            warnings.add(record);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        root.addHandler(handler);
+        try {
+            toServer.close();
+            assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+            assertEquals(List.of(), warnings, "a clean end of the input was a warning");
+        } finally {
+            root.removeHandler(handler);
+        }
     }
 
     /** An error on the input is a fault: what is in flight is aborted, and gets no answer. */
