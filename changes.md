@@ -158,6 +158,13 @@ Changes log
           proxy.
 
     - Bugs fixed
+        - The MCP STDIO connector no longer treats a clean end of its input as a failure: the requests
+          already sent are answered before it closes (within the request timeout of the adapter),
+          where they were aborted, so a client that half-closes stdin after its last request, or a
+          request piped into the server, lost its answer; a listen stream, which never ends by
+          itself, is cancelled at the end of the input. The end of the input is logged at `FINE`
+          instead of a `WARNING` with a stack trace, and `getFailure()` still reports it. An I/O
+          error on the input still aborts what is in flight (#1765).
         - A request whose preconditions fail ("If-Match", "If-None-Match"...) with a method that the
           resource does not support is now answered 405 (Method Not Allowed) with the "Allow"
           header, instead of 412 (Precondition Failed) or of the status of a custom precondition

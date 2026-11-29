@@ -10,6 +10,7 @@ package org.restlet.ext.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
@@ -34,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
@@ -62,12 +64,22 @@ class McpModernStdioTestCase {
     private McpServerAdapter adapter;
     private Server server;
     private OutputStream toServer;
+    private Pipe requestPipe;
+
+    /** Counted down once the server's output ended: the connector closed. */
+    private final CountDownLatch outputClosed = new CountDownLatch(1);
+
+    /** The {@code gated} tool has started, and ends when the gate completes. */
+    private final CountDownLatch gateStarted = new CountDownLatch(1);
+
+    private final CompletableFuture<String> gate = new CompletableFuture<>();
     private final java.util.concurrent.BlockingQueue<String> lines =
             new java.util.concurrent.LinkedBlockingQueue<>();
 
     @BeforeEach
     void start() throws Exception {
         Pipe requests = Pipe.open();
+        requestPipe = requests;
         Pipe responses = Pipe.open();
         org.restlet.util.StreamTransport stream =
                 new org.restlet.util.StreamTransport(
@@ -98,6 +110,8 @@ class McpModernStdioTestCase {
                                 }
                             } catch (IOException _) {
                                 // The server output ended.
+                            } finally {
+                                outputClosed.countDown();
                             }
                         });
         adapter = new McpServerAdapter();
@@ -132,6 +146,23 @@ class McpModernStdioTestCase {
                                                                                         .doOnCancel(
                                                                                                 cancelled
                                                                                                         ::countDown))))));
+        adapter.getTools()
+                .add(
+                        McpAsyncTool.of(
+                                Tool.builder("gated", Map.of("type", "object")).build(),
+                                (ctx, request) ->
+                                        Mono.defer(
+                                                () -> {
+                                                    gateStarted.countDown();
+                                                    return Mono.fromFuture(gate)
+                                                            .map(
+                                                                    ignored ->
+                                                                            McpAsyncResponse
+                                                                                    .<CallToolOutcome>
+                                                                                            result(
+                                                                                                    text(
+                                                                                                            "released")));
+                                                })));
         adapter.getMethods()
                 .add(
                         McpMethod.of(
@@ -240,6 +271,56 @@ class McpModernStdioTestCase {
                         meta()));
         Map<String, Object> next = read();
         assertEquals(5, ((Number) next.get("id")).intValue(), next.toString());
+    }
+
+    /**
+     * The end of the input is a client with nothing more to send: a request already sent is still
+     * answered, and the connector closes after it.
+     */
+    @Test
+    void aRequestInFlightAtTheEndOfInputIsAnswered() throws Exception {
+        send(request(8, "tools/call", Map.of("name", "gated", "arguments", Map.of()), meta()));
+        assertTrue(gateStarted.await(10, TimeUnit.SECONDS), "the tool did not start");
+
+        toServer.close();
+
+        assertNull(lines.poll(300, TimeUnit.MILLISECONDS), "answered before the tool ended");
+        assertEquals(1, outputClosed.getCount(), "closed with a request in flight");
+        gate.complete("go");
+        Map<String, Object> answer = read();
+        assertEquals(8, ((Number) answer.get("id")).intValue(), answer.toString());
+        assertEquals("released", firstText(result(answer)));
+        assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+    }
+
+    /** A listen stream never ends by itself: the end of the input cancels it, and closes. */
+    @Test
+    void aListenStreamIsCancelledAtTheEndOfInput() throws Exception {
+        send(
+                request(
+                        9,
+                        McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                        Map.of("notifications", Map.of("toolsListChanged", true)),
+                        meta()));
+        assertEquals(
+                McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, read().get("method"));
+
+        toServer.close();
+
+        assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+    }
+
+    /** An error on the input is a fault: what is in flight is aborted, and gets no answer. */
+    @Test
+    void anInputErrorAbortsWhatIsInFlight() throws Exception {
+        send(request(10, "tools/call", Map.of("name", "gated", "arguments", Map.of()), meta()));
+        assertTrue(gateStarted.await(10, TimeUnit.SECONDS), "the tool did not start");
+
+        requestPipe.source().close();
+
+        assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+        gate.complete("go");
+        assertNull(lines.poll(300, TimeUnit.MILLISECONDS), "answered after the abort");
     }
 
     /** A listen stream stays open over stdio, carrying changes between other responses. */
