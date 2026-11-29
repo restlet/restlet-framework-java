@@ -3,6 +3,13 @@ Changes log
 
 - 3.0 Milestone 3 (month-day-2026)
     - Breaking changes
+        - `new Tag()` and `new Tag(String)` now create a **strong** entity tag, as RFC 9110 section
+          8.8.3 defines it (a tag is strong unless it carries the `W/` prefix): they created a weak
+          tag, so a server doing `representation.setTag(new Tag("v1"))` sent `ETag: W/"v1"`, which
+          can never match an `If-Match` or `If-Range` condition (strong comparison). The `ETag`
+          header written by such a server loses its `W/` prefix. A tag that is really weak must be
+          created with `new Tag(value, true)` or the new `Tag.weak(String)`; `Tag.strong(String)` is
+          the explicit counterpart (#1694).
         - `CacheDirective` no longer has the `digit` attribute: `isDigit()`, `setDigit(boolean)` and
           the constructor `CacheDirective(String, String, boolean)` are removed (use
           `new CacheDirective(name, value)`). The attribute had no effect on the header that is

@@ -441,4 +441,13 @@ class ConditionsTestCase {
         conditions.setModifiedSince(T0);
         assertNull(conditions.getStatus(Method.GET, true, null, AFTER));
     }
+
+    /** A tag built with the default constructor is strong, so "If-Match" can match it (#1694). */
+    @Test
+    void getStatus_ifMatchWithTheDefaultTag_succeedsOnPut() {
+        Conditions conditions = new Conditions();
+        conditions.setMatch(Collections.singletonList(new Tag("v1")));
+
+        assertNull(conditions.getStatus(Method.PUT, true, new Tag("v1"), null));
+    }
 }
