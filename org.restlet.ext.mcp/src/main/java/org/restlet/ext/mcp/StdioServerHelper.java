@@ -24,7 +24,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.logging.Level;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -130,6 +132,12 @@ public final class StdioServerHelper extends ServerHelper {
      */
     private Semaphore legacyPending;
 
+    /** The slots of {@link #pending} and {@link #legacyPending}, and the time a call may take. */
+    private int pendingSlots;
+
+    private int legacyPendingSlots;
+    private Duration requestTimeout;
+
     private volatile Thread reader;
     private volatile boolean closed;
 
@@ -160,14 +168,15 @@ public final class StdioServerHelper extends ServerHelper {
         stream.start();
         workers = new McpWorkers(limits.maxConcurrentCalls(), limits.requestTimeout());
         modernWorkers = new McpWorkers(Integer.MAX_VALUE, null, Duration.ofSeconds(30));
-        legacyPending = new Semaphore(limits.maxConcurrentCalls());
-        pending =
-                new Semaphore(
-                        (int)
-                                Math.min(
-                                        (long) limits.maxListenStreams()
-                                                + limits.maxConcurrentCalls(),
-                                        Integer.MAX_VALUE));
+        requestTimeout = limits.requestTimeout();
+        legacyPendingSlots = limits.maxConcurrentCalls();
+        legacyPending = new Semaphore(legacyPendingSlots);
+        pendingSlots =
+                (int)
+                        Math.min(
+                                (long) limits.maxListenStreams() + limits.maxConcurrentCalls(),
+                                Integer.MAX_VALUE);
+        pending = new Semaphore(pendingSlots);
         reader = Thread.ofVirtual().name("restlet-mcp-stdio-server").start(this::read);
     }
 
@@ -182,11 +191,49 @@ public final class StdioServerHelper extends ServerHelper {
                 }
             }
             if (!closed) {
-                fail(new IOException("MCP STDIO input ended"));
+                endOfInput();
             }
         } catch (IOException | RuntimeException e) {
             if (!closed) {
                 fail(e);
+            }
+        }
+    }
+
+    /**
+     * Ends the connector at the end of its input, which is a client with nothing more to send, not
+     * a fault: the requests it already sent are answered first, within the request timeout, and the
+     * listen streams, which never end by themselves, are cancelled at once.
+     */
+    private void endOfInput() {
+        long deadline = System.nanoTime() + requestTimeout.toNanos();
+        while (!closed && requestsInProgress() > 0 && System.nanoTime() - deadline < 0) {
+            cancelListens();
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
+        if (!closed) {
+            fail(new IOException("MCP STDIO input ended"), Level.FINE);
+        }
+    }
+
+    /** How many requests hold a pending slot: running, or waiting to be refused or written. */
+    private int requestsInProgress() {
+        return pendingSlots
+                - pending.availablePermits()
+                + legacyPendingSlots
+                - legacyPending.availablePermits();
+    }
+
+    /** Cancels the 2026-07-28 listen streams in flight, as a {@code notifications/cancelled}. */
+    private void cancelListens() {
+        for (Map.Entry<Object, Request> entry : inFlight.entrySet()) {
+            Request request = entry.getValue();
+            if (McpModernExchange.isListen(request.getHeaders().getFirstValue("Mcp-Method", true))
+                    && inFlight.remove(entry.getKey(), request)) {
+                synchronized (output) {
+                    request.getAttributes().put(CANCELLED_ATTRIBUTE, Boolean.TRUE);
+                }
+                request.abort();
             }
         }
     }
@@ -680,12 +727,22 @@ public final class StdioServerHelper extends ServerHelper {
     }
 
     private void fail(Throwable cause) {
+        fail(cause, Level.WARNING);
+    }
+
+    /**
+     * Ends the connector, aborting what is in flight, and keeps the cause for {@link
+     * #getFailure()}.
+     *
+     * @param level How the end is logged: an end of input is not a warning.
+     */
+    private void fail(Throwable cause, Level level) {
         if (stopped) {
             return; // Stopping cuts exchanges short: not a failure.
         }
         failure = cause;
         closed = true;
-        getLogger().log(Level.WARNING, "MCP STDIO server input/exchange failed", cause);
+        getLogger().log(level, "MCP STDIO server input/exchange failed", cause);
         requests.forEach(Request::abort);
         try {
             stream.stop();
