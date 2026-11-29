@@ -1,6 +1,5 @@
 Changes log
-===========
-
+====
 - 3.0 Milestone 3 (month-day-2026)
     - Breaking changes
         - `new Tag()` and `new Tag(String)` now create a **strong** entity tag, as RFC 9110 section
@@ -165,6 +164,11 @@ Changes log
           itself, is cancelled at the end of the input. The end of the input is logged at `FINE`
           instead of a `WARNING` with a stack trace, and `getFailure()` still reports it. An I/O
           error on the input still aborts what is in flight (#1765).
+=======
+        - The MCP extension no longer logs an `ERROR` from Reactor ("Operator called default
+          onErrorDropped", with an `UnsupportedOperationException`) for each request it serves: the
+          disconnect signal of the request, a minimal stage whose `cancel` throws, was cancelled when
+          the exchange won the race against it. It is now read through a copy (#1764).
         - A request whose preconditions fail ("If-Match", "If-None-Match"...) with a method that the
           resource does not support is now answered 405 (Method Not Allowed) with the "Allow"
           header, instead of 412 (Precondition Failed) or of the status of a custom precondition

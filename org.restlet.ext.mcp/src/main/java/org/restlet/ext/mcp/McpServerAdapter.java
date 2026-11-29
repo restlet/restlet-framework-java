@@ -679,7 +679,7 @@ public final class McpServerAdapter extends Restlet {
                 context.transportRequest()
                         .map(
                                 request ->
-                                        Mono.fromCompletionStage(request.getDisconnectSignal())
+                                        McpMessages.disconnected(request)
                                                 .flatMap(
                                                         cause ->
                                                                 Mono.<T>error(
