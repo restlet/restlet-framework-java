@@ -180,7 +180,7 @@ public final class McpModernExchange {
                 stopping.get()
                         .flatMap(ignored -> Mono.error(new IOException("MCP server stopped")));
         Mono<Void> disconnected =
-                Mono.fromCompletionStage(request.getDisconnectSignal())
+                McpMessages.disconnected(request)
                         .flatMap(
                                 cause ->
                                         Mono.error(

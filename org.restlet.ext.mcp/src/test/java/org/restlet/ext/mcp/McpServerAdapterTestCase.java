@@ -42,6 +42,7 @@ import org.restlet.data.Status;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.InputRepresentation;
 import org.restlet.representation.StringRepresentation;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
 
 class McpServerAdapterTestCase {
@@ -77,6 +78,26 @@ class McpServerAdapterTestCase {
     static Map<String, Object> envelope(Response response) throws Exception {
         return McpJsonDefaults.getMapper()
                 .readValue(response.getEntity().getText(), new TypeRef<Map<String, Object>>() {});
+    }
+
+    /**
+     * A served request leaves nothing for Reactor to drop: the disconnect signal that loses the
+     * race with the exchange is cancelled without an {@link UnsupportedOperationException}.
+     */
+    @Test
+    void aLegacyRequestDropsNoErrorInReactor() throws Exception {
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+        Hooks.onErrorDropped(dropped::add);
+        try {
+            addEcho(server);
+            server.start();
+            assertEquals(200, send(LIST.formatted(1)).getStatus().getCode());
+            // stopping waits for the workers that were cancelling the race
+            server.stop();
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
     }
 
     @Test

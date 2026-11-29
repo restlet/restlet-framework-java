@@ -48,6 +48,7 @@ import org.restlet.data.Method;
 import org.restlet.data.ServerSentEvent;
 import org.restlet.representation.EventStreamReader;
 import org.restlet.representation.StringRepresentation;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
 
 /**
@@ -65,6 +66,33 @@ class McpModernServerTestCase {
         for (McpServerAdapter adapter : adapters) {
             adapter.stop();
         }
+    }
+
+    /**
+     * A served request leaves nothing for Reactor to drop: the disconnect signal that loses the
+     * race with the exchange is cancelled without an {@link UnsupportedOperationException}.
+     */
+    @Test
+    void aModernRequestDropsNoErrorInReactor() throws Exception {
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+        Hooks.onErrorDropped(dropped::add);
+        try {
+            McpServerAdapter adapter = adapter();
+            adapter.start();
+            Response response =
+                    call(
+                            adapter,
+                            "tools/call",
+                            Map.of("name", "echo", "arguments", Map.of("text", "hi")),
+                            "echo");
+            assertEquals(200, response.getStatus().getCode());
+            response.getEntity().getText();
+            // stopping waits for the workers that were cancelling the race
+            adapter.stop();
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
     }
 
     /** The registrations answer 2026-07-28 clients. */

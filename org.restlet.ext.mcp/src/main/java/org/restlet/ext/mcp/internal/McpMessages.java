@@ -20,9 +20,26 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.restlet.Request;
+import reactor.core.publisher.Mono;
 
 /** Bounded transport encoding; all MCP message decoding remains in the official SDK. */
 public final class McpMessages {
+
+    /**
+     * The disconnect signal of a request, as a {@link Mono} that emits its cause once, however late
+     * it is subscribed, and never on its own. The signal is a minimal stage, whose {@code cancel}
+     * throws: Reactor cancels the stage of a {@code Mono.fromCompletionStage} that loses a race,
+     * which dropped an {@link UnsupportedOperationException} on every request. The mono is built
+     * from a copy instead, which can be cancelled and does not complete the signal.
+     *
+     * @param request The request.
+     * @return Emits the cause of the disconnect.
+     */
+    public static Mono<Throwable> disconnected(Request request) {
+        return Mono.fromCompletionStage(() -> request.getDisconnectSignal().toCompletableFuture());
+    }
+
     private McpMessages() {}
 
     public static byte[] read(InputStream input, int limit) throws IOException {
