@@ -12,6 +12,7 @@ import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -78,6 +79,9 @@ import tools.jackson.core.json.JsonFactory;
 public final class StdioServerHelper extends ServerHelper {
     private static final String CANCELLED = "notifications/cancelled";
 
+    /** How long past the request timeout the end of the input waits for the requests sent. */
+    private static final Duration END_OF_INPUT_GRACE = Duration.ofSeconds(5);
+
     /** Request attribute marking a request the client cancelled, which gets no response. */
     private static final String CANCELLED_ATTRIBUTE = "org.restlet.ext.mcp.stdio.cancelled";
 
@@ -133,10 +137,10 @@ public final class StdioServerHelper extends ServerHelper {
     private Semaphore legacyPending;
 
     /** The slots of {@link #pending} and {@link #legacyPending}, and the time a call may take. */
-    private int pendingSlots;
+    private volatile int pendingSlots;
 
-    private int legacyPendingSlots;
-    private Duration requestTimeout;
+    private volatile int legacyPendingSlots;
+    private volatile Duration requestTimeout;
 
     private volatile Thread reader;
     private volatile boolean closed;
@@ -206,13 +210,24 @@ public final class StdioServerHelper extends ServerHelper {
      * listen streams, which never end by themselves, are cancelled at once.
      */
     private void endOfInput() {
-        long deadline = System.nanoTime() + requestTimeout.toNanos();
+        // The request timeout, and a grace for what a call that just timed out is still refused
+        // with
+        long deadline = System.nanoTime() + requestTimeout.plus(END_OF_INPUT_GRACE).toNanos();
         while (!closed && requestsInProgress() > 0 && System.nanoTime() - deadline < 0) {
             cancelListens();
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
-        if (!closed) {
-            fail(new IOException("MCP STDIO input ended"), Level.FINE);
+        if (closed) {
+            return;
+        }
+        int unanswered = requestsInProgress();
+        if (unanswered > 0) {
+            fail(
+                    new EOFException(
+                            "MCP STDIO input ended with " + unanswered + " request(s) unanswered"),
+                    Level.WARNING);
+        } else {
+            fail(new EOFException("MCP STDIO input ended"), Level.FINE);
         }
     }
 
@@ -224,15 +239,19 @@ public final class StdioServerHelper extends ServerHelper {
                 - legacyPending.availablePermits();
     }
 
-    /** Cancels the 2026-07-28 listen streams in flight, as a {@code notifications/cancelled}. */
+    /**
+     * Cancels the 2026-07-28 listen streams in flight, as a {@code notifications/cancelled}: also
+     * one with a duplicate or an invalid id, which no cancellation names.
+     */
     private void cancelListens() {
-        for (Map.Entry<Object, Request> entry : inFlight.entrySet()) {
-            Request request = entry.getValue();
-            if (McpModernExchange.isListen(request.getHeaders().getFirstValue("Mcp-Method", true))
-                    && inFlight.remove(entry.getKey(), request)) {
+        for (Request request : requests) {
+            if (!isCancelled(request)
+                    && McpModernExchange.isListen(
+                            request.getHeaders().getFirstValue("Mcp-Method", true))) {
                 synchronized (output) {
                     request.getAttributes().put(CANCELLED_ATTRIBUTE, Boolean.TRUE);
                 }
+                inFlight.values().remove(request);
                 request.abort();
             }
         }
@@ -895,6 +914,8 @@ public final class StdioServerHelper extends ServerHelper {
 
     /**
      * Terminal input/worker failure, if any; connector owners should monitor this for subprocesses.
+     * An {@link EOFException} is the clean end of the input, a client with nothing more to send,
+     * once the requests it sent were answered; any other cause is a fault.
      */
     public Throwable getFailure() {
         return failure;
