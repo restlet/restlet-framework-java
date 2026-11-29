@@ -281,19 +281,7 @@ public abstract class ServerResource extends Resource {
 
         RepresentationInfo resultInfo = null;
         if (existing) {
-            Status before = getStatus();
-            resultInfo = doGetInfoAndHandleErrors();
-
-            if (resultInfo != null) {
-                doConditionalHandle(resultInfo);
-            } else if (isGetNotAllowed()) {
-                // The resource supports the method but cannot be read, so no validator is known
-                // (#1753): the 405 of the missing GET does not concern this request. The
-                // preconditions are evaluated as for a resource with no known representation.
-                setStatus(before);
-                getAllowedMethods().clear();
-                doConditionalHandle((RepresentationInfo) null);
-            }
+            resultInfo = retrieveValidatorsAndEvaluate();
         } else {
             doConditionalHandle(resultInfo);
         }
@@ -313,6 +301,30 @@ public abstract class ServerResource extends Resource {
         }
 
         return result;
+    }
+
+    /**
+     * Retrieves the validators of the current representation of an existing resource and evaluates
+     * the preconditions against them.
+     *
+     * @return The current representation, or null if it could not be retrieved.
+     */
+    private RepresentationInfo retrieveValidatorsAndEvaluate() {
+        Status before = getStatus();
+        RepresentationInfo resultInfo = doGetInfoAndHandleErrors();
+
+        if (resultInfo != null) {
+            doConditionalHandle(resultInfo);
+        } else if (isGetNotAllowed()) {
+            // The resource supports the method but cannot be read, so no validator is known
+            // (#1753): the 405 of the missing GET does not concern this request. The
+            // preconditions are evaluated as for a resource with no known representation.
+            setStatus(before);
+            getAllowedMethods().clear();
+            doConditionalHandle((RepresentationInfo) null);
+        }
+
+        return resultInfo;
     }
 
     /**
