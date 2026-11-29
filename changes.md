@@ -109,6 +109,12 @@ Changes log
           first scope outermost. `McpRequestContext.transportResponse()` gives the transport
           response.
     - Bugs fixed
+        - A request whose preconditions fail ("If-Match", "If-None-Match"...) with a method that the
+          resource does not support is now answered 405 (Method Not Allowed) with the "Allow"
+          header, instead of 412 (Precondition Failed) or of the status of a custom precondition
+          such as 428, as RFC 9110 section 13.2.1 requires. The supported methods are the ones
+          declared by `ServerResource.updateAllowedMethods()`, the annotated methods by default;
+          a resource that declares nothing is not changed (#1752).
         - An "If-Range" header carrying a date is now honoured only if that date is a strong
           validator, as RFC 9110 section 13.1.5 requires: a "Last-Modified" less than one second
           older than the response is weak, so the range is ignored and the whole entity is sent
