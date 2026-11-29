@@ -71,14 +71,20 @@ public final class Tag {
 
     /**
      * Default constructor. The opaque tag is set to null, and the weakness indicator is set to
-     * true.
+     * true: <b>the tag is weak</b>, see {@link #Tag(String)}.
      */
     public Tag() {
         this(null, true);
     }
 
     /**
-     * Constructor of weak tags.
+     * Constructor of weak tags.<br>
+     * <br>
+     * Note that RFC 9110 section 8.8.3 defines an entity tag as strong unless it carries the "W/"
+     * prefix, whereas this constructor creates a <b>weak</b> tag: it is written as {@code
+     * W/"value"} and never matches an "If-Match" or "If-Range" condition (strong comparison). To
+     * create a tag that clients can use to update or resume a representation, use {@code new
+     * Tag(value, false)}. Restlet 3.0 creates a strong tag here.
      *
      * @param opaqueTag The tag value.
      */
