@@ -210,8 +210,7 @@ public final class StdioServerHelper extends ServerHelper {
      * listen streams, which never end by themselves, are cancelled at once.
      */
     private void endOfInput() {
-        // The request timeout, and a grace for what a call that just timed out is still refused
-        // with
+        // The request timeout, plus a grace for the refusal of a call that has just timed out
         long deadline = System.nanoTime() + requestTimeout.plus(END_OF_INPUT_GRACE).toNanos();
         while (!closed && requestsInProgress() > 0 && System.nanoTime() - deadline < 0) {
             cancelListens();

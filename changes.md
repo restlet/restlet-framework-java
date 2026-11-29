@@ -159,8 +159,8 @@ Changes log
 
     - Bugs fixed
         - The MCP STDIO connector no longer treats a clean end of its input as a failure: the requests
-          already sent are answered before it closes (within the request timeout of the adapter),
-          where they were aborted, so a client that half-closes stdin after its last request, or a
+          already sent are answered before it closes (within the request timeout of the adapter,
+          plus 5 s), where they were aborted, so a client that half-closes stdin after its last request, or a
           request piped into the server, lost its answer; a listen stream, which never ends by
           itself, is cancelled at the end of the input. The end of the input is logged at `FINE`
           instead of a `WARNING` with a stack trace, and `getFailure()` still reports it. An I/O
