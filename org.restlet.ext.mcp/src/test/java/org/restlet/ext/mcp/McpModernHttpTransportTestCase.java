@@ -194,7 +194,8 @@ class McpModernHttpTransportTestCase {
                             1024,
                             1,
                             WAIT,
-                            ignored -> {});
+                            ignored -> {},
+                            (ignored, context) -> {});
             try {
                 McpTransportRequest request =
                         McpTransportRequest.builder(
@@ -327,7 +328,8 @@ class McpModernHttpTransportTestCase {
                         maxMessageBytes,
                         maxCalls,
                         WAIT,
-                        ignored -> {});
+                        ignored -> {},
+                        (ignored, context) -> {});
     }
 
     private Flux<JsonRpc.JSONRPCMessage> send(long id) {

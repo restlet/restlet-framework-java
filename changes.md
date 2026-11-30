@@ -58,6 +58,11 @@ Changes log
           bracketed and without zone, other hosts must be ASCII host names, and user information
           and percent-encoding are refused.
     - Enhancements
+        - `McpClientAdapter.setCallCustomizer(BiConsumer<Request, ContextView>)` gives the customizer
+          of a 2026-07-28 request over HTTP the Reactor context its call was subscribed with, so a
+          client passes per-call state, such as a credential computed from the call's parameters,
+          with `contextWrite` on the call; the request customizer runs on a worker thread, where
+          the state of the calling thread is not visible (#1770).
         - `Redirector.MODE_CLIENT_PERMANENT_STRICT` answers 308 (Permanent Redirect), which makes
           the client repeat the request with the same method and content, unlike
           `MODE_CLIENT_PERMANENT` (301) that lets a user agent turn a POST into a GET. It comes with
