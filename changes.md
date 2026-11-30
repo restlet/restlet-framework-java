@@ -167,6 +167,10 @@ Changes log
           `503` and logged a `NullPointerException`, as an entity without content has no stream to
           read (#1768); the MCP client likewise fails with an `IOException`, not a
           `NullPointerException`, on a response without content.
+        - The MCP client no longer refuses, at random, a call made from a handler that answers the
+          result of another call, such as an elicitation handler, when `maxConcurrentCalls` leaves
+          no other slot: a call now frees its slot before it hands over its answer, where it freed
+          it a moment after, and the handler's call could find the slot still held (#1772).
         - The MCP STDIO connector no longer treats a clean end of its input as a failure: the requests
           already sent are answered before it closes (within the request timeout of the adapter,
           plus 5 s), where they were aborted, so a client that half-closes stdin after its last request, or a

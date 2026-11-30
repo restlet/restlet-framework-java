@@ -217,7 +217,7 @@ public final class McpModernHttpTransport implements McpClientTransport {
                             Disposable running =
                                     (listen ? listeners : calls)
                                             .submit(
-                                                    () ->
+                                                    release ->
                                                             exchange(
                                                                     rpc,
                                                                     version,
@@ -226,7 +226,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
                                                                     active,
                                                                     dispatched,
                                                                     emitter,
-                                                                    context),
+                                                                    context,
+                                                                    release),
                                                     () -> abort(active.get()),
                                                     limit)
                                             .subscribe(
@@ -255,7 +256,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
             AtomicReference<Request> active,
             AtomicBoolean dispatched,
             Emitter sink,
-            ContextView context)
+            ContextView context,
+            Runnable release)
             throws IOException {
         if (closed) {
             throw new IOException("MCP client is closed");
@@ -274,9 +276,13 @@ public final class McpModernHttpTransport implements McpClientTransport {
             Representation entity = response.getEntity();
             MediaType type = entity == null ? null : entity.getMediaType();
             if (type != null && MediaType.TEXT_EVENT_STREAM.isCompatible(type)) {
-                stream(entity, rpc.id(), sink);
+                stream(entity, rpc.id(), sink, release);
             } else if (type != null && MediaType.APPLICATION_JSON.isCompatible(type)) {
-                sink.emit(single(entity, response, rpc.id()));
+                JsonRpc.JSONRPCMessage message = single(entity, response, rpc.id());
+                // Before the answer is handed over: its subscriber may answer it with a call of its
+                // own, such as an elicitation handler, which would find the permit still held.
+                release.run();
+                sink.emit(message);
             } else {
                 throw new McpHttpStatusException(
                         "MCP HTTP failure: " + response.getStatus(),
@@ -359,7 +365,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
      * other requests are dropped. The stream must be valid UTF-8, and each message within the
      * message size limit, in bytes.
      */
-    private void stream(Representation entity, Object id, Emitter sink) throws IOException {
+    private void stream(Representation entity, Object id, Emitter sink, Runnable release)
+            throws IOException {
         InputStream stream = entity.getStream();
         if (stream == null) {
             throw new IOException("MCP event stream without content");
@@ -391,6 +398,9 @@ public final class McpModernHttpTransport implements McpClientTransport {
                 JsonRpc.JSONRPCMessage message = JsonRpc.deserializeMessage(mapper, data);
                 boolean response = message instanceof JsonRpc.JSONRPCResponse;
                 boolean ours = response && sameId(((JsonRpc.JSONRPCResponse) message).id(), id);
+                if (ours) {
+                    release.run(); // As for a single reply: the subscriber may call at once.
+                }
                 if (!response || ours) {
                     sink.emit(message); // Another request's response is dropped.
                 }
