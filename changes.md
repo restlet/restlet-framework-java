@@ -1,7 +1,7 @@
 Changes log
 ===========
 
-- 3.0 Milestone 3 (month-day-2026)
+- 3.0 Milestone 3 (12-01-2026)
     - Breaking changes
         - `new Tag()` and `new Tag(String)` now create a **strong** entity tag, as RFC 9110 section
           8.8.3 defines it (a tag is strong unless it carries the `W/` prefix): they created a weak
