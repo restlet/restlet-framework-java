@@ -1,6 +1,8 @@
 Changes log
 ===========
 
+- 3.0 Milestone 4 (month-day-2026)
+
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes
         - `new Tag()` and `new Tag(String)` now create a **strong** entity tag, as RFC 9110 section
