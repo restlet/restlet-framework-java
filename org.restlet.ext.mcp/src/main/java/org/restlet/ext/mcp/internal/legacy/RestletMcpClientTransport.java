@@ -41,8 +41,8 @@ import org.restlet.data.ServerSentEvent;
 import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpMessages;
+import org.restlet.ext.mcp.internal.McpModernHttpTransport;
 import org.restlet.ext.mcp.internal.McpWorkers;
-import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.EventStreamReader;
 import reactor.core.publisher.Mono;
 
@@ -214,10 +214,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         String sent = getSessionId();
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
-                new Request(
-                        Method.POST,
-                        target,
-                        new ByteArrayRepresentation(bytes, MediaType.APPLICATION_JSON));
+                new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
         customizer.accept(request);
         String version = negotiated;
         request.getHeaders()
