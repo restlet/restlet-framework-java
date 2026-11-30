@@ -687,6 +687,7 @@ class NettyServerCall {
             setStatus(
                     Status.SERVER_ERROR_INTERNAL.getCode(),
                     "An exception occurred writing the response entity");
+            releaseQuietly(response.getEntity());
             response.setEntity(null);
             try {
                 sendResponse(response);
@@ -712,6 +713,9 @@ class NettyServerCall {
      */
     private void sendResponse(Response response) throws IOException {
         if (!channel.isActive()) {
+            // Nothing will be written: release the entity, which may wrap another connection's
+            // stream.
+            releaseQuietly(response.getEntity());
             throw new IOException("Connection closed by peer");
         }
 
@@ -735,6 +739,16 @@ class NettyServerCall {
             }
             if (connectorService != null) {
                 connectorService.afterSend(entity);
+            }
+        }
+    }
+
+    private void releaseQuietly(Representation entity) {
+        if (entity != null) {
+            try {
+                entity.release();
+            } catch (RuntimeException e) {
+                getLogger().log(Level.FINE, "Unable to release the response entity", e);
             }
         }
     }
