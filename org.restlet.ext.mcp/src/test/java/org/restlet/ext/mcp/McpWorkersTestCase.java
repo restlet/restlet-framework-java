@@ -40,6 +40,65 @@ class McpWorkersTestCase {
         }
     }
 
+    /**
+     * A call that frees its permit early lets another in while it is still running: what answers
+     * its result with a call of its own is not refused for want of the permit.
+     */
+    @Test
+    void aCallThatReleasesEarlyAdmitsAnotherWhileItRuns() throws Exception {
+        McpWorkers workers = new McpWorkers(1, Duration.ofSeconds(5));
+        CountDownLatch released = new CountDownLatch(1);
+        CountDownLatch otherDone = new CountDownLatch(1);
+        try {
+            workers.submit(
+                            (McpWorkers.ReleasingOperation)
+                                    release -> {
+                                        release.run();
+                                        released.countDown();
+                                        // Still running, as in cleaning up after its answer.
+                                        assertTrue(otherDone.await(5, TimeUnit.SECONDS));
+                                    },
+                            () -> {},
+                            Duration.ofSeconds(5))
+                    .subscribe();
+            assertTrue(released.await(5, TimeUnit.SECONDS));
+
+            workers.submit(otherDone::countDown, () -> {}).block(Duration.ofSeconds(5));
+
+            assertEquals(0, otherDone.getCount());
+            assertTrue(workers.awaitIdle(Duration.ofSeconds(5)));
+        } finally {
+            workers.close();
+        }
+    }
+
+    /** Releasing twice, or releasing and then ending, frees one permit. */
+    @Test
+    void aPermitIsReleasedOnce() throws Exception {
+        McpWorkers workers = new McpWorkers(1, Duration.ofSeconds(5));
+        CountDownLatch hold = new CountDownLatch(1);
+        try {
+            workers.submit(
+                            (McpWorkers.ReleasingOperation)
+                                    release -> {
+                                        release.run();
+                                        release.run();
+                                    },
+                            () -> {},
+                            Duration.ofSeconds(5))
+                    .block(Duration.ofSeconds(5));
+            // One permit: a second concurrent call is refused, not admitted by a double release.
+            workers.submit(() -> hold.await(5, TimeUnit.SECONDS), () -> {}).subscribe();
+            org.junit.jupiter.api.Assertions.assertThrows(
+                    RuntimeException.class,
+                    () -> workers.submit(() -> {}, () -> {}).block(Duration.ofSeconds(5)));
+            hold.countDown();
+            assertTrue(workers.awaitIdle(Duration.ofSeconds(5)));
+        } finally {
+            workers.close();
+        }
+    }
+
     /** A call failing with an Error ends with it, and no longer counts as running. */
     @Test
     void aCallFailingWithAnErrorEnds() throws Exception {

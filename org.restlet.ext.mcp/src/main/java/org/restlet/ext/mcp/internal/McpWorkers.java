@@ -84,12 +84,38 @@ public final class McpWorkers {
      * @return Completes when the call ends.
      */
     public Mono<Void> submit(Operation operation, Runnable cancel, Duration limit) {
+        return submit(release -> operation.run(), cancel, limit);
+    }
+
+    /** A call that may free its admission permit before it ends. */
+    @FunctionalInterface
+    public interface ReleasingOperation {
+        /**
+         * Runs the call.
+         *
+         * @param release Frees the permit of the call, once: to run before handing over what a
+         *     subscriber may answer with a call of its own, which would otherwise be refused for
+         *     want of the permit this call still holds. The call may go on, cleaning up.
+         * @throws Exception When the call fails.
+         */
+        void run(Runnable release) throws Exception;
+    }
+
+    /**
+     * Submits a call that frees its admission permit when it chooses, at the latest when it ends.
+     *
+     * @param operation The call.
+     * @param cancel Run when the call is cancelled.
+     * @param limit The time limit of the call, or null for none.
+     * @return Completes when the call ends.
+     */
+    public Mono<Void> submit(ReleasingOperation operation, Runnable cancel, Duration limit) {
         Mono<Void> call = Mono.<Void>create(sink -> admit(sink, operation, cancel));
         return limit == null ? call : call.timeout(limit);
     }
 
     /** Admits a call, or refuses it at once; cancelling it interrupts its worker. */
-    private void admit(MonoSink<Void> sink, Operation operation, Runnable cancel) {
+    private void admit(MonoSink<Void> sink, ReleasingOperation operation, Runnable cancel) {
         AtomicReference<Thread> worker = new AtomicReference<>();
         AtomicBoolean cancelled = new AtomicBoolean();
         sink.onCancel(
@@ -122,23 +148,30 @@ public final class McpWorkers {
     @SuppressWarnings("java:S1181")
     private void work(
             MonoSink<Void> sink,
-            Operation operation,
+            ReleasingOperation operation,
             AtomicReference<Thread> worker,
             AtomicBoolean cancelled) {
         worker.set(Thread.currentThread());
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable release =
+                () -> {
+                    if (released.compareAndSet(false, true)) {
+                        admission.release();
+                    }
+                };
         Throwable error = null;
         try {
             boolean ran = false;
             try {
                 if (!cancelled.get()) {
                     ran = true;
-                    operation.run();
+                    operation.run(release);
                 }
             } catch (Exception | Error e) {
                 // An Error, such as a failed assertion, ends the call too, and is rethrown.
                 error = e;
             } finally {
-                admission.release();
+                release.run();
             }
             if (ran && !cancelled.get()) {
                 if (error == null) {
