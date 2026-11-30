@@ -345,7 +345,11 @@ public final class McpModernHttpTransport implements McpClientTransport {
      * message size limit, in bytes.
      */
     private void stream(Representation entity, Object id, Emitter sink) throws IOException {
-        try (InputStream input = entity.getStream();
+        InputStream stream = entity.getStream();
+        if (stream == null) {
+            throw new IOException("MCP event stream without content");
+        }
+        try (InputStream input = stream;
                 EventStreamReader reader =
                         new EventStreamReader(
                                 new InputStreamReader(
