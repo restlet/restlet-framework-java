@@ -158,6 +158,9 @@ Changes log
           proxy.
 
     - Bugs fixed
+        - The MCP extension answers a `POST` without content with a `400` parse error: it answered
+          `503` and logged a `NullPointerException`, as an entity without content has no stream to
+          read (#1768).
         - The MCP STDIO connector no longer treats a clean end of its input as a failure: the requests
           already sent are answered before it closes (within the request timeout of the adapter,
           plus 5 s), where they were aborted, so a client that half-closes stdin after its last request, or a

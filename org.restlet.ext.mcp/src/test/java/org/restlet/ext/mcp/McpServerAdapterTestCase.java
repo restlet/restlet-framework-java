@@ -71,6 +71,29 @@ class McpServerAdapterTestCase {
         return request;
     }
 
+    /** A request without content is a parse error, not a failure of the server. */
+    @Test
+    void aRequestWithoutContentIsAParseError() throws Exception {
+        server.start();
+        for (String version : List.of(McpProtocol.VERSION, "2026-07-28")) {
+            Request request = request("");
+            org.restlet.representation.EmptyRepresentation empty =
+                    new org.restlet.representation.EmptyRepresentation();
+            empty.setMediaType(MediaType.APPLICATION_JSON);
+            request.setEntity(empty);
+            request.getHeaders().set(McpProtocol.VERSION_HEADER, version);
+            request.getHeaders().set("Mcp-Method", "tools/list");
+
+            Response response = server.handle(request);
+
+            assertEquals(Status.CLIENT_ERROR_BAD_REQUEST, response.getStatus(), version);
+            Object code = ((Map<?, ?>) envelope(response).get("error")).get("code");
+            assertTrue(
+                    Integer.valueOf(-32700).equals(code) || Integer.valueOf(-32600).equals(code),
+                    version + ": " + code);
+        }
+    }
+
     private Response send(String body) {
         return server.handle(request(body));
     }
