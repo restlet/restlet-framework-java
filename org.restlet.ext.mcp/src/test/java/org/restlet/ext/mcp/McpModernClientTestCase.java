@@ -373,7 +373,6 @@ class McpModernClientTestCase {
         assertThrows(IllegalArgumentException.class, () -> unknown.setMaxInputRounds(0));
     }
 
-    /** Starts the server, if needed, and a modern client with an optional form handler. */
     /**
      * What a call subscribes with reaches the customizer of its request, which runs on a worker of
      * the transport: per-call state such as a credential rendered from the call's parameters.
@@ -420,6 +419,7 @@ class McpModernClientTestCase {
         assertEquals(List.of("alice", "none", "bob"), runs);
     }
 
+    /** Starts the server, if needed, and a modern client with an optional form handler. */
     private McpAsyncClient start(
             String mode, McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> form)
             throws Exception {
