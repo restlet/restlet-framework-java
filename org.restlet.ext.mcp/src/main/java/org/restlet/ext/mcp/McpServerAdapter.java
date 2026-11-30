@@ -96,6 +96,7 @@ public final class McpServerAdapter extends Restlet {
     private final List<McpCallScope> callScopes = new CopyOnWriteArrayList<>();
     private final Map<String, Map<String, Object>> extensions = new ConcurrentHashMap<>();
     private McpTaskStore taskStore;
+    private boolean resourceSubscriptions = true;
     private final McpCoalescingFeed changes = new McpCoalescingFeed(this::publishable);
     private final List<McpSubscription> subscriptions = new CopyOnWriteArrayList<>();
     private SubscriptionRestriction subscriptionRestriction;
@@ -258,6 +259,28 @@ public final class McpServerAdapter extends Restlet {
      */
     public McpChangeBroadcaster getChanges() {
         return changes;
+    }
+
+    /**
+     * Sets whether the adapter advertises resource subscriptions: {@code
+     * capabilities.resources.subscribe} in {@code server/discover}, and {@code
+     * notifications/resources/updated} on {@code subscriptions/listen} streams. It is {@code true}
+     * by default, which suits an application broadcasting resource updates through {@link
+     * #getChanges()}. An application never doing so should turn it off, so that no client waits for
+     * updates that never come: {@code resources} is then advertised without {@code subscribe}, and
+     * a {@code subscriptions/listen} asking for resource updates is answered as for any field the
+     * server doesn't honour. The legacy {@link McpProtocol#LEGACY_VERSIONS} edge never serves
+     * {@code resources/subscribe}, and advertises none either way. Experimental.
+     *
+     * @param value True to serve resource subscriptions.
+     */
+    public synchronized void setResourceSubscriptions(boolean value) {
+        requireConfigurable();
+        resourceSubscriptions = value;
+    }
+
+    public synchronized boolean isResourceSubscriptions() {
+        return resourceSubscriptions;
     }
 
     /**
@@ -585,6 +608,7 @@ public final class McpServerAdapter extends Restlet {
                                                 List.copyOf(prompts),
                                                 List.copyOf(toolFilters),
                                                 taskStore != null,
+                                                resourceSubscriptions,
                                                 Map.copyOf(cacheHints))))
                         .features(McpExtensionFeatures.of(runningMethods, runningExtensions))
                         .features(McpExtensionFeatures.subscriptions(List.copyOf(subscriptions)))

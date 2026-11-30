@@ -62,6 +62,7 @@ public final class McpModernFeatures {
      * @param prompts The prompts.
      * @param toolFilters The tool list filters.
      * @param tasks Whether the adapter serves {@code tasks/*}.
+     * @param resourceSubscriptions Whether the adapter serves resource subscriptions.
      * @param cacheHints The cache hints of the listings, by method.
      */
     public record Registrations(
@@ -71,6 +72,7 @@ public final class McpModernFeatures {
             List<McpAsyncPrompt> prompts,
             List<McpToolFilter> toolFilters,
             boolean tasks,
+            boolean resourceSubscriptions,
             Map<String, McpCacheHint> cacheHints) {
 
         /** The hint of a listing, none by default. */
@@ -220,7 +222,8 @@ public final class McpModernFeatures {
 
     /**
      * The resources: exact URIs first, then templates, in registration order. Subscriptions are
-     * supported: the adapter publishes resource updates through its change feed.
+     * supported unless the application turned them off: the adapter publishes resource updates
+     * through its change feed.
      */
     private static final class Resources implements McpAsyncResourceRepository {
         private final List<McpSchema.Resource> listed = new ArrayList<>();
@@ -228,8 +231,10 @@ public final class McpModernFeatures {
         private final List<Template> templates = new ArrayList<>();
         private final McpCacheHint listHint;
         private final McpCacheHint templatesHint;
+        private final boolean subscriptions;
 
         private Resources(Registrations registrations) {
+            this.subscriptions = registrations.resourceSubscriptions();
             this.listHint = registrations.hint("resources/list");
             this.templatesHint = registrations.hint("resources/templates/list");
             for (McpResource resource : registrations.resources()) {
@@ -320,7 +325,7 @@ public final class McpModernFeatures {
 
         @Override
         public boolean supportsSubscribe() {
-            return true;
+            return subscriptions;
         }
     }
 
