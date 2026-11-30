@@ -42,9 +42,9 @@ import org.restlet.data.Preference;
 import org.restlet.data.ServerSentEvent;
 import org.restlet.data.Status;
 import org.restlet.ext.mcp.McpProtocol;
-import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.EventStreamReader;
 import org.restlet.representation.Representation;
+import org.restlet.representation.StringRepresentation;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Operators;
@@ -297,6 +297,16 @@ public final class McpModernHttpTransport implements McpClientTransport {
         }
     }
 
+    /**
+     * The message as an entity that can be read again, which a request customizer may need: the
+     * signer of AWS Signature Version 4 hashes the body before it is sent, and refuses, or leaves
+     * unsigned, a transient entity such as a {@code ByteArrayRepresentation}.
+     */
+    public static Representation repeatable(byte[] message) {
+        return new StringRepresentation(
+                new String(message, StandardCharsets.UTF_8), MediaType.APPLICATION_JSON);
+    }
+
     private Request request(
             JsonRpc.JSONRPCRequest rpc,
             String version,
@@ -308,9 +318,7 @@ public final class McpModernHttpTransport implements McpClientTransport {
                 new Request(
                         Method.POST,
                         target,
-                        new ByteArrayRepresentation(
-                                McpMessages.encode(mapper, rpc, maxMessageBytes),
-                                MediaType.APPLICATION_JSON));
+                        repeatable(McpMessages.encode(mapper, rpc, maxMessageBytes)));
         customizer.accept(request);
         callCustomizer.accept(request, context);
         request.getHeaders().set(McpProtocol.VERSION_HEADER, version);

@@ -419,6 +419,33 @@ class McpModernClientTestCase {
         assertEquals(List.of("alice", "none", "bob"), runs);
     }
 
+    /**
+     * The body of a request can be read again, so a request customizer can hash it, as the signer
+     * of AWS Signature Version 4 does (#1777).
+     */
+    @Test
+    void theBodyOfARequestCanBeReadAgainByItsCustomizer() throws Exception {
+        List<String> hashed = new CopyOnWriteArrayList<>();
+        start(
+                "HTTP2",
+                null,
+                configured ->
+                        configured.setRequestCustomizer(
+                                request -> {
+                                    try {
+                                        assertFalse(request.getEntity().isTransient());
+                                        String first = request.getEntity().getText();
+                                        assertEquals(first, request.getEntity().getText());
+                                        hashed.add(first);
+                                    } catch (Exception e) {
+                                        throw new IllegalStateException(e);
+                                    }
+                                }));
+
+        assertFalse(hashed.isEmpty(), "the start sends a discovery");
+        assertTrue(hashed.getFirst().contains("server/discover"), hashed.toString());
+    }
+
     /** Starts the server, if needed, and a modern client with an optional form handler. */
     private McpAsyncClient start(
             String mode, McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> form)
