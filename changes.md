@@ -163,6 +163,10 @@ Changes log
           proxy.
 
     - Bugs fixed
+        - The Netty server connector releases the response entity when the client is gone before the
+          response is written, or when writing the response fails before its head is sent: it left
+          the entity unreleased, so a stream wrapping another connection, such as a proxied
+          upstream answer, stayed open (#1774).
         - The MCP extension answers a `POST` without content with a `400` parse error: it answered
           `503` and logged a `NullPointerException`, as an entity without content has no stream to
           read (#1768); the MCP client likewise fails with an `IOException`, not a
