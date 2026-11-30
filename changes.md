@@ -2,6 +2,11 @@ Changes log
 ===========
 
 - 3.0 Milestone 4 (month-day-2026)
+    - Bugs fixed
+        - The MCP client sends its requests as an entity that can be read again, where it sent a
+          transient one: a request customizer can hash the body, as the signer of AWS Signature
+          Version 4 (`ChallengeScheme.HTTP_AWS_SIGV4`) does, which refused a service other than S3
+          and left an S3 body unsigned (`UNSIGNED-PAYLOAD`) (#1777).
 
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes
@@ -173,10 +178,6 @@ Changes log
           result of another call, such as an elicitation handler, when `maxConcurrentCalls` leaves
           no other slot: a call now frees its slot before it hands over its answer, where it freed
           it a moment after, and the handler's call could find the slot still held (#1772).
-        - The MCP client sends its requests as an entity that can be read again, where it sent a
-          transient one: a request customizer can hash the body, as the signer of AWS Signature
-          Version 4 (`ChallengeScheme.HTTP_AWS_SIGV4`) does, which refused a service other than S3
-          and left an S3 body unsigned (`UNSIGNED-PAYLOAD`) (#1777).
         - The MCP STDIO connector no longer treats a clean end of its input as a failure: the requests
           already sent are answered before it closes (within the request timeout of the adapter,
           plus 5 s), where they were aborted, so a client that half-closes stdin after its last request, or a
