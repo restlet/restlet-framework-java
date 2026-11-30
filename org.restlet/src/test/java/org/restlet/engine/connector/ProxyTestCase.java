@@ -396,24 +396,33 @@ class ProxyTestCase {
 
     @Test
     void bypassesProxyForLoopbackHostsByDefault() throws Exception {
-        server = new Server(new Context(), Protocol.HTTP, 0, HELLO);
-        server.start();
+        // macOS (and some JVM setups) pre-set http.nonProxyHosts from the system network
+        // settings, which hides the built-in default of the connector: make it unset.
+        String previous = System.clearProperty("http.nonProxyHosts");
+        try {
+            server = new Server(new Context(), Protocol.HTTP, 0, HELLO);
+            server.start();
 
-        Context context = new Context();
-        context.getParameters().add("proxyHost", "localhost");
-        context.getParameters().add("proxyPort", proxyPort());
-        client = new Client(context, Protocol.HTTP);
-        client.start();
+            Context context = new Context();
+            context.getParameters().add("proxyHost", "localhost");
+            context.getParameters().add("proxyPort", proxyPort());
+            client = new Client(context, Protocol.HTTP);
+            client.start();
 
-        for (String host : List.of("localhost", "127.0.0.1")) {
-            Response response =
-                    client.handle(
-                            new Request(
-                                    Method.GET,
-                                    "http://" + host + ":" + server.getActualPort() + "/l"));
-            assertEquals(Status.SUCCESS_OK, response.getStatus());
+            for (String host : List.of("localhost", "127.0.0.1")) {
+                Response response =
+                        client.handle(
+                                new Request(
+                                        Method.GET,
+                                        "http://" + host + ":" + server.getActualPort() + "/l"));
+                assertEquals(Status.SUCCESS_OK, response.getStatus());
+            }
+            assertTrue(proxy.requestLines.isEmpty(), proxy.requestLines.toString());
+        } finally {
+            if (previous != null) {
+                System.setProperty("http.nonProxyHosts", previous);
+            }
         }
-        assertTrue(proxy.requestLines.isEmpty(), proxy.requestLines.toString());
     }
 
     @Test
