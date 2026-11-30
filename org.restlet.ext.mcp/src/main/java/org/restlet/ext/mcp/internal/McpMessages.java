@@ -42,7 +42,20 @@ public final class McpMessages {
 
     private McpMessages() {}
 
+    /**
+     * Reads a message, at most {@code limit} bytes.
+     *
+     * @param input The stream of the entity: {@code null} for an entity without content, which
+     *     reads as an empty message.
+     * @param limit The most bytes a message may have.
+     * @return The bytes read.
+     * @throws IOException When the stream fails.
+     * @throws MessageLimitException When the message is longer than the limit.
+     */
     public static byte[] read(InputStream input, int limit) throws IOException {
+        if (input == null) {
+            return new byte[0];
+        }
         byte[] bytes = input.readNBytes(limit + 1);
         if (bytes.length > limit) {
             throw new MessageLimitException("MCP message exceeds " + limit + " bytes");
