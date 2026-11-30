@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import org.restlet.Client;
@@ -49,6 +50,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Operators;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.context.ContextView;
 
 /**
  * Sends MCP {@code 2026-07-28} requests over a borrowed, started Restlet HTTP connector, one POST
@@ -79,6 +81,7 @@ public final class McpModernHttpTransport implements McpClientTransport {
     private final McpJsonMapper mapper;
     private final int maxMessageBytes;
     private final Consumer<Request> customizer;
+    private final BiConsumer<Request, ContextView> callCustomizer;
     private final Duration timeout;
     private final McpWorkers calls;
     private final McpWorkers listeners;
@@ -93,6 +96,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
      * @param maxConcurrentCalls The number of calls in flight at once.
      * @param timeout The time limit of each call, listen streams excepted.
      * @param customizer Adds to each request, such as credentials.
+     * @param callCustomizer Adds to each request what its call carries: it gets the Reactor context
+     *     the call was subscribed with.
      */
     public McpModernHttpTransport(
             Client client,
@@ -101,12 +106,14 @@ public final class McpModernHttpTransport implements McpClientTransport {
             int maxMessageBytes,
             int maxConcurrentCalls,
             Duration timeout,
-            Consumer<Request> customizer) {
+            Consumer<Request> customizer,
+            BiConsumer<Request, ContextView> callCustomizer) {
         this.client = Objects.requireNonNull(client, "client");
         this.target = Objects.requireNonNull(target, "target");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
         this.maxMessageBytes = maxMessageBytes;
         this.customizer = Objects.requireNonNull(customizer, "customizer");
+        this.callCustomizer = Objects.requireNonNull(callCustomizer, "callCustomizer");
         this.timeout = timeout;
         calls = new McpWorkers(maxConcurrentCalls, timeout);
         listeners = new McpWorkers(McpProtocol.DEFAULT_MAX_LISTEN_STREAMS, null, timeout);
@@ -197,6 +204,7 @@ public final class McpModernHttpTransport implements McpClientTransport {
             BiFunction<Throwable, Boolean, Throwable> failure) {
         return Flux.<JsonRpc.JSONRPCMessage>create(
                         sink -> {
+                            ContextView context = sink.contextView();
                             AtomicReference<Request> active = new AtomicReference<>();
                             AtomicBoolean dispatched = new AtomicBoolean();
                             Demand demand = new Demand();
@@ -217,7 +225,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
                                                                     params,
                                                                     active,
                                                                     dispatched,
-                                                                    emitter),
+                                                                    emitter,
+                                                                    context),
                                                     () -> abort(active.get()),
                                                     limit)
                                             .subscribe(
@@ -245,12 +254,13 @@ public final class McpModernHttpTransport implements McpClientTransport {
             Map<String, String> params,
             AtomicReference<Request> active,
             AtomicBoolean dispatched,
-            Emitter sink)
+            Emitter sink,
+            ContextView context)
             throws IOException {
         if (closed) {
             throw new IOException("MCP client is closed");
         }
-        Request request = request(rpc, version, name, params);
+        Request request = request(rpc, version, name, params, context);
         active.set(request);
         requests.add(request);
         Response response = null;
@@ -282,7 +292,11 @@ public final class McpModernHttpTransport implements McpClientTransport {
     }
 
     private Request request(
-            JsonRpc.JSONRPCRequest rpc, String version, String name, Map<String, String> params)
+            JsonRpc.JSONRPCRequest rpc,
+            String version,
+            String name,
+            Map<String, String> params,
+            ContextView context)
             throws IOException {
         Request request =
                 new Request(
@@ -292,6 +306,7 @@ public final class McpModernHttpTransport implements McpClientTransport {
                                 McpMessages.encode(mapper, rpc, maxMessageBytes),
                                 MediaType.APPLICATION_JSON));
         customizer.accept(request);
+        callCustomizer.accept(request, context);
         request.getHeaders().set(McpProtocol.VERSION_HEADER, version);
         request.getHeaders().set("Mcp-Method", rpc.method());
         if (name != null) {

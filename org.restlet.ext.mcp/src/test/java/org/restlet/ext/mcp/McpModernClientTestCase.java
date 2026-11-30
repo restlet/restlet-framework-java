@@ -374,6 +374,52 @@ class McpModernClientTestCase {
     }
 
     /** Starts the server, if needed, and a modern client with an optional form handler. */
+    /**
+     * What a call subscribes with reaches the customizer of its request, which runs on a worker of
+     * the transport: per-call state such as a credential rendered from the call's parameters.
+     */
+    @Test
+    void aCallCustomizerGetsTheReactorContextOfItsCall() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        McpAsyncClient modern =
+                start(
+                        "HTTP2",
+                        null,
+                        configured ->
+                                configured.setCallCustomizer(
+                                        (request, context) ->
+                                                seen.add(
+                                                        String.valueOf(
+                                                                context.getOrDefault(
+                                                                        "caller", "none")))));
+
+        modern.tool("echo")
+                .arguments(Map.of("text", "a"))
+                .call()
+                .contextWrite(reactor.util.context.Context.of("caller", "alice"))
+                .block(WAIT);
+        modern.tool("echo").arguments(Map.of("text", "b")).call().block(WAIT);
+        modern.tool("echo")
+                .arguments(Map.of("text", "c"))
+                .call()
+                .contextWrite(reactor.util.context.Context.of("caller", "bob"))
+                .block(WAIT);
+
+        // Each call may send more than one request, and the start sends a discovery: what matters
+        // is that a request gets the context of its own call and of no other.
+        assertEquals("none", seen.getFirst(), "the discovery of the start");
+        int alice = seen.indexOf("alice");
+        int bob = seen.indexOf("bob");
+        assertTrue(0 < alice && alice < bob, seen.toString());
+        List<String> runs = new java.util.ArrayList<>();
+        for (String value : seen.subList(1, seen.size())) {
+            if (runs.isEmpty() || !runs.getLast().equals(value)) {
+                runs.add(value);
+            }
+        }
+        assertEquals(List.of("alice", "none", "bob"), runs);
+    }
+
     private McpAsyncClient start(
             String mode, McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> form)
             throws Exception {

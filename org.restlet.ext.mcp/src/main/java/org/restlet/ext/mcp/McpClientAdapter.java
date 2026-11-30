@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.restlet.Client;
 import org.restlet.Request;
@@ -35,6 +36,7 @@ import org.restlet.ext.mcp.internal.McpServerErrorException;
 import org.restlet.ext.mcp.internal.McpStdioChannel;
 import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
 
 /**
  * Lifecycle facade of an MCP client, on the SDK's {@code 2026-07-28} types. Borrowed Restlet
@@ -93,6 +95,7 @@ public final class McpClientAdapter implements AutoCloseable {
     private int maxMessageBytes = McpProtocol.DEFAULT_MAX_MESSAGE_BYTES;
     private int maxConcurrentCalls = McpProtocol.DEFAULT_MAX_CONCURRENT_CALLS;
     private Consumer<Request> requestCustomizer = request -> {};
+    private BiConsumer<Request, ContextView> callCustomizer = (request, context) -> {};
     private String protocolVersion = McpProtocol.VERSION;
     private McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> formElicitation;
     private McpAsyncElicitationHandler<McpSchema.ElicitUrlRequest> urlElicitation;
@@ -169,6 +172,24 @@ public final class McpClientAdapter implements AutoCloseable {
 
     public synchronized Consumer<Request> getRequestCustomizer() {
         return requestCustomizer;
+    }
+
+    /**
+     * Sets what each request of a 2026-07-28 call over HTTP gets from the call itself, after the
+     * {@linkplain #setRequestCustomizer(Consumer) request customizer}: the Reactor context the call
+     * was subscribed with, so a caller passes per-call state, such as credentials rendered from the
+     * call's parameters, with {@code contextWrite} on the call, as the customizer runs on a worker
+     * thread of the transport. A legacy (2025-11-25) request is not given it.
+     *
+     * @param value The customizer, which gets the request and the context of its call.
+     */
+    public synchronized void setCallCustomizer(BiConsumer<Request, ContextView> value) {
+        requireConfigurable();
+        callCustomizer = Objects.requireNonNull(value);
+    }
+
+    public synchronized BiConsumer<Request, ContextView> getCallCustomizer() {
+        return callCustomizer;
     }
 
     /**
@@ -623,7 +644,8 @@ public final class McpClientAdapter implements AutoCloseable {
                         maxMessageBytes,
                         maxConcurrentCalls,
                         requestTimeout,
-                        requestCustomizer);
+                        requestCustomizer,
+                        callCustomizer);
         return new Modern(
                 modernBuilder(transport).build(),
                 new McpTasksClient(
