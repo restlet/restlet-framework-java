@@ -498,6 +498,41 @@ class McpListenNotificationsTestCase {
                 .coalescedBy(taskId);
     }
 
+    /**
+     * A stream asking for resource updates has them honoured by default, and not once the
+     * application turned resource subscriptions off.
+     */
+    @Test
+    void resourceSubscriptionsFollowTheAdapterSetting() throws Exception {
+        Map<String, Object> asked =
+                Map.of("toolsListChanged", true, "resourceSubscriptions", List.of("test://one"));
+
+        McpServerAdapter on = resourceAdapter();
+        on.start();
+        assertEquals(
+                Map.of("toolsListChanged", true, "resourceSubscriptions", List.of("test://one")),
+                honoured(next(listen(on, asked, null))));
+
+        McpServerAdapter off = resourceAdapter();
+        off.setResourceSubscriptions(false);
+        off.start();
+        assertEquals(Map.of("toolsListChanged", true), honoured(next(listen(off, asked, null))));
+    }
+
+    private McpServerAdapter resourceAdapter() {
+        McpServerAdapter adapter = adapter();
+        McpServerAdapterTestCase.addEcho(adapter);
+        adapter.getResources()
+                .add(
+                        new McpResource(
+                                McpSchema.Resource.builder("test://one", "one").build(),
+                                io.modelcontextprotocol.modern.server.feature.McpAsyncResource.of(
+                                        (ctx, request) ->
+                                                reactor.core.publisher.Mono.error(
+                                                        new IllegalStateException()))));
+        return adapter;
+    }
+
     private McpServerAdapter adapter() {
         McpServerAdapter adapter = new McpServerAdapter();
         adapters.add(adapter);

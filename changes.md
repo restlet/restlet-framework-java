@@ -58,6 +58,12 @@ Changes log
           bracketed and without zone, other hosts must be ASCII host names, and user information
           and percent-encoding are refused.
     - Enhancements
+        - `McpServerAdapter.setResourceSubscriptions(boolean)` lets an application that never
+          broadcasts resource updates stop advertising `capabilities.resources.subscribe` in
+          `server/discover`, so that no client waits for `notifications/resources/updated` that
+          never come; a `subscriptions/listen` asking for resource updates is then answered as for
+          any field the server doesn't honour. It is `true` by default, so nothing changes for
+          existing applications (#1751).
         - `McpClientAdapter.setCallCustomizer(BiConsumer<Request, ContextView>)` gives the customizer
           of a 2026-07-28 request over HTTP the Reactor context its call was subscribed with, so a
           client passes per-call state, such as a credential computed from the call's parameters,
