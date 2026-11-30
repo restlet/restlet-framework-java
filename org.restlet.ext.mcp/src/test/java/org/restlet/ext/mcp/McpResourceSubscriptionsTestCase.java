@@ -9,6 +9,8 @@
 package org.restlet.ext.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -64,7 +66,8 @@ class McpResourceSubscriptionsTestCase {
         adapter.start();
 
         Map<?, ?> resources = resources(adapter);
-        assertTrue(!Boolean.TRUE.equals(resources.get("subscribe")), resources.toString());
+        assertNotNull(resources, "resources are still advertised");
+        assertNotEquals(Boolean.TRUE, resources.get("subscribe"), resources.toString());
     }
 
     /** The setting can't change once the adapter runs. */
