@@ -315,8 +315,11 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             throw new IOException("Missing MCP response entity or media type");
         }
         MediaType mediaType = response.getEntity().getMediaType();
-        try (InputStream input =
-                Objects.requireNonNull(response.getEntity().getStream(), "response stream")) {
+        InputStream stream = response.getEntity().getStream();
+        if (stream == null) {
+            throw new IOException("MCP response without content");
+        }
+        try (InputStream input = stream) {
             if (MediaType.APPLICATION_JSON.isCompatible(mediaType)) {
                 if (!deliver(
                         McpSchema.deserializeJsonRpcMessage(

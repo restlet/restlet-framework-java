@@ -71,11 +71,19 @@ class McpServerAdapterTestCase {
         return request;
     }
 
-    /** A request without content is a parse error, not a failure of the server. */
+    /**
+     * A request without content is answered with a client error under its protocol version, not a
+     * failure of the server.
+     */
     @Test
-    void aRequestWithoutContentIsAParseError() throws Exception {
+    void aRequestWithoutContentIsAClientError() throws Exception {
         server.start();
-        for (String version : List.of(McpProtocol.VERSION, "2026-07-28")) {
+        Map<String, Integer> expected = new java.util.LinkedHashMap<>();
+        expected.put(McpProtocol.VERSION, -32700);
+        expected.put("2026-07-28", -32700);
+        expected.put("2027-04-01", -32022);
+        Map<String, Object> seen = new java.util.LinkedHashMap<>();
+        for (String version : expected.keySet()) {
             Request request = request("");
             org.restlet.representation.EmptyRepresentation empty =
                     new org.restlet.representation.EmptyRepresentation();
@@ -87,11 +95,9 @@ class McpServerAdapterTestCase {
             Response response = server.handle(request);
 
             assertEquals(Status.CLIENT_ERROR_BAD_REQUEST, response.getStatus(), version);
-            Object code = ((Map<?, ?>) envelope(response).get("error")).get("code");
-            assertTrue(
-                    Integer.valueOf(-32700).equals(code) || Integer.valueOf(-32600).equals(code),
-                    version + ": " + code);
+            seen.put(version, ((Map<?, ?>) envelope(response).get("error")).get("code"));
         }
+        assertEquals(expected, seen);
     }
 
     private Response send(String body) {
