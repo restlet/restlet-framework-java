@@ -10,18 +10,27 @@ package org.restlet.ext.grpc.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.grpc.Attributes;
 import io.grpc.CallOptions;
 import io.grpc.ClientStreamTracer;
 import io.grpc.Deadline;
+import io.grpc.InsecureChannelCredentials;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.internal.ClientStreamListener;
+import io.grpc.internal.ClientTransport;
+import io.grpc.internal.ClientTransportFactory;
+import io.grpc.internal.DisconnectError;
+import io.grpc.internal.ManagedClientTransport;
 import io.grpc.internal.StreamListener.MessageProducer;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -53,6 +62,90 @@ class RestletClientStreamTestCase {
         } finally {
             factory.close();
         }
+    }
+
+    @Test
+    void unsupportedTransportControlsFailExplicitly() {
+        var factory =
+                new RestletTransportFactory(
+                        null,
+                        1024,
+                        16384,
+                        1,
+                        java.time.Duration.ofSeconds(1),
+                        false,
+                        io.grpc.SecurityLevel.NONE);
+        AtomicReference<Status> shutdown = new AtomicReference<>();
+        try {
+            var options = new ClientTransportFactory.ClientTransportOptions();
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            factory.newClientTransport(
+                                    new SocketAddress() {
+                                        private static final long serialVersionUID = 1L;
+                                    },
+                                    options,
+                                    null));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            factory.newClientTransport(
+                                    InetSocketAddress.createUnresolved("localhost", 1),
+                                    options,
+                                    null));
+            assertThrows(
+                    UnsupportedOperationException.class,
+                    () -> factory.swapChannelCredentials(InsecureChannelCredentials.create()));
+            var transport =
+                    factory.newClientTransport(
+                            new InetSocketAddress(InetAddress.getLoopbackAddress(), 1),
+                            options.setAuthority("localhost:1"),
+                            null);
+            transport
+                    .start(
+                            new ManagedClientTransport.Listener() {
+                                @Override
+                                public void transportShutdown(Status status, DisconnectError e) {
+                                    shutdown.set(status);
+                                }
+
+                                @Override
+                                public void transportTerminated() {}
+
+                                @Override
+                                public void transportReady() {}
+
+                                @Override
+                                public void transportInUse(boolean inUse) {}
+                            })
+                    .run();
+            AtomicReference<Status> ping = new AtomicReference<>();
+            transport.ping(
+                    new ClientTransport.PingCallback() {
+                        @Override
+                        public void onSuccess(long roundTripTimeNanos) {
+                            throw new AssertionError("PING must not pretend to be supported");
+                        }
+
+                        @Override
+                        public void onFailure(Status cause) {
+                            ping.set(cause);
+                        }
+                    },
+                    Runnable::run);
+            assertEquals(Status.Code.UNIMPLEMENTED, ping.get().getCode());
+        } finally {
+            factory.close();
+        }
+        assertEquals(Status.Code.UNAVAILABLE, shutdown.get().getCode());
+        assertThrows(
+                IllegalStateException.class,
+                () ->
+                        factory.newClientTransport(
+                                new InetSocketAddress(InetAddress.getLoopbackAddress(), 1),
+                                new ClientTransportFactory.ClientTransportOptions(),
+                                null));
     }
 
     @Test
