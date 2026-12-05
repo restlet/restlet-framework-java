@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -224,6 +225,32 @@ class EventStreamTestCase {
                 assertEquals(i + "=re:q" + i, text(reader.read()));
             }
             writer.close();
+            assertNull(reader.read());
+        }
+    }
+
+    /**
+     * Over HTTP/1.1, the response head is only read once the request body is sent: the call only
+     * returns once the writer is closed, and the answers are read then.
+     */
+    @Test
+    void duplexEventsWaitForTheWriterOverHttp11() throws Exception {
+        StreamerClient client = start(false);
+        EventStream<Notes> events = EventStream.newWriter();
+        var call =
+                CompletableFuture.supplyAsync(
+                        () -> client.chat(ChatInput.builder().events(events).build()));
+        EventStreamWriter<Notes> writer = events.asWriter();
+        for (int i = 0; i < 3; i++) {
+            writer.write(note(i, "q" + i));
+        }
+        assertThrows(TimeoutException.class, () -> call.get(500, TimeUnit.MILLISECONDS));
+        writer.close();
+        var output = call.get(10, TimeUnit.SECONDS);
+        try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
+            for (int i = 0; i < 3; i++) {
+                assertEquals(i + "=re:q" + i, text(reader.read()));
+            }
             assertNull(reader.read());
         }
     }
