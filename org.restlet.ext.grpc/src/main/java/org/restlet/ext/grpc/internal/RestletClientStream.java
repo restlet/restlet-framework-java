@@ -442,6 +442,9 @@ final class RestletClientStream extends AbstractClientStream {
             if (t instanceof StreamResetException reset) {
                 long code = reset.getErrorCode();
                 GrpcUtil.Http2Error error = GrpcUtil.Http2Error.forCode(code);
+                // NO_ERROR maps to INTERNAL as the specification says, where grpc-netty reports
+                // UNAVAILABLE. A REFUSED_STREAM is reported as processed, unlike grpc-netty does:
+                // only retries would act on it, and the adapter's channel disables them.
                 Status status =
                         switch (error == null ? GrpcUtil.Http2Error.INTERNAL_ERROR : error) {
                             case CANCEL -> Status.CANCELLED;
