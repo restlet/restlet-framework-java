@@ -13,6 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.data.CookieSetting;
 import org.restlet.data.SameSite;
 
@@ -63,12 +65,6 @@ class CookieSettingReaderTestCase {
     void read_validMaxAge_setsMaxAge() {
         CookieSetting cookieSetting = CookieSettingReader.read("name=value; max-age=3600");
         assertEquals(3600, cookieSetting.getMaxAge());
-    }
-
-    @Test
-    void read_invalidMaxAge_defaultsToIntegerMax() {
-        CookieSetting cookieSetting = CookieSettingReader.read("name=value; max-age=notanumber");
-        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
     }
 
     @Test
@@ -146,19 +142,19 @@ class CookieSettingReaderTestCase {
         assertEquals("quoted value", cookieSetting.getValue());
     }
 
-    /** A date too far away for an {@code int} number of seconds is capped (#1789). */
-    @Test
-    void read_expiresInTheYear9999_capsMaxAge() {
-        CookieSetting cookieSetting =
-                CookieSettingReader.read("name=value; expires=Fri, 31 Dec 9999 23:59:59 GMT");
-        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
-    }
-
-    @Test
-    void read_expiresInTheYear2100_capsMaxAge() {
-        CookieSetting cookieSetting =
-                CookieSettingReader.read("name=value; expires=Fri, 01 Jan 2100 00:00:00 GMT");
-        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
+    /**
+     * A {@code Max-Age} that cannot be parsed, or an {@code Expires} date too far away for an
+     * {@code int} number of seconds (#1789), gives the largest {@code maxAge}.
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "name=value; max-age=notanumber",
+                "name=value; expires=Fri, 31 Dec 9999 23:59:59 GMT",
+                "name=value; expires=Fri, 01 Jan 2100 00:00:00 GMT"
+            })
+    void read_unrepresentableLifetime_capsMaxAge(String header) {
+        assertEquals(Integer.MAX_VALUE, CookieSettingReader.read(header).getMaxAge());
     }
 
     @Test
