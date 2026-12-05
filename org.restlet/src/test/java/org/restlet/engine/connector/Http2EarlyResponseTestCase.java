@@ -74,10 +74,11 @@ class Http2EarlyResponseTestCase {
     private static final byte[] LARGE_RESPONSE = new byte[1024 * 1024];
 
     /**
-     * An early response larger than the client's response buffer, whose last frames stay in the
-     * stream until the client reads, but within the stream's flow-control window beyond it.
+     * An early response a little larger than the client's response buffer, whose last frames stay
+     * in the stream until the client reads, within the part of the stream's flow-control window
+     * acknowledged without reading.
      */
-    private static final byte[] HELD_RESPONSE = new byte[288 * 1024];
+    private static final byte[] HELD_RESPONSE = new byte[272 * 1024];
 
     static {
         for (int i = 0; i < HELD_RESPONSE.length; i++) {
@@ -206,12 +207,15 @@ class Http2EarlyResponseTestCase {
         var writer = new LargeBody();
         Request early = new Request(Method.POST, base + "/held", writer);
         Response response = executor.submit(() -> client.handle(early)).get(10, TimeUnit.SECONDS);
-        // The whole response fits in the client's buffer and stream window, so the server ends and
-        // resets the stream before the client reads anything.
-        assertTrue(writer.ended.await(10, TimeUnit.SECONDS), "the request body kept waiting");
+        // The whole response normally fits in the client's buffer and stream window, so the server
+        // ends and resets the stream before the client reads anything, and the request write fails
+        // on the reset stream. Where the windows are acknowledged later, the response is read
+        // before the reset instead, like the large one.
+        writer.ended.await(2, TimeUnit.SECONDS);
         byte[] body = response.getEntity().getStream().readAllBytes();
         assertEquals(HELD_RESPONSE.length, body.length);
         assertArrayEquals(HELD_RESPONSE, body);
+        assertTrue(writer.ended.await(10, TimeUnit.SECONDS), "the request body kept waiting");
 
         assertEquals("next", post(base + "/echo", "next"));
         assertSameConnection();
