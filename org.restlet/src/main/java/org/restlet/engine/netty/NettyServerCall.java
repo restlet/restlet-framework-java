@@ -557,9 +557,14 @@ class NettyServerCall {
      * @param upgrade The connection upgrade.
      */
     private void upgrade(Response response, NettyConnectionUpgrade upgrade) {
+        if (!claimHead()) {
+            // The connector already answered the request: the connection isn't handed over.
+            releaseQuietly(response.getEntity());
+            notifySent(response, complete(f -> response.notifyDelivered(deliveryFailure(f))));
+            return;
+        }
         completed = true;
         markResponseDelivered();
-        responseHeadWritten = true;
         requestBody.close();
         try {
             ChannelPipeline pipeline = channel.pipeline();
@@ -1030,13 +1035,19 @@ class NettyServerCall {
 
     /**
      * Answers the HTTP/1.1 request with a 500 (Internal Server Error) status and closes the
-     * connection, unless the response head was already written. Called on the event loop when the
-     * connection stayed idle for the connector idle timeout while the call was running: the
-     * response the call may produce later is dropped, and its delivery reported as failed.
+     * connection, unless the response head was already written or the request body wasn't fully
+     * received: the response is then already under way, or the idle connection may be the client's
+     * doing (a stalled upload can't be told from a body the call left unread). Called on the event
+     * loop when the connection stayed idle for the connector idle timeout while the call was
+     * running: the response the call may produce later is dropped, and its delivery reported as
+     * failed.
      *
-     * @return True if the request was answered, false if its response head was already written.
+     * @return True if the request was answered, false if the caller must close the connection.
      */
     boolean answerUnresponsive() {
+        if (!requestBody.isFullyReceived()) {
+            return false;
+        }
         synchronized (this) {
             if (!claimHead()) {
                 return false;

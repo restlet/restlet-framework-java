@@ -36,11 +36,12 @@ Changes log
           before resetting the stream with `NO_ERROR`, as it may while the request body is still
           being sent: a request write failing on the reset stream closed it before the last
           frames of the response were read (#1561).
-        - The Netty HTTP/1.1 server answers a request whose call gives no response within the
-          connector idle timeout (`connector.idleTimeout`, 30 s by default) with a 500 status and a
-          warning naming the request, then closes the connection, where it closed the connection
-          without a word. The response the call produces later is dropped, and reported as not
-          delivered to its `onSent` callback (#1782).
+        - The Netty HTTP/1.1 server answers a fully received request whose call gives no response
+          within the connector idle timeout (`connector.idleTimeout`, 30 s by default) with a 500
+          status and a warning naming the request, then closes the connection, where it closed the
+          connection without a word. The response the call produces later is dropped, and
+          reported as not delivered to its `onSent` callback. A request whose body stalls on the
+          client side still has its connection closed (#1782).
 
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes

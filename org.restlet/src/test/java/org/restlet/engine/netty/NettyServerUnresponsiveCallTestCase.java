@@ -9,6 +9,7 @@
 package org.restlet.engine.netty;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.OutputStream;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -40,8 +42,8 @@ import org.restlet.representation.StringRepresentation;
 
 /**
  * Checks that an HTTP/1.1 request whose call gives no response within the connector idle timeout is
- * answered with a 500 status and a warning, instead of having its connection closed without a word
- * (#1782).
+ * answered with a 500 status and a warning, instead of having its connection closed without a word,
+ * unless the client itself stalled (#1782).
  */
 class NettyServerUnresponsiveCallTestCase {
 
@@ -172,6 +174,104 @@ class NettyServerUnresponsiveCallTestCase {
         assertTrue(
                 received.startsWith("HTTP/1.1 500 "), "Expected a 500 response, got: " + received);
         assertTrue(ended.await(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void closesAStalledUploadWithoutAnswering() throws Exception {
+        CountDownLatch proceed = new CountDownLatch(1);
+        CountDownLatch ended = new CountDownLatch(1);
+
+        server =
+                start(
+                        new Restlet() {
+                            @Override
+                            public void handle(Request request, Response response) {
+                                try {
+                                    // The client sends 2 of the 10 announced bytes, then stalls.
+                                    proceed.await(10, TimeUnit.SECONDS);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                                response.setStatus(Status.SUCCESS_NO_CONTENT);
+                                ended.countDown();
+                            }
+                        });
+
+        String received;
+        try (Socket socket = new Socket("localhost", server.getActualPort())) {
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(
+                    ("POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n"
+                                    + "Content-Length: 10\r\n\r\nhi")
+                            .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            received =
+                    new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+        } finally {
+            proceed.countDown();
+        }
+
+        // The client stalled: the connection is closed as before, without blaming the call.
+        assertEquals("", received);
+        assertTrue(ended.await(10, TimeUnit.SECONDS));
+        assertTrue(
+                warnings.stream().noneMatch(w -> w.contains("/upload")),
+                "Expected no warning, got: " + warnings);
+    }
+
+    @Test
+    void dropsALateConnectionUpgrade() throws Exception {
+        CountDownLatch proceed = new CountDownLatch(1);
+        CountDownLatch sent = new CountDownLatch(1);
+        AtomicReference<Status> sentStatus = new AtomicReference<>();
+        AtomicBoolean upgraded = new AtomicBoolean();
+
+        server =
+                start(
+                        new Restlet() {
+                            @Override
+                            public void handle(Request request, Response response) {
+                                try {
+                                    proceed.await(10, TimeUnit.SECONDS);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                                response.getAttributes()
+                                        .put(
+                                                NettyConnectionUpgrade.ATTRIBUTE,
+                                                (NettyConnectionUpgrade)
+                                                        context -> upgraded.set(true));
+                                response.setStatus(Status.INFO_SWITCHING_PROTOCOL);
+                                response.setOnSent(
+                                        (req, resp) -> {
+                                            sentStatus.set(resp.getStatus());
+                                            sent.countDown();
+                                        });
+                            }
+                        });
+
+        String received;
+        try (Socket socket = new Socket("localhost", server.getActualPort())) {
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(
+                    ("GET /up HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n"
+                                    + "Upgrade: test\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            received =
+                    new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+        } finally {
+            proceed.countDown();
+        }
+
+        assertTrue(
+                received.startsWith("HTTP/1.1 500 "), "Expected a 500 response, got: " + received);
+        assertEquals(1, received.split("HTTP/1.1 ", -1).length - 1, "One response only");
+        assertTrue(sent.await(10, TimeUnit.SECONDS));
+        assertEquals(Status.CONNECTOR_ERROR_COMMUNICATION.getCode(), sentStatus.get().getCode());
+        assertFalse(upgraded.get(), "The answered connection must not be handed over");
     }
 
     private Server start(Restlet restlet) throws Exception {
