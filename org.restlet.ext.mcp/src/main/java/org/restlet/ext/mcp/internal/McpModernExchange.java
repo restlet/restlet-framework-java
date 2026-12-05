@@ -393,6 +393,12 @@ public final class McpModernExchange {
                 throw new IOException("MCP request got no response");
             }
             head.complete(new Reply(Status.SUCCESS_OK, null, true));
+            if (gate != null) {
+                // As the authorization step left them on the context it forwarded.
+                gate.bound(
+                        forwarded.streamExpiry().orElse(null),
+                        forwarded.streamCheck().orElse(null));
+            }
             JsonRpc.JSONRPCResponse last = null;
             // Closing the stream cancels the SDK's, should the loop end early.
             try (Stream<JsonRpc.JSONRPCMessage> messages =

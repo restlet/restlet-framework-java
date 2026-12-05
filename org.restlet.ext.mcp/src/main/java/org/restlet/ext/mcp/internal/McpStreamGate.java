@@ -10,17 +10,23 @@ package org.restlet.ext.mcp.internal;
 
 import io.modelcontextprotocol.modern.McpSchema.SubscriptionFilter;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * What a {@code subscriptions/listen} stream's transport tells the {@link McpCoalescingFeed}, which
  * the SDK can't: the subscriptions the stream was acknowledged with, and how many of its changes
- * are still on their way to the client. The SDK queues a stream's notifications without bound and
- * keeps asking for more, so a stream's backlog is only seen where its events are written; the
- * exchange puts the gate in the Reactor context of the stream it reads. Internal to the MCP
- * extension.
+ * are still on their way to the client, and until when it may go on. The SDK queues a stream's
+ * notifications without bound and keeps asking for more, so a stream's backlog is only seen where
+ * its events are written; the exchange puts the gate in the Reactor context of the stream it reads.
+ * Internal to the MCP extension.
  */
 public final class McpStreamGate {
+    private static final Logger LOGGER = Logger.getLogger(McpStreamGate.class.getName());
+
     /** The Reactor context key of a stream's gate. */
     public static final Object KEY = McpStreamGate.class;
 
@@ -30,6 +36,46 @@ public final class McpStreamGate {
     private final AtomicInteger inFlight = new AtomicInteger();
     private volatile SubscriptionFilter honoured;
     private volatile Runnable wake = () -> {};
+    private volatile Instant expiry;
+    private volatile BooleanSupplier check;
+
+    /**
+     * Bounds the stream's lifetime, before the stream subscribes to the feed: the feed ends it at
+     * the expiry, or before a change the check refuses.
+     *
+     * @param expiry The instant the stream ends at, or null.
+     * @param check Whether the stream may deliver one more change, or null.
+     */
+    public void bound(Instant expiry, BooleanSupplier check) {
+        this.expiry = expiry;
+        this.check = check;
+    }
+
+    /** The instant the stream ends at, or null. */
+    Instant expiry() {
+        return expiry;
+    }
+
+    /**
+     * Whether the stream may deliver one more change: before its expiry, and as its check says. A
+     * check that throws ends the stream.
+     */
+    boolean permits() {
+        Instant end = expiry;
+        if (end != null && !Instant.now().isBefore(end)) {
+            return false;
+        }
+        BooleanSupplier current = check;
+        if (current == null) {
+            return true;
+        }
+        try {
+            return current.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Ending an MCP listen stream whose check failed", e);
+            return false;
+        }
+    }
 
     /**
      * Records the subscriptions the stream was acknowledged with, before the acknowledgment is

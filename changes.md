@@ -2,6 +2,16 @@ Changes log
 ===========
 
 - 3.0 Milestone 4 (month-day-2026)
+    - Enhancements
+        - An MCP server can end a `subscriptions/listen` stream, such as one carrying the
+          `notifications/tasks` of the Tasks extension, when the credential that opened it expires
+          or is revoked, where the stream outlived it until the client went away (#1783). The
+          authorization step, such as an `McpInterceptor`, sets `McpRequestContext.setStreamExpiry`
+          (experimental), typically to the bearer token's `exp`, and `setStreamCheck`
+          (experimental), a check run before each notification. At the expiry, or once the check
+          refuses or fails, the stream delivers nothing more and ends gracefully with the
+          completion result of `subscriptions/listen`, over HTTP and stdio, so the client can listen
+          again with a fresh credential.
     - Bugs fixed
         - The MCP client sends its requests as an entity that can be read again, where it sent a
           transient one: a request customizer can hash the body, as the signer of AWS Signature

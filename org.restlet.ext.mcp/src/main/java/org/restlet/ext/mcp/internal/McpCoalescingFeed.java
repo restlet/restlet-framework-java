@@ -11,19 +11,25 @@ package org.restlet.ext.mcp.internal;
 import io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster;
 import io.modelcontextprotocol.modern.server.feature.McpChangePublisher;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.McpNotification;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * The changes of an adapter, kept for each listening stream until it can take them, so that the
@@ -33,8 +39,10 @@ import reactor.core.publisher.FluxSink;
  * subscriber asks for. A pending change is replaced in place by a later one of the same coalescing
  * identity: an {@link McpNotification} with the same method, field, scope and {@link
  * McpNotification#key() key}, or another change equal to it, such as a list change. Past {@link
- * #MAX_PENDING}, the oldest pending change is dropped, logged as a warning once per stream.
- * Internal to the MCP extension.
+ * #MAX_PENDING}, the oldest pending change is dropped, logged as a warning once per stream. A gated
+ * stream completes, dropping what it has pending, at its gate's expiry or before a change its gate
+ * no longer permits, so that the SDK ends it with its completion result. Internal to the MCP
+ * extension.
  */
 public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBroadcaster {
     private static final Logger LOGGER = Logger.getLogger(McpCoalescingFeed.class.getName());
@@ -76,13 +84,38 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
                     Stream stream = new Stream(sink, gate);
                     streams.add(stream);
                     sink.onRequest(ignored -> stream.drain());
-                    sink.onDispose(() -> streams.remove(stream));
+                    Disposable.Swap timer = Disposables.swap();
+                    // A sink takes one dispose action only.
+                    sink.onDispose(
+                            () -> {
+                                streams.remove(stream);
+                                timer.dispose();
+                            });
                     if (gate != null) {
                         gate.onReady(stream::drain);
+                        // Disposed at once should the stream have ended meanwhile.
+                        timer.update(expiry(stream, gate.expiry()));
                         stream.drain();
                     }
                 },
                 FluxSink.OverflowStrategy.ERROR);
+    }
+
+    /**
+     * Ends a stream at its expiry, at once if it already passed.
+     *
+     * @return The timer, or an empty disposable without expiry or once ended.
+     */
+    private static Disposable expiry(Stream stream, Instant expiry) {
+        if (expiry == null) {
+            return Disposables.single();
+        }
+        Duration delay = Duration.between(Instant.now(), expiry);
+        if (delay.isNegative() || delay.isZero()) {
+            stream.end();
+            return Disposables.single();
+        }
+        return Schedulers.parallel().schedule(stream::end, delay.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     /** The identity under which a change replaces a pending one. */
@@ -110,13 +143,16 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
         /** Whether a drop was logged as a warning yet; the next ones are logged finely. */
         private boolean warned;
 
+        /** Whether the stream ended: it takes no more changes. */
+        private volatile boolean ended;
+
         private Stream(FluxSink<ServerChange> sink, McpStreamGate gate) {
             this.sink = sink;
             this.gate = gate;
         }
 
         private void offer(ServerChange change) {
-            if (gate != null && !gate.admits(change)) {
+            if (ended || (gate != null && !gate.admits(change))) {
                 return;
             }
             Object key = coalescing(change);
@@ -140,7 +176,8 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
 
         /** Whether the stream can take one more change now. */
         private boolean ready() {
-            return sink.requestedFromDownstream() > 0
+            return !ended
+                    && sink.requestedFromDownstream() > 0
                     && !sink.isCancelled()
                     && (gate == null || gate.isAcknowledged());
         }
@@ -160,10 +197,23 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
                     if (next == null) {
                         break;
                     }
+                    if (gate != null && !gate.permits()) {
+                        end();
+                        break;
+                    }
                     sink.next(next);
                 }
                 missed = draining.addAndGet(-missed);
             } while (missed != 0);
+        }
+
+        /** Completes the stream, dropping its pending changes. */
+        private void end() {
+            ended = true;
+            synchronized (pending) {
+                pending.clear();
+            }
+            sink.complete();
         }
 
         /**
