@@ -28,6 +28,12 @@ Changes log
           streams with a 501 (Not Implemented) response, without running them, as the server
           protocols of smithy-java 1.9.1 have no event codec (#1559).
     - Bugs fixed
+        - The "Expires" date of a "Set-Cookie" header is now read as RFC 6265 section 5.1.1 describes: a
+          two digit year such as `37` is no longer read as a year of the antiquity (the cookie was
+          seen as expired), a date without day of the week or time zone is no longer ignored, and an
+          impossible date such as `32 Oct` is ignored instead of rolled over. The time zone is not read
+          any more: a named zone or a numeric offset, not allowed in an HTTP date, is read as GMT
+          (#1793).
         - A "Set-Cookie" header whose "Expires" date is more than about 68 years ahead, such as the
           common "Fri, 31 Dec 9999 23:59:59 GMT", was read as a negative "maxAge": the number of
           seconds overflowed. It is now `Integer.MAX_VALUE` (#1789).
