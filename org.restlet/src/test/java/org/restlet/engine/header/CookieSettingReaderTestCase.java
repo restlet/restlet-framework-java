@@ -209,4 +209,25 @@ class CookieSettingReaderTestCase {
         int maxAge = read(date).getMaxAge();
         assertTrue(Math.abs(maxAge - expected) <= 5, date + " -> " + maxAge);
     }
+
+    /** RFC 6265 section 5.3: "Max-Age" decides, wherever "Expires" stands (#1800). */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "name=value; Max-Age=60; Expires=Wed, 21 Oct 2037 07:28:00 GMT",
+                "name=value; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Max-Age=60",
+                "name=value; Max-Age=60; Expires=not-a-date"
+            })
+    void read_maxAgeAndExpires_maxAgeWins(String header) {
+        assertEquals(60, CookieSettingReader.read(header).getMaxAge());
+    }
+
+    /** An unreadable "Max-Age" gives the largest value, and still decides. */
+    @Test
+    void read_unreadableMaxAgeThenExpires_maxAgeWins() {
+        CookieSetting cookieSetting =
+                CookieSettingReader.read(
+                        "name=value; Max-Age=abc; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
+    }
 }
