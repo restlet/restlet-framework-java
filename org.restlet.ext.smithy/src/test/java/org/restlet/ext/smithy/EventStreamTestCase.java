@@ -94,7 +94,13 @@ class EventStreamTestCase {
     private static final MediaType EVENT_STREAM =
             MediaType.valueOf("application/vnd.amazon.eventstream");
     private static final String SECRET = "SECRET";
-    private static final int BIG = 16 * 1024;
+    private static final int BIG = 64 * 1024;
+
+    /**
+     * The most events a stream may hold between its two ends, well above what the connection's
+     * buffers hold (a few MiB of socket buffers on Linux), well below an unbounded stream.
+     */
+    private static final int MAX_AHEAD = 32 * 1024 * 1024 / BIG;
 
     /** Events written by the peer. */
     private final AtomicInteger written = new AtomicInteger();
@@ -372,7 +378,7 @@ class EventStreamTestCase {
         try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
             reader.read();
             int stalled = awaitStable(written);
-            assertTrue(stalled < 200, stalled + " events written ahead of the reader");
+            assertTrue(stalled < MAX_AHEAD, stalled + " events written ahead of the reader");
             for (int i = 0; i < 2 * stalled; i++) {
                 reader.read();
             }
@@ -395,7 +401,7 @@ class EventStreamTestCase {
                                                 .events(events)
                                                 .build()));
         AtomicInteger sent = new AtomicInteger();
-        int total = 400;
+        int total = 2 * MAX_AHEAD;
         var writing =
                 runAsync(
                         () -> {
@@ -407,7 +413,7 @@ class EventStreamTestCase {
                             writer.close();
                         });
         int stalled = awaitStable(sent);
-        assertTrue(stalled < 200, stalled + " events sent ahead of the peer");
+        assertTrue(stalled < MAX_AHEAD, stalled + " events sent ahead of the peer");
         drain.countDown();
         writing.get(30, TimeUnit.SECONDS);
         assertTrue(call.get(30, TimeUnit.SECONDS).getReceived().startsWith("slow:" + total));
