@@ -113,6 +113,27 @@ class McpStreamExpiryTestCase {
         assertEquals("notifications/jobs", next(reader).get("method"));
     }
 
+    /** An expiry too far to be timed, such as {@link Instant#MAX}, leaves the stream open. */
+    @Test
+    void aFarExpiryLeavesTheStreamOpen() throws Exception {
+        McpServerAdapter adapter = new McpServerAdapter();
+        adapters.add(adapter);
+        adapter.getInterceptors()
+                .add(
+                        (message, context, chain) -> {
+                            context.setStreamExpiry(Instant.MAX);
+                            return chain.proceed(message, context);
+                        });
+        adapter.getSubscriptions().add(McpSubscription.of(JOBS));
+        adapter.start();
+
+        EventStreamReader reader = listen(adapter, Map.of(JOBS, true), null);
+        assertEquals(Map.of(JOBS, true), honoured(next(reader)));
+        adapter.getChanges()
+                .broadcast(McpNotification.of("notifications/jobs", Map.of("id", "j-1"), JOBS));
+        assertEquals("notifications/jobs", next(reader).get("method"));
+    }
+
     /**
      * A stream whose credential expired before it opened is acknowledged, as the protocol requires
      * of its first message, then ends at once without a notification.

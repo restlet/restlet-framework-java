@@ -50,6 +50,9 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
     /** The pending changes a stream may hold. */
     public static final int MAX_PENDING = 1024;
 
+    /** The longest delay a stream's expiry is timed for, as many nanoseconds as a long holds. */
+    private static final Duration MAX_TIMED = Duration.ofNanos(Long.MAX_VALUE);
+
     private final Set<Stream> streams = ConcurrentHashMap.newKeySet();
 
     private final UnaryOperator<ServerChange> prepare;
@@ -104,7 +107,8 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
     /**
      * Ends a stream at its expiry, at once if it already passed.
      *
-     * @return The timer, or an empty disposable without expiry or once ended.
+     * @return The timer, or an empty disposable without expiry, once ended, or for an expiry too
+     *     far to be timed, such as {@link Instant#MAX}, which only the gate's check sees.
      */
     private static Disposable expiry(Stream stream, Instant expiry) {
         if (expiry == null) {
@@ -113,6 +117,9 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
         Duration delay = Duration.between(Instant.now(), expiry);
         if (delay.isNegative() || delay.isZero()) {
             stream.end();
+            return Disposables.single();
+        }
+        if (delay.compareTo(MAX_TIMED) > 0) {
             return Disposables.single();
         }
         return Schedulers.parallel().schedule(stream::end, delay.toNanos(), TimeUnit.NANOSECONDS);
