@@ -129,7 +129,7 @@ class SmithyServerBuilderTestCase {
     }
 
     /**
-     * Pins a smithy-java 1.8.0 bug: its RPCv2 server serializes a modeled error without its {@code
+     * Pins a smithy-java 1.9.1 bug: its RPCv2 server serializes a modeled error without its {@code
      * __type}, so the client can't tell which error it is.
      */
     @Test

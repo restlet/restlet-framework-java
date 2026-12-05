@@ -30,6 +30,16 @@
                     "protocol": "smithy.protocols#rpcv2Cbor"
                 }
             }
+        },
+        "streamer": {
+            "plugins": {
+                "java-codegen": {
+                    "service": "restlet.test.events#Streamer",
+                    "namespace": "org.restlet.ext.smithy.generated.streamer",
+                    "modes": ["client", "server"],
+                    "protocol": "aws.protocols#restJson1"
+                }
+            }
         }
     }
 }

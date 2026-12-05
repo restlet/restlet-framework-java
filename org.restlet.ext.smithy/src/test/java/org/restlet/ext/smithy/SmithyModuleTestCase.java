@@ -32,7 +32,7 @@ import org.restlet.Client;
  * Consumers in child JVMs. A named module calls a restJson1 service through the transport, set
  * explicitly or discovered, and hosts a generated service with the SDK server on the class path. A
  * class-path consumer discovers both the server and the transport, over RPCv2 CBOR. In smithy-java
- * 1.8.0, the RPCv2 CBOR modules and the server modules split packages (smithy-java#1437), so they
+ * 1.9.1, the RPCv2 CBOR modules and the server modules split packages (smithy-java#1437), so they
  * stay off the module path.
  */
 class SmithyModuleTestCase {

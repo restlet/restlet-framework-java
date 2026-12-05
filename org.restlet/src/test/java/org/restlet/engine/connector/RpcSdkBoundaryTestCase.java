@@ -71,7 +71,7 @@ class RpcSdkBoundaryTestCase {
                                         !path.getFileName()
                                                 .toString()
                                                 .startsWith("grpc-netty-shaded-"))
-                        // Smithy 1.8.0 splits a package across two automatic modules, so it
+                        // Smithy 1.9.1 splits a package across two automatic modules, so it
                         // can't share a layer; SmithySdkTransportSpikeTestCase covers it.
                         .filter(
                                 path ->

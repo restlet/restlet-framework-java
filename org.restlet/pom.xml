@@ -16,7 +16,7 @@
     <properties>
         <grpc.version>1.85.1</grpc.version>
         <mcp.version>2.1.0</mcp.version>
-        <smithy-java.version>1.8.0</smithy-java.version>
+        <smithy-java.version>1.9.1</smithy-java.version>
         <!-- Known high-priority SpotBugs findings, to be fixed (see Engine, Resource, ...) -->
         <spotbugs.max.violations>9</spotbugs.max.violations>
         <!-- Native QUIC library for the HTTP/3 tests, overridden per platform by the profiles

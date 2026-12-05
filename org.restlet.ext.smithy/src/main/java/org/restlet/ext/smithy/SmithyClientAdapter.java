@@ -55,7 +55,23 @@ import software.amazon.smithy.java.io.datastream.DataStream;
  * discovered under the name {@code restlet} by SDK clients built without a transport, in preference
  * to the SDK's {@code java.net.http} transport.
  *
- * <p>Event streams are not supported.
+ * <p>Event streams pass through as they are framed, and signed event by event, by the SDK's
+ * protocol and auth scheme. An input event stream is sent as a request body of unknown length, each
+ * event written and flushed as the application writes it, and an output event stream is read from
+ * the response body as the application reads it. Both are bounded: a peer reading slowly blocks the
+ * application's writes, and an application reading slowly holds the peer back. Closing the {@code
+ * EventStreamReader} of an output stream cancels it; closing the {@code EventStreamWriter} of an
+ * input stream with an error aborts the request. A peer breaking a stream fails the reader rather
+ * than ending it. Over HTTP/1.1, the response headers are only read once the request body is sent,
+ * so the call of an operation with an input event stream returns, and its request timeout ends,
+ * only once its writer is closed: an operation streaming events both ways at once needs the HTTP/2
+ * transport mode, where the output starts before the input ends.
+ *
+ * <p>The SigV4 signer of smithy-java 1.9.1 refuses to sign a request body of unknown length, so an
+ * input event stream is only signed if its payload hash is given before signing, as the AWS SDKs
+ * do: an interceptor sets the {@code x-amz-content-sha256} header to {@code
+ * STREAMING-AWS4-HMAC-SHA256-EVENTS} in {@code modifyBeforeSigning}. The signer then signs each
+ * event in turn, chaining the signature of the request.
  */
 public final class SmithyClientAdapter implements ClientTransport<HttpRequest, HttpResponse> {
     private static final Executor CALLS =

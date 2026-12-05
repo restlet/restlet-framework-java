@@ -38,6 +38,7 @@ import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.util.Series;
+import software.amazon.smithy.java.core.schema.ApiOperation;
 import software.amazon.smithy.java.framework.model.UnknownOperationException;
 import software.amazon.smithy.java.http.api.HttpHeaders;
 import software.amazon.smithy.java.io.datastream.DataStream;
@@ -151,6 +152,15 @@ public final class SmithyServerHost implements AutoCloseable {
             response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
             return;
         }
+        if (hasEventStream(prepared.resolution().operation().getApiOperation())) {
+            // The server protocols of smithy-java 1.9.1 set no event codec: an input event stream
+            // would fail in the SDK's deserializer, and an output one in its serializer, once the
+            // operation ran.
+            response.setStatus(
+                    Status.SERVER_ERROR_NOT_IMPLEMENTED,
+                    "Event streams are not supported by the Smithy server");
+            return;
+        }
         Representation entity = request.getEntity();
         if (entity != null && entity.getSize() > maxRequestBytes) {
             response.setStatus(Status.CLIENT_ERROR_REQUEST_ENTITY_TOO_LARGE);
@@ -183,6 +193,12 @@ public final class SmithyServerHost implements AutoCloseable {
                 exchange.release();
             }
         }
+    }
+
+    /** Indicates whether an operation streams events in its input or its output. */
+    private static boolean hasEventStream(ApiOperation<?, ?> operation) {
+        return operation.inputEventBuilderSupplier() != null
+                || operation.outputEventBuilderSupplier() != null;
     }
 
     /**
