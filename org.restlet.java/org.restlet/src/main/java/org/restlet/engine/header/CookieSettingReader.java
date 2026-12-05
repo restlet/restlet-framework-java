@@ -190,8 +190,7 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 				if (expires != null) {
 					final Date current = new Date(System.currentTimeMillis());
 					if (DateUtils.after(current, expires)) {
-						// A date too far away for an int number of seconds is
-						// capped (#1789)
+						// A date too far away for an int number of seconds is capped (#1789)
 						result.setMaxAge(
 								(int) Math.min((expires.getTime() - current.getTime()) / 1000, Integer.MAX_VALUE));
 					} else {
