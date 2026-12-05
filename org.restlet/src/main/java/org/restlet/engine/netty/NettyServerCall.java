@@ -91,6 +91,10 @@ class NettyServerCall {
      */
     static final long MAX_DISCARDED_BYTES = ChannelInputStream.HIGH_WATER_MARK;
 
+    /** The failure of a response dropped because the connector already answered the request. */
+    private static final String ABANDONED =
+            "Response dropped: the request was answered after the idle timeout";
+
     /** The parent helper. */
     private final NettyServerHelper helper;
 
@@ -161,6 +165,12 @@ class NettyServerCall {
 
     /** Indicates whether the exchange was completed. */
     private volatile boolean completed;
+
+    /**
+     * Indicates whether the connector answered the request itself, the call giving no response
+     * within the idle timeout: the response of the call is then dropped.
+     */
+    private volatile boolean abandoned;
 
     private NettyRequest restletRequest;
 
@@ -670,7 +680,10 @@ class NettyServerCall {
     }
 
     private void handleException(Response response, Exception exception) {
-        if (isConnectionBroken(exception)) {
+        if (abandoned) {
+            // The connector already answered the request, and logged it.
+            bodyFailure = exception;
+        } else if (isConnectionBroken(exception)) {
             bodyFailure = exception;
             getLogger()
                     .log(
@@ -727,6 +740,9 @@ class NettyServerCall {
 
         try {
             writeHead(entity == null);
+            if (abandoned) {
+                throw new IOException(ABANDONED);
+            }
             if (entity != null) {
                 OutputStream out = getResponseEntityStream();
                 entity.write(out);
@@ -771,10 +787,9 @@ class NettyServerCall {
      * @param emptyBody True if no body follows.
      */
     private void writeHead(boolean emptyBody) {
-        if (responseHeadWritten) {
+        if (!claimHead()) {
             return;
         }
-        responseHeadWritten = true;
 
         int code = statusCode;
         responseEndedWithHead = kind.isStream() && emptyBody && responseTrailers.isEmpty();
@@ -902,6 +917,10 @@ class NettyServerCall {
                 getLogger().log(Level.FINE, "Unable to complete the response: {0}", e.getMessage());
             }
 
+            if (abandoned) {
+                requestBody.close();
+                return listen(channel.newFailedFuture(new IOException(ABANDONED)), delivery);
+            }
             if (!channel.isActive()) {
                 requestBody.close();
                 return listen(channel.newFailedFuture(new ClosedChannelException()), delivery);
@@ -994,6 +1013,43 @@ class NettyServerCall {
 
     private synchronized void markResponseDelivered() {
         responseDelivered = true;
+    }
+
+    /**
+     * Claims the writing of the response head, once.
+     *
+     * @return True if the caller must write the head, false if it was already claimed.
+     */
+    private synchronized boolean claimHead() {
+        if (responseHeadWritten) {
+            return false;
+        }
+        responseHeadWritten = true;
+        return true;
+    }
+
+    /**
+     * Answers the HTTP/1.1 request with a 500 (Internal Server Error) status and closes the
+     * connection, unless the response head was already written. Called on the event loop when the
+     * connection stayed idle for the connector idle timeout while the call was running: the
+     * response the call may produce later is dropped, and its delivery reported as failed.
+     *
+     * @return True if the request was answered, false if its response head was already written.
+     */
+    boolean answerUnresponsive() {
+        synchronized (this) {
+            if (!claimHead()) {
+                return false;
+            }
+            abandoned = true;
+        }
+        DefaultFullHttpResponse response =
+                new DefaultFullHttpResponse(
+                        HttpVersion.HTTP_1_1, HttpResponseStatus.INTERNAL_SERVER_ERROR);
+        response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
+        response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+        channel.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+        return true;
     }
 
     private void completeHttp1(ChannelFuture future, boolean keepAlive) {

@@ -325,7 +325,25 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
         if (evt instanceof IdleStateEvent) {
             if (!Boolean.TRUE.equals(ctx.channel().attr(EVENT_STREAM_ACTIVE).get())) {
-                ctx.close();
+                // A call still without a response is answered, so that the client isn't left with
+                // a connection closed without a word.
+                NettyServerCall call = activeCall.get();
+                if (kind == StreamKind.HTTP1 && call != null && call.answerUnresponsive()) {
+                    helper.getLogger()
+                            .log(
+                                    Level.WARNING,
+                                    "No response to \"{0} {1}\" from {2} within the idle timeout"
+                                            + " of {3} ms: answered with a 500 status and closing"
+                                            + " the connection",
+                                    new Object[] {
+                                        call.getMethod(),
+                                        call.getRequestUri(),
+                                        ctx.channel().remoteAddress(),
+                                        String.valueOf(helper.getConnectorIdleTimeout())
+                                    });
+                } else {
+                    ctx.close();
+                }
             }
         } else {
             super.userEventTriggered(ctx, evt);
