@@ -35,6 +35,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import org.restlet.Context;
 import org.restlet.Request;
@@ -53,6 +54,7 @@ import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import org.restlet.ext.mcp.internal.McpMessages;
 import org.restlet.ext.mcp.internal.McpModernExchange;
 import org.restlet.ext.mcp.internal.McpModernFeatures;
+import org.restlet.ext.mcp.internal.McpRequestStates;
 import org.restlet.ext.mcp.internal.McpTaskMethods;
 import org.restlet.ext.mcp.internal.McpVersions;
 import org.restlet.ext.mcp.internal.McpWorkers;
@@ -104,6 +106,8 @@ public final class McpServerAdapter extends Restlet {
     private volatile McpJsonMapper runningMapper = jsonMapper;
     private byte[] requestStateKey;
     private RequestStateCodec requestStateCodec;
+    private BiPredicate<io.modelcontextprotocol.modern.server.McpRequestContext, String>
+            applicationRequestStates;
     private int maxListenStreams = McpProtocol.DEFAULT_MAX_LISTEN_STREAMS;
     private final Set<String> allowedOrigins = ConcurrentHashMap.newKeySet();
     private McpSchema.Implementation serverInfo =
@@ -427,6 +431,35 @@ public final class McpServerAdapter extends Restlet {
         return requestStateCodec;
     }
 
+    /**
+     * Sets which {@code requestState} values a retry carries were sealed by the application itself,
+     * such as that of an {@code upload_required} result of the files extension, a result type the
+     * application writes: the codec, from {@link #setRequestStateKey} or {@link
+     * #setRequestStateCodec}, doesn't open them, and they reach the handler unchanged in {@code
+     * params.requestState}, where the application must verify them as its own. The codec still
+     * seals the state of {@code input_required} results and opens the states the predicate doesn't
+     * claim, so a state neither accepts is refused. The predicate is given the SDK context, as a
+     * codec is, so that it can claim states for the methods and primitives that use them only, and
+     * it must claim no state of the codec's own format. Experimental.
+     *
+     * @param value The predicate, or null to have the codec open every state.
+     */
+    public synchronized void setApplicationRequestStates(
+            BiPredicate<io.modelcontextprotocol.modern.server.McpRequestContext, String> value) {
+        requireConfigurable();
+        applicationRequestStates = value;
+    }
+
+    /**
+     * Returns which {@code requestState} values the application sealed itself. Experimental.
+     *
+     * @return The predicate, or null.
+     */
+    public synchronized BiPredicate<io.modelcontextprotocol.modern.server.McpRequestContext, String>
+            getApplicationRequestStates() {
+        return applicationRequestStates;
+    }
+
     /** Allowed exact Origin header values. Requests with any other Origin are forbidden. */
     public Set<String> getAllowedOrigins() {
         return allowedOrigins;
@@ -618,17 +651,21 @@ public final class McpServerAdapter extends Restlet {
         }
         McpCacheHint discover = cacheHints.getOrDefault("server/discover", McpCacheHint.NONE);
         builder.discoverCache(discover.ttlMs(), discover.scope());
-        if (requestStateCodec != null) {
-            return builder.requestStateCodec(requestStateCodec).build();
+        RequestStateCodec codec = requestStateCodec;
+        if (codec == null) {
+            var hmac =
+                    HmacRequestStateCodec.builder()
+                            .principalExtractor(McpRequestBinding::identity)
+                            .jsonMapper(jsonMapper);
+            if (requestStateKey != null) {
+                hmac.key(requestStateKey);
+            }
+            codec = hmac.build();
         }
-        var codec =
-                HmacRequestStateCodec.builder()
-                        .principalExtractor(McpRequestBinding::identity)
-                        .jsonMapper(jsonMapper);
-        if (requestStateKey != null) {
-            codec.key(requestStateKey);
+        if (applicationRequestStates != null) {
+            codec = new McpRequestStates(codec, applicationRequestStates);
         }
-        return builder.requestStateCodec(codec.build()).build();
+        return builder.requestStateCodec(codec).build();
     }
 
     @Override

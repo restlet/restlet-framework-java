@@ -206,6 +206,58 @@ class McpRequestStateCodecTestCase {
         assertEquals(64, seen.get(0).length() - "alice|".length());
     }
 
+    /** Without a predicate, the codec refuses a state the application sealed itself. */
+    @Test
+    void anApplicationStateIsRefusedWithoutAPredicate() throws Exception {
+        McpServerAdapter adapter = adapter(null);
+        adapter.start();
+
+        Map<String, Object> asked = result(adapter.handle(call("upload", Map.of(), null)));
+        assertEquals("upload_required", asked.get("resultType"), asked.toString());
+        assertEquals("app.u1", asked.get("requestState"), "the SDK seals no such state");
+        assertEquals(-32602, code(adapter.handle(call("upload", Map.of(), "app.u1"))));
+    }
+
+    /**
+     * With the default codec's key, a state the predicate claims reaches the handler unchanged,
+     * while the codec still opens its own and refuses what neither accepts.
+     */
+    @Test
+    void anApplicationStateReachesTheHandlerWithTheKey() throws Exception {
+        McpServerAdapter adapter = adapter(null);
+        adapter.setRequestStateKey(KEY);
+        adapter.setApplicationRequestStates(McpRequestStateCodecTestCase::uploadState);
+        adapter.start();
+        assertApplicationStates(adapter);
+    }
+
+    /** With an application's codec, such as the AEAD one, the same holds. */
+    @Test
+    void anApplicationStateReachesTheHandlerWithACodec() throws Exception {
+        McpServerAdapter adapter = adapter(McpAeadRequestStateCodec.builder().key(KEY).build());
+        adapter.setApplicationRequestStates(McpRequestStateCodecTestCase::uploadState);
+        assertNotNull(adapter.getApplicationRequestStates());
+        adapter.start();
+        assertApplicationStates(adapter);
+        assertThrows(IllegalStateException.class, () -> adapter.setApplicationRequestStates(null));
+    }
+
+    private static void assertApplicationStates(McpServerAdapter adapter) throws Exception {
+        Map<String, Object> asked = result(adapter.handle(call("upload", Map.of(), null)));
+        assertEquals("app.u1", asked.get("requestState"));
+        assertEquals(
+                "uploaded:app.u1",
+                firstText(result(adapter.handle(call("upload", Map.of(), "app.u1")))));
+        assertEquals(-32602, code(adapter.handle(call("upload", Map.of(), "other.u1"))));
+
+        String state = ask(adapter, Map.of("amount", 10));
+        assertNotEquals("s1", state);
+        assertEquals("approved:s1", firstText(answer(adapter, Map.of("amount", 10), state)));
+        // Claimed for the upload tool only: another tool's handler never sees it.
+        assertEquals(-32602, code(adapter.handle(retry(Map.of("amount", 10), "app.u1"))));
+        assertEquals(-32602, code(adapter.handle(retry(Map.of("amount", 10), "s1"))));
+    }
+
     /** The digest ignores key order, number forms and the params a retry adds. */
     @Test
     void theArgumentsDigestIsCanonical() {
@@ -308,7 +360,36 @@ class McpRequestStateCodecTestCase {
                                                                         "approved:"
                                                                                 + request
                                                                                         .requestState())))));
+        adapter.getTools()
+                .add(
+                        McpAsyncTool.of(
+                                Tool.builder("upload", Map.of("type", "object")).build(),
+                                (ctx, request) ->
+                                        Mono.just(
+                                                McpAsyncResponse.<CallToolOutcome>result(
+                                                        request.requestState() == null
+                                                                ? UploadRequired.of("app.u1")
+                                                                : McpTestFeatures.text(
+                                                                        "uploaded:"
+                                                                                + request
+                                                                                        .requestState())))));
         return adapter;
+    }
+
+    /** A result type the application writes, carrying a state the application sealed itself. */
+    public record UploadRequired(String resultType, String requestState, Map<String, Object> meta)
+            implements CallToolOutcome {
+
+        static UploadRequired of(String requestState) {
+            return new UploadRequired("upload_required", requestState, null);
+        }
+    }
+
+    /** Claims the states of the {@code upload} tool that carry the application's prefix. */
+    static boolean uploadState(McpRequestContext ctx, String state) {
+        return "tools/call".equals(ctx.method())
+                && "upload".equals(ctx.primitiveName())
+                && state.startsWith("app.");
     }
 
     private static String ask(McpServerAdapter adapter, Map<String, Object> arguments)
@@ -329,8 +410,12 @@ class McpRequestStateCodecTestCase {
     }
 
     private static Request call(Map<String, Object> arguments, String state) {
+        return call("approve", arguments, state);
+    }
+
+    private static Request call(String tool, Map<String, Object> arguments, String state) {
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("name", "approve");
+        params.put("name", tool);
         params.put("arguments", arguments);
         if (state != null) {
             params.put("requestState", state);
@@ -361,7 +446,7 @@ class McpRequestStateCodecTestCase {
         request.getHeaders().set(McpProtocol.VERSION_HEADER, MODERN);
         request.getHeaders().set("Accept", "application/json, text/event-stream");
         request.getHeaders().set("Mcp-Method", "tools/call");
-        request.getHeaders().set("Mcp-Name", "approve");
+        request.getHeaders().set("Mcp-Name", tool);
         return request;
     }
 

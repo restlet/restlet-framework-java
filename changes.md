@@ -7,6 +7,13 @@ Changes log
           transient one: a request customizer can hash the body, as the signer of AWS Signature
           Version 4 (`ChallengeScheme.HTTP_AWS_SIGV4`) does, which refused a service other than S3
           and left an S3 body unsigned (`UNSIGNED-PAYLOAD`) (#1777).
+        - An MCP server no longer refuses, on the retry, a `requestState` the application sealed
+          itself, such as that of an `upload_required` result of the files extension (#1781): the
+          states claimed by the predicate given to `McpServerAdapter.setApplicationRequestStates`
+          (experimental) are not opened by the codec, from `setRequestStateKey` or
+          `setRequestStateCodec`, and reach the handler unchanged in `params.requestState`. The
+          codec still seals the `input_required` states and opens the others, so a state neither
+          accepts is refused, over HTTP and stdio.
 
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes
