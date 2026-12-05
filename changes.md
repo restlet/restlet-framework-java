@@ -22,6 +22,10 @@ Changes log
           such a reset with the new `StreamResetException`, which carries the error code, as the
           cause of the failed exchange, of a failed response body read and of the disconnect
           signal, where it reported an `IOException` for a connection closed by the peer (#1561).
+        - The Netty HTTP/2 client could fail the body of a response that the server completed
+          before resetting the stream with `NO_ERROR`, as it may while the request body is still
+          being sent: a request write failing on the reset stream closed it before the last
+          frames of the response were read (#1561).
 
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes

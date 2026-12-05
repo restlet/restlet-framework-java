@@ -795,6 +795,11 @@ public abstract class NettyClientHelper extends ClientHelper {
         Future<Http2StreamChannel> future =
                 new Http2StreamChannelBootstrap(parent)
                         .option(ChannelOption.AUTO_READ, false)
+                        // A failed request write, such as to a stream the server reset after its
+                        // whole response, must not close the stream at once: that would drop the
+                        // response frames still waiting to be read. The call closes the stream
+                        // when it fails, and Netty once a reset stream is read to its end.
+                        .option(ChannelOption.AUTO_CLOSE, false)
                         .handler(
                                 new ChannelInitializer<Channel>() {
                                     @Override
