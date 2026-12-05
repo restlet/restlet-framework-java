@@ -235,12 +235,12 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
         private static final Pattern DELIMITERS =
                 Pattern.compile("[\\t\\x20-\\x2F\\x3B-\\x40\\x5B-\\x60\\x7B-\\x7E]+");
 
-        private static final Pattern TIME =
+        private static final Pattern TIME_TOKEN =
                 Pattern.compile("(\\d{1,2}):(\\d{1,2}):(\\d{1,2})(?:\\D.*)?");
 
-        private static final Pattern DAY = Pattern.compile("(\\d{1,2})(?:\\D.*)?");
+        private static final Pattern DAY_TOKEN = Pattern.compile("(\\d{1,2})(?:\\D.*)?");
 
-        private static final Pattern YEAR = Pattern.compile("(\\d{2,4})(?:\\D.*)?");
+        private static final Pattern YEAR_TOKEN = Pattern.compile("(\\d{2,4})(?:\\D.*)?");
 
         private static final String MONTHS = "janfebmaraprmayjunjulaugsepoctnovdec";
 
@@ -279,7 +279,7 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
         }
 
         private boolean readTime(String token) {
-            Matcher matcher = TIME.matcher(token);
+            Matcher matcher = TIME_TOKEN.matcher(token);
             boolean found = (time == null) && matcher.matches();
 
             if (found) {
@@ -295,7 +295,7 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
         }
 
         private boolean readDay(String token) {
-            Matcher matcher = DAY.matcher(token);
+            Matcher matcher = DAY_TOKEN.matcher(token);
             boolean found = (day == null) && matcher.matches();
 
             if (found) {
@@ -321,7 +321,7 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
         }
 
         private void readYear(String token) {
-            Matcher matcher = YEAR.matcher(token);
+            Matcher matcher = YEAR_TOKEN.matcher(token);
 
             if ((year == null) && matcher.matches()) {
                 int value = Integer.parseInt(matcher.group(1));
@@ -349,7 +349,7 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
                 return Date.from(
                         LocalDateTime.of(year, month, day, time[0], time[1], time[2])
                                 .toInstant(ZoneOffset.UTC));
-            } catch (DateTimeException e) {
+            } catch (DateTimeException _) {
                 // Impossible date or time, such as the 31st of February
                 return null;
             }
