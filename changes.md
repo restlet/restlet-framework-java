@@ -14,15 +14,16 @@ Changes log
           again with a fresh credential.
         - The smithy-java client transport of the Smithy extension (`SmithyClientAdapter`)
           supports event streams, documented as unsupported until now (#1559). Input events are
-          sent as they are written, each one flushed and still signed by the SDK's auth scheme,
-          as SigV4 chains the signature of each event; output events are read as the
+          sent and flushed one by one as they are written, each one signed by the SDK's auth
+          scheme, which chains the SigV4 signatures of the events; output events are read as the
           application reads them. Both ways are bounded by the reader, closing the reader cancels
           an output stream, closing the writer with an error aborts the request, and a peer
           breaking a stream fails the reader. Over HTTP/1.1, an operation with an input event
-          stream returns once its writer is closed; streaming both ways at once needs the HTTP/2
-          transport mode. The SigV4 signer of smithy-java 1.9.1 only signs an input event stream
-          whose payload hash is given, with an `x-amz-content-sha256` header set to
-          `STREAMING-AWS4-HMAC-SHA256-EVENTS` before signing.
+          stream only returns once its writer is closed, so its request timeout covers the whole
+          input stream, and waiting for an output event before closing the writer blocks;
+          streaming both ways at once needs the HTTP/2 transport mode. The SigV4 signer of
+          smithy-java 1.9.1 only signs an input event stream whose payload hash is given, with an
+          `x-amz-content-sha256` header set to `STREAMING-AWS4-HMAC-SHA256-EVENTS` before signing.
         - The experimental `SmithyServerAdapter` answers the calls of operations with event
           streams with a 501 (Not Implemented) response, without running them, as the server
           protocols of smithy-java 1.9.1 have no event codec (#1559).

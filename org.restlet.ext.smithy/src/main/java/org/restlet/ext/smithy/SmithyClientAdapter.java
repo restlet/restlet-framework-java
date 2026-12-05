@@ -62,9 +62,14 @@ import software.amazon.smithy.java.io.datastream.DataStream;
  * application's writes, and an application reading slowly holds the peer back. Closing the {@code
  * EventStreamReader} of an output stream cancels it; closing the {@code EventStreamWriter} of an
  * input stream with an error aborts the request. A peer breaking a stream fails the reader rather
- * than ending it. Over HTTP/1.1, the response headers are only read once the request body is sent,
- * so the call of an operation with an input event stream returns, and its request timeout ends,
- * only once its writer is closed: an operation streaming events both ways at once needs the HTTP/2
+ * than ending it.
+ *
+ * <p>Over HTTP/1.1, the response headers are only read once the request body is sent, so the call
+ * of an operation with an input event stream only returns once its writer is closed. Its request
+ * timeout then covers the whole input stream, which is aborted if it lasts longer. An application
+ * waiting for an output event before closing its writer blocks until that timeout, or forever
+ * without one, and so do both sides when the peer answers before reading the whole input and fills
+ * the connection's buffers. An operation streaming events both ways at once needs the HTTP/2
  * transport mode, where the output starts before the input ends.
  *
  * <p>The SigV4 signer of smithy-java 1.9.1 refuses to sign a request body of unknown length, so an
@@ -154,7 +159,9 @@ public final class SmithyClientAdapter implements ClientTransport<HttpRequest, H
     /**
      * Sets the default time allowed to receive the response headers of a call. The {@link
      * HttpContext#HTTP_REQUEST_TIMEOUT} setting of a call takes precedence. On expiry, the request
-     * is aborted and the call fails with a {@link TransportSocketTimeout}.
+     * is aborted and the call fails with a {@link TransportSocketTimeout}. Over HTTP/1.1, the
+     * response headers are only read once the request body is sent: the timeout also covers the
+     * sending of an input event stream.
      *
      * @param value The default request timeout, or null when unlimited.
      */
