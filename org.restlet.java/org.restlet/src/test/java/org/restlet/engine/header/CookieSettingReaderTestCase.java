@@ -18,19 +18,20 @@ import org.restlet.data.CookieSetting;
 
 class CookieSettingReaderTestCase {
 
-    /** A date too far away for an {@code int} number of seconds is capped (#1789). */
-    @Test
-    void read_expiresInTheYear9999_capsMaxAge() {
-        CookieSetting cookieSetting =
-                CookieSettingReader.read("name=value; expires=Fri, 31 Dec 9999 23:59:59 GMT");
-        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
-    }
-
-    @Test
-    void read_expiresInTheYear2100_capsMaxAge() {
-        CookieSetting cookieSetting =
-                CookieSettingReader.read("name=value; expires=Fri, 01 Jan 2100 00:00:00 GMT");
-        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
+    /**
+     * An {@code Expires} date too far away for an {@code int} number of seconds is capped (#1789);
+     * an unreadable {@code Max-Age} gives the largest value too, and still decides over {@code
+     * Expires} (#1800).
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "name=value; expires=Fri, 31 Dec 9999 23:59:59 GMT",
+                "name=value; expires=Fri, 01 Jan 2100 00:00:00 GMT",
+                "name=value; Max-Age=abc; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+            })
+    void read_unrepresentableLifetime_capsMaxAge(String header) {
+        assertEquals(Integer.MAX_VALUE, CookieSettingReader.read(header).getMaxAge());
     }
 
     @Test
@@ -113,5 +114,17 @@ class CookieSettingReaderTestCase {
                         .getSeconds();
         int maxAge = read(date).getMaxAge();
         assertTrue(Math.abs(maxAge - expected) <= 5, date + " -> " + maxAge);
+    }
+
+    /** RFC 6265 section 5.3: "Max-Age" decides, wherever "Expires" stands (#1800). */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "name=value; Max-Age=60; Expires=Wed, 21 Oct 2037 07:28:00 GMT",
+                "name=value; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Max-Age=60",
+                "name=value; Max-Age=60; Expires=not-a-date"
+            })
+    void read_maxAgeAndExpires_maxAgeWins(String header) {
+        assertEquals(60, CookieSettingReader.read(header).getMaxAge());
     }
 }
