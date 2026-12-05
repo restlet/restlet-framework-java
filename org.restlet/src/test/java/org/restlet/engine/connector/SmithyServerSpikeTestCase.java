@@ -81,7 +81,7 @@ import software.amazon.smithy.model.shapes.ServiceShape;
 import software.amazon.smithy.model.shapes.ShapeId;
 
 /**
- * Feasibility spike for an experimental Smithy server: hosts smithy-java 1.8.0 server protocols
+ * Feasibility spike for an experimental Smithy server: hosts smithy-java 1.9.1 server protocols
  * (restJson1, RPCv2 CBOR) and their handler chain in a Restlet, behind a Restlet router, running
  * each call on its own request thread instead of the SDK's single-thread orchestrator. The host and
  * the model-driven service below are test fixtures, not the production adapter.

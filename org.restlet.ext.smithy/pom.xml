@@ -23,7 +23,7 @@
             <artifactId>client-http</artifactId>
             <version>${lib-smithy-java-version}</version>
         </dependency>
-        <!-- Optional, for the server only. Its API is @SmithyUnstableApi in 1.8.0, and it splits
+        <!-- Optional, for the server only. Its API is @SmithyUnstableApi in 1.9.1, and it splits
              package software.amazon.smithy.java.server with server-api, so it stays on the class
              path, out of the module graph. Applications add the protocol modules they serve, such
              as aws-server-restjson or server-rpcv2-cbor. -->
@@ -97,7 +97,7 @@
     </dependencies>
     <properties>
         <!-- The Smithy version used by smithy-java. -->
-        <lib-smithy-version>1.74.0</lib-smithy-version>
+        <lib-smithy-version>1.74.1</lib-smithy-version>
         <smithy.output>${project.build.directory}/smithy</smithy.output>
     </properties>
     <build>
@@ -118,10 +118,11 @@
                     <execution>
                         <id>default-testCompile</id>
                         <configuration>
-                            <!-- Generated exceptions have no serialVersionUID, and generated
-                                 services overload each operation for sync and async handlers. -->
+                            <!-- Generated exceptions have no serialVersionUID, generated
+                                 services overload each operation for sync and async handlers,
+                                 and generated unions and event streams use unchecked casts. -->
                             <compilerArgs combine.children="append">
-                                <arg>-Xlint:-serial,-overloads</arg>
+                                <arg>-Xlint:-serial,-overloads,-unchecked</arg>
                             </compilerArgs>
                         </configuration>
                     </execution>
@@ -184,6 +185,7 @@
                                 <source>${smithy.output}/greeter/java-codegen/java</source>
                                 <source>${smithy.output}/notes/java-codegen/java</source>
                                 <source>${smithy.output}/counter/java-codegen/java</source>
+                                <source>${smithy.output}/streamer/java-codegen/java</source>
                             </sources>
                         </configuration>
                     </execution>

@@ -45,7 +45,8 @@ operation GetNote {
 @http(method: "POST", uri: "/upload")
 operation Upload {
     input := {
-        // Defaulted: smithy-java 1.8.0's server validation rejects a required streaming member.
+        // Defaulted: smithy-java 1.9.1's server validation rejects a required streaming member.
+        // TODO(smithy-java#1440): once smithy-lang/smithy-java#1443 is released, make it required.
         @httpPayload
         body: Payload = ""
     }
@@ -55,7 +56,7 @@ operation Upload {
     }
 }
 
-/// Like Upload, with a required payload, which smithy-java 1.8.0's server always rejects.
+/// Like Upload, with a required payload, which smithy-java 1.9.1's server always rejects.
 @http(method: "POST", uri: "/required-upload")
 operation RequiredUpload {
     input := {

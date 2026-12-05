@@ -41,13 +41,17 @@ import software.amazon.smithy.java.server.Service;
  * <p>{@link SmithyServerBuilder} builds SDK servers of such adapters, listening on Restlet server
  * connectors.
  *
- * <p>The smithy-java server API is unstable ({@code @SmithyUnstableApi}) in 1.8.0, and its modules
+ * <p>The smithy-java server API is unstable ({@code @SmithyUnstableApi}) in 1.9.1, and its modules
  * split a package, so that they only run on the class path. The optional {@code server-core}
  * dependency of this extension must then be added to the class path. When this module runs as a
  * named module, it reads the class path with {@code --add-reads
  * org.restlet.ext.smithy=ALL-UNNAMED}. A named module using the SDK or generated service types
  * reads it too, with {@code --add-reads your.module=ALL-UNNAMED} (its own name), when compiled and
- * run. Event streams are not supported.
+ * run.
+ *
+ * <p>Event streams are not supported: the server protocols of smithy-java 1.9.1 have no event
+ * codec, so the calls of operations with an input or output event stream get a 501 (Not
+ * Implemented) response, without running.
  */
 public final class SmithyServerAdapter extends Restlet {
     private final List<Service> services = new CopyOnWriteArrayList<>();

@@ -325,7 +325,11 @@ class SmithyServerAdapterTestCase {
         assertEquals(413, call(Method.POST, "/upload", body).getStatus().getCode());
     }
 
-    /** Pins a smithy-java 1.8.0 bug: its server validation rejects a required streaming payload. */
+    /**
+     * Pins a smithy-java 1.9.1 bug (smithy-java#1440): its server validation rejects a required
+     * streaming payload. TODO(smithy-java#1440): expect a success once smithy-lang/smithy-java#1443
+     * is released.
+     */
     @Test
     void requiredStreamingPayloadsAreRejectedUpstream() throws Exception {
         start(false);

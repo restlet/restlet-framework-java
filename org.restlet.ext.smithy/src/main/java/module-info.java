@@ -7,9 +7,12 @@
  * <p>Restlet is a registered trademark of QlikTech International AB.
  */
 /*
- * The server classes use the smithy-java server, which splits a package in 1.8.0
+ * The server classes use the smithy-java server, which splits a package in 1.9.1
  * (smithy-java#1437) and can't be required: they read it on the class path, with --add-reads
  * org.restlet.ext.smithy=ALL-UNNAMED, and its provider is only declared in META-INF/services.
+ *
+ * TODO(smithy-java#1437): once smithy-lang/smithy-java#1445 is released, require the server
+ * modules and declare the server provider here.
  */
 @SuppressWarnings({"requires-automatic", "requires-transitive-automatic"})
 module org.restlet.ext.smithy {

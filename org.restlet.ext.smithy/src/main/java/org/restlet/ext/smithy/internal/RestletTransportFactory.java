@@ -35,8 +35,10 @@ public final class RestletTransportFactory
 
     @Override
     public byte priority() {
-        // smithy-java 1.8.0 picks the lowest priority first, contrary to its Javadoc
+        // smithy-java 1.9.1 picks the lowest priority first, contrary to its Javadoc
         // (smithy-java#1438): -1 comes before the java.net.http transport (0).
+        // TODO(smithy-java#1438): once smithy-lang/smithy-java#1444 is released, return a
+        // positive priority, as the Javadoc of priority() says.
         return -1;
     }
 

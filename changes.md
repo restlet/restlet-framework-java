@@ -12,6 +12,20 @@ Changes log
           refuses or fails, the stream delivers nothing more and ends gracefully with the
           completion result of `subscriptions/listen`, over HTTP and stdio, so the client can listen
           again with a fresh credential.
+        - The smithy-java client transport of the Smithy extension (`SmithyClientAdapter`)
+          supports event streams, documented as unsupported until now (#1559). Input events are
+          sent as they are written, each one flushed and still signed by the SDK's auth scheme,
+          as SigV4 chains the signature of each event; output events are read as the
+          application reads them. Both ways are bounded by the reader, closing the reader cancels
+          an output stream, closing the writer with an error aborts the request, and a peer
+          breaking a stream fails the reader. Over HTTP/1.1, an operation with an input event
+          stream returns once its writer is closed; streaming both ways at once needs the HTTP/2
+          transport mode. The SigV4 signer of smithy-java 1.9.1 only signs an input event stream
+          whose payload hash is given, with an `x-amz-content-sha256` header set to
+          `STREAMING-AWS4-HMAC-SHA256-EVENTS` before signing.
+        - The experimental `SmithyServerAdapter` answers the calls of operations with event
+          streams with a 501 (Not Implemented) response, without running them, as the server
+          protocols of smithy-java 1.9.1 have no event codec (#1559).
     - Bugs fixed
         - A "Set-Cookie" header whose "Expires" date is more than about 68 years ahead, such as the
           common "Fri, 31 Dec 9999 23:59:59 GMT", was read as a negative "maxAge": the number of
@@ -45,6 +59,8 @@ Changes log
           connection without a word. The response the call produces later is dropped, and
           reported as not delivered to its `onSent` callback. A request whose body stalls on the
           client side still has its connection closed (#1782).
+    - Misc
+        - Upgraded smithy-java library to version 1.9.1 (#1559).
 
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes

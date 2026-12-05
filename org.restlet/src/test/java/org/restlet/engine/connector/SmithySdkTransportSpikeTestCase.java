@@ -72,7 +72,7 @@ import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.shapes.ShapeId;
 
 /**
- * R5 feasibility spike: runs pinned smithy-java 1.8.0 dynamic clients, with their own protocol
+ * R5 feasibility spike: runs pinned smithy-java 1.9.1 dynamic clients, with their own protocol
  * codecs, over a Restlet {@link Client} through the SDK's {@link ClientTransport} seam. The
  * transport below is a test fixture, not the production adapter.
  */
