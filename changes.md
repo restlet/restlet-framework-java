@@ -14,6 +14,14 @@ Changes log
           codec and reach the handler unchanged in `params.requestState`, where the application
           must verify them. The codec still seals the `input_required` states and opens the
           others, so a state neither accepts is refused.
+        - The gRPC client reported an HTTP/2 stream reset by the server as a closed connection,
+          with `UNAVAILABLE`: it now maps the RST_STREAM error code as the gRPC over HTTP/2
+          specification does, `CANCEL` to `CANCELLED`, `REFUSED_STREAM` to `UNAVAILABLE`,
+          `ENHANCE_YOUR_CALM` to `RESOURCE_EXHAUSTED`, `INADEQUATE_SECURITY` to
+          `PERMISSION_DENIED` and any other code to `INTERNAL`. The Netty client connector reports
+          such a reset with the new `StreamResetException`, which carries the error code, as the
+          cause of the failed exchange, of a failed response body read and of the disconnect
+          signal, where it reported an `IOException` for a connection closed by the peer (#1561).
 
 - 3.0 Milestone 3 (12-01-2026)
     - Breaking changes

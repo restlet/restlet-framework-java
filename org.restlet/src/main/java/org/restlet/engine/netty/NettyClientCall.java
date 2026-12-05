@@ -54,6 +54,7 @@ import org.restlet.data.Protocol;
 import org.restlet.data.Reference;
 import org.restlet.data.Status;
 import org.restlet.engine.connector.ConnectorHelper;
+import org.restlet.engine.connector.StreamResetException;
 import org.restlet.engine.header.HeaderConstants;
 import org.restlet.engine.header.HeaderUtils;
 import org.restlet.representation.InputRepresentation;
@@ -1152,7 +1153,11 @@ class NettyClientCall {
             answered = responseComplete;
             reusable = false;
             if (!head) {
-                failure = cause;
+                // A stream reset is the cause of the failures it races with, such as a request
+                // write to the reset stream.
+                if (failure == null || cause instanceof StreamResetException) {
+                    failure = cause;
+                }
                 headReceived.signalAll();
             } else if (responseFailure == null && !bodyEnded) {
                 responseFailure = cause;

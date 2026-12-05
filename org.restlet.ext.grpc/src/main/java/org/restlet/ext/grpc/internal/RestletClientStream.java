@@ -17,6 +17,7 @@ import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.internal.AbstractClientStream;
+import io.grpc.internal.GrpcUtil;
 import io.grpc.internal.Http2ClientStreamTransportState;
 import io.grpc.internal.ReadableBuffers;
 import io.grpc.internal.SerializingExecutor;
@@ -42,6 +43,7 @@ import org.restlet.Response;
 import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
+import org.restlet.engine.connector.StreamResetException;
 import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
@@ -327,8 +329,8 @@ final class RestletClientStream extends AbstractClientStream {
                 (status.getCode() == Status.Code.UNAVAILABLE
                                 && current != null
                                 && current.isExpired())
-                        // A peer whose deadline expired resets the stream with CANCEL, which
-                        // Restlet reports as a closed connection. Report it like grpc-netty, so
+                        // A connection closed once the deadline expired, rather than the stream
+                        // reset with CANCEL, is reported like grpc-netty reports the reset, so
                         // that the SDK call turns it into DEADLINE_EXCEEDED.
                         ? Status.CANCELLED
                                 .withDescription("gRPC stream ended after the deadline")
@@ -389,7 +391,13 @@ final class RestletClientStream extends AbstractClientStream {
                 receive(response);
             }
         } catch (IOException | RuntimeException e) {
-            fail(Status.UNAVAILABLE.withDescription("Restlet gRPC exchange failed").withCause(e));
+            Status reset = resetStatus(e);
+            fail(
+                    reset != null
+                            ? reset
+                            : Status.UNAVAILABLE
+                                    .withDescription("Restlet gRPC exchange failed")
+                                    .withCause(e));
         } finally {
             if (response != null && response.getEntity() != null) {
                 response.getEntity().release();
@@ -420,13 +428,48 @@ final class RestletClientStream extends AbstractClientStream {
         return call;
     }
 
+    /**
+     * Returns the status of an exchange failed because the server reset its HTTP/2 stream, mapped
+     * from the RST_STREAM error code as the gRPC over HTTP/2 specification does: CANCEL to
+     * CANCELLED, REFUSED_STREAM to UNAVAILABLE, ENHANCE_YOUR_CALM to RESOURCE_EXHAUSTED,
+     * INADEQUATE_SECURITY to PERMISSION_DENIED, and any other code to INTERNAL.
+     *
+     * @param cause The failure of the exchange, or null.
+     * @return The status, or null if the stream was not reset.
+     */
+    static Status resetStatus(Throwable cause) {
+        for (Throwable t = cause; t != null; t = t.getCause()) {
+            if (t instanceof StreamResetException reset) {
+                long code = reset.getErrorCode();
+                GrpcUtil.Http2Error error = GrpcUtil.Http2Error.forCode(code);
+                Status status =
+                        switch (error == null ? GrpcUtil.Http2Error.INTERNAL_ERROR : error) {
+                            case CANCEL -> Status.CANCELLED;
+                            case REFUSED_STREAM -> Status.UNAVAILABLE;
+                            case ENHANCE_YOUR_CALM -> Status.RESOURCE_EXHAUSTED;
+                            case INADEQUATE_SECURITY -> Status.PERMISSION_DENIED;
+                            default -> Status.INTERNAL;
+                        };
+                return status.withDescription(
+                                "Received RST_STREAM with error code "
+                                        + (error == null ? Long.toString(code) : error.name()))
+                        .withCause(cause);
+            }
+        }
+        return null;
+    }
+
     /** Hands the response head, body and trailers to the SDK. */
     private void receive(Response response) throws IOException {
         if (response.getProtocol() == null || !"2.0".equals(response.getProtocol().getVersion())) {
+            Throwable cause = response.getStatus().getThrowable();
+            Status reset = resetStatus(cause);
             fail(
-                    Status.UNAVAILABLE
-                            .withDescription("gRPC requires an HTTP/2 response")
-                            .withCause(response.getStatus().getThrowable()));
+                    reset != null
+                            ? reset
+                            : Status.UNAVAILABLE
+                                    .withDescription("gRPC requires an HTTP/2 response")
+                                    .withCause(cause));
             return;
         }
         Metadata initial = metadata(response.getHeaders());

@@ -18,6 +18,7 @@ import java.util.Deque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import org.restlet.engine.connector.StreamResetException;
 
 /**
  * Blocking input stream fed by a Netty event loop. The event loop offers content buffers; a
@@ -122,7 +123,9 @@ final class ChannelInputStream extends InputStream {
     public void fail(Throwable cause) {
         lock.lock();
         try {
-            if (!endOfStream) {
+            // A stream reset is the cause of the failures it races with, such as a request write
+            // to the reset stream.
+            if (!endOfStream && (failure == null || cause instanceof StreamResetException)) {
                 failure =
                         (cause instanceof IOException ioe)
                                 ? ioe
