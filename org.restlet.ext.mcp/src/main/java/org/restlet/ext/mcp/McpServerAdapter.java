@@ -376,8 +376,10 @@ public final class McpServerAdapter extends Restlet {
     /**
      * Sets how many {@code subscriptions/listen} streams may be open at once, {@value
      * McpProtocol#DEFAULT_MAX_LISTEN_STREAMS} by default. Listen streams have no time limit and
-     * don't count against {@link #getMaxConcurrentCalls()}; they end when the adapter stops or the
-     * client goes away, and carry heartbeats.
+     * don't count against {@link #getMaxConcurrentCalls()}; they end when the adapter stops, the
+     * client goes away, or the credential that opened them expires or is revoked, as the
+     * authorization step tells with {@link McpRequestContext#setStreamExpiry} and {@link
+     * McpRequestContext#setStreamCheck}, and carry heartbeats.
      *
      * @param value The number of streams, positive.
      */

@@ -540,7 +540,7 @@ class McpListenNotificationsTestCase {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> honoured(Map<String, Object> ack) {
+    static Map<String, Object> honoured(Map<String, Object> ack) {
         assertEquals(
                 McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED,
                 ack.get("method"),
@@ -549,8 +549,16 @@ class McpListenNotificationsTestCase {
     }
 
     /** Opens a listen stream, written in the background to be read event by event. */
-    private static EventStreamReader listen(
+    static EventStreamReader listen(
             McpServerAdapter adapter, Map<String, Object> notifications, String user)
+            throws Exception {
+        Response response = open(adapter, notifications, user);
+        assertEquals(MediaType.TEXT_EVENT_STREAM, response.getEntity().getMediaType());
+        return reader(response);
+    }
+
+    /** Sends a listen request, answered with a stream or, refused, a JSON error. */
+    static Response open(McpServerAdapter adapter, Map<String, Object> notifications, String user)
             throws Exception {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put(MetaKeys.PROTOCOL_VERSION, MODERN);
@@ -572,8 +580,11 @@ class McpListenNotificationsTestCase {
         if (user != null) {
             request.getClientInfo().setUser(new User(user));
         }
-        Response response = adapter.handle(request);
-        assertEquals(MediaType.TEXT_EVENT_STREAM, response.getEntity().getMediaType());
+        return adapter.handle(request);
+    }
+
+    /** Reads a stream's events as written in the background. */
+    static EventStreamReader reader(Response response) throws java.io.IOException {
         var input = new java.io.PipedInputStream(1 << 16);
         var output = new java.io.PipedOutputStream(input);
         Thread.ofVirtual()
@@ -589,7 +600,7 @@ class McpListenNotificationsTestCase {
     }
 
     /** The next message of a stream, skipping heartbeats. */
-    private static Map<String, Object> next(EventStreamReader reader) throws Exception {
+    static Map<String, Object> next(EventStreamReader reader) throws Exception {
         return CompletableFuture.supplyAsync(
                         () -> {
                             try {

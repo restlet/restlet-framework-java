@@ -193,6 +193,20 @@ class McpModernStdioTestCase {
                                                                                         .requestState())))));
         adapter.setApplicationRequestStates(McpRequestStateCodecTestCase::uploadState);
         adapter.getSubscriptions().add(McpSubscription.of("com.example/jobs"));
+        // The listen request of id 12 opens a stream whose credential expires shortly.
+        adapter.getInterceptors()
+                .add(
+                        (message, context, chain) -> {
+                            if (message
+                                            instanceof
+                                            io.modelcontextprotocol.modern.JsonRpc.JSONRPCRequest
+                                                    rpc
+                                    && rpc.id() instanceof Number id
+                                    && id.intValue() == 12) {
+                                context.setStreamExpiry(java.time.Instant.now().plusMillis(500));
+                            }
+                            return chain.proceed(message, context);
+                        });
         adapter.setMaxListenStreams(LISTENS);
         adapter.start();
         Engine.getInstance().getRegisteredServers().add(prototype);
@@ -515,6 +529,22 @@ class McpModernStdioTestCase {
             assertEquals("notifications/jobs", notification.get("method"));
             assertEquals("j-" + i, ((Map<?, ?>) notification.get("params")).get("id"));
         }
+    }
+
+    /** A listen stream ends over stdio at its expiry, with its completion result. */
+    @Test
+    void aListenStreamEndsAtItsExpiry() throws Exception {
+        send(
+                request(
+                        12,
+                        McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                        Map.of("notifications", Map.of("com.example/jobs", true)),
+                        meta()));
+        assertEquals(
+                McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, read().get("method"));
+        Map<String, Object> closing = read();
+        assertEquals(12, ((Number) closing.get("id")).intValue(), closing.toString());
+        assertEquals("complete", result(closing).get("resultType"));
     }
 
     /** A request naming the cancellation method is answered, and cancels nothing. */
