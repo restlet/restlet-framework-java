@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import reactor.core.Exceptions;
 
 /**
  * What a {@code subscriptions/listen} stream's transport tells the {@link McpCoalescingFeed}, which
@@ -58,7 +59,8 @@ public final class McpStreamGate {
 
     /**
      * Whether the stream may deliver one more change: before its expiry, and as its check says. A
-     * check that throws ends the stream.
+     * check that throws, short of a JVM-fatal error, ends the stream, so that it neither wedges the
+     * stream's drain nor reaches the publisher.
      */
     boolean permits() {
         Instant end = expiry;
@@ -71,7 +73,8 @@ public final class McpStreamGate {
         }
         try {
             return current.getAsBoolean();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
+            Exceptions.throwIfJvmFatal(e);
             LOGGER.log(Level.WARNING, "Ending an MCP listen stream whose check failed", e);
             return false;
         }

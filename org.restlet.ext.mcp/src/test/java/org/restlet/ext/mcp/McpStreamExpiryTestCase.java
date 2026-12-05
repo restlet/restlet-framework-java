@@ -259,6 +259,37 @@ class McpStreamExpiryTestCase {
         assertFalse(ended.get());
     }
 
+    /**
+     * A check throwing an error ends its own stream only: the publisher doesn't see the error, and
+     * the other streams still get the change.
+     */
+    @Test
+    void aCheckThrowingAnErrorEndsItsStreamOnly() throws Exception {
+        McpCoalescingFeed feed = new McpCoalescingFeed();
+        McpStreamGate failing = new McpStreamGate();
+        failing.bound(
+                null,
+                () -> {
+                    throw new AssertionError("check broken");
+                });
+        var completed = new java.util.concurrent.CompletableFuture<Void>();
+        feed.changes()
+                .contextWrite(context -> context.put(McpStreamGate.KEY, failing))
+                .subscribe(null, completed::completeExceptionally, () -> completed.complete(null));
+        McpStreamGate healthy = new McpStreamGate();
+        healthy.bound(null, () -> true);
+        List<ServerChange> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+        feed.changes()
+                .contextWrite(context -> context.put(McpStreamGate.KEY, healthy))
+                .subscribe(received::add);
+        failing.acknowledged(SubscriptionFilter.of(Map.of(JOBS, true)));
+        healthy.acknowledged(SubscriptionFilter.of(Map.of(JOBS, true)));
+
+        feed.broadcast(McpNotification.of("n/x", Map.of(), JOBS));
+        completed.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, received.size());
+    }
+
     /** An adapter whose authorization step bounds the streams it opens. */
     private McpServerAdapter adapter(Duration expiresIn, BooleanSupplier check) {
         McpServerAdapter adapter = new McpServerAdapter();
