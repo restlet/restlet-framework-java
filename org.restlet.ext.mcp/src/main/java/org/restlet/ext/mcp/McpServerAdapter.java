@@ -439,8 +439,13 @@ public final class McpServerAdapter extends Restlet {
      * params.requestState}, where the application must verify them as its own. The codec still
      * seals the state of {@code input_required} results and opens the states the predicate doesn't
      * claim, so a state neither accepts is refused. The predicate is given the SDK context, as a
-     * codec is, so that it can claim states for the methods and primitives that use them only, and
-     * it must claim no state of the codec's own format. Experimental.
+     * codec is, so that it can claim states for the methods and primitives that use them only.
+     *
+     * <p>A claimed state skips the codec: neither its signature nor its expiry, user, arguments or
+     * primitive is checked, and a handler can't tell it from a state the codec opened. The
+     * application must therefore refuse a claimed state it can't verify as sealed by itself, and
+     * the plain state a handler puts in its own {@code input_required} result must never satisfy
+     * the predicate, or a client could send that state unsealed and bypass the codec. Experimental.
      *
      * @param value The predicate, or null to have the codec open every state.
      */

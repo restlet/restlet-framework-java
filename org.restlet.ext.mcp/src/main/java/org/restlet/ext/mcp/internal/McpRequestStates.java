@@ -17,8 +17,9 @@ import org.jspecify.annotations.Nullable;
 /**
  * The adapter's codec, except for the {@code requestState} values the application sealed itself,
  * such as that of a result type it writes: those its predicate claims aren't opened, and reach the
- * handler as they came. The codec seals as before and opens the other states, so that a state
- * neither claims nor opens is still refused.
+ * handler as they came, without the codec's checks of signature, expiry and binding, which the
+ * application then makes itself. The codec seals as before and opens the other states, so that a
+ * state neither claims nor opens is still refused.
  *
  * @param codec The codec sealing the {@code input_required} states.
  * @param application Whether a state the client sent back is the application's.
