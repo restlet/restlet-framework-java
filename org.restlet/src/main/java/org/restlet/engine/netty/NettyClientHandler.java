@@ -131,13 +131,17 @@ class NettyClientHandler extends ChannelInboundHandlerAdapter {
 
     /**
      * Records the error code of an RST_STREAM frame, which the HTTP/2 multiplexer passes as a user
-     * event to the stream it resets. The call fails once the stream is closed, after the frames
-     * received before the reset are read.
+     * event to the stream it resets, and tells the call. The call fails once the stream is closed,
+     * after the frames received before the reset are read, even if a request write fails first.
      */
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
         if (evt instanceof Http2ResetFrame reset) {
             this.resetCode = reset.errorCode();
+            NettyClientCall current = this.call;
+            if (current != null) {
+                current.onStreamReset();
+            }
         }
         super.userEventTriggered(ctx, evt);
     }

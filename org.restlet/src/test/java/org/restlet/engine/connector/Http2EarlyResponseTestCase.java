@@ -73,7 +73,16 @@ class Http2EarlyResponseTestCase {
     /** An early response far larger than the flow-control windows. */
     private static final byte[] LARGE_RESPONSE = new byte[1024 * 1024];
 
+    /**
+     * An early response larger than the client's response buffer, whose last frames stay in the
+     * stream until the client reads, but within the stream's flow-control window beyond it.
+     */
+    private static final byte[] HELD_RESPONSE = new byte[288 * 1024];
+
     static {
+        for (int i = 0; i < HELD_RESPONSE.length; i++) {
+            HELD_RESPONSE[i] = (byte) (i * 31);
+        }
         for (int i = 0; i < LARGE_RESPONSE.length; i++) {
             LARGE_RESPONSE[i] = (byte) i;
         }
@@ -185,6 +194,30 @@ class Http2EarlyResponseTestCase {
     }
 
     /**
+     * An early response a little larger than the client's buffer, whose last frames wait unread in
+     * the stream when the reset arrives, is delivered whole: the request write failing on the reset
+     * stream does not fail the response still being read.
+     */
+    @Test
+    void anEarlyResponseHeldUnreadIsDeliveredWholeAfterTheReset() throws Exception {
+        String base = startRestletServer();
+        startClient();
+
+        var writer = new LargeBody();
+        Request early = new Request(Method.POST, base + "/held", writer);
+        Response response = executor.submit(() -> client.handle(early)).get(10, TimeUnit.SECONDS);
+        // The whole response fits in the client's buffer and stream window, so the server ends and
+        // resets the stream before the client reads anything.
+        assertTrue(writer.ended.await(10, TimeUnit.SECONDS), "the request body kept waiting");
+        byte[] body = response.getEntity().getStream().readAllBytes();
+        assertEquals(HELD_RESPONSE.length, body.length);
+        assertArrayEquals(HELD_RESPONSE, body);
+
+        assertEquals("next", post(base + "/echo", "next"));
+        assertSameConnection();
+    }
+
+    /**
      * A client abandoning a request whose response it read entirely resets its stream, even against
      * a server that leaves the stream open: its next request on the connection goes through.
      */
@@ -206,8 +239,9 @@ class Http2EarlyResponseTestCase {
     }
 
     /**
-     * Starts a Restlet HTTP/2 server answering "/early", "/empty" and "/large" without reading the
-     * request, and echoing the request body otherwise; it records the client port of each request.
+     * Starts a Restlet HTTP/2 server answering "/early", "/empty", "/held" and "/large" without
+     * reading the request, and echoing the request body otherwise; it records the client port of
+     * each request.
      *
      * @return The base URI.
      */
@@ -223,6 +257,10 @@ class Http2EarlyResponseTestCase {
                         } else if (path.equals("/empty")) {
                             // Headers only: no entity nor trailers.
                             response.setStatus(org.restlet.data.Status.SUCCESS_NO_CONTENT);
+                        } else if (path.equals("/held")) {
+                            response.setEntity(
+                                    new ByteArrayRepresentation(
+                                            HELD_RESPONSE, MediaType.APPLICATION_OCTET_STREAM));
                         } else if (path.equals("/large")) {
                             response.setEntity(
                                     new ByteArrayRepresentation(

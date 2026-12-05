@@ -164,6 +164,9 @@ class NettyClientCall {
     /** The failure while writing the request body, if any. */
     private Throwable requestFailure;
 
+    /** Indicates whether the peer reset the HTTP/2 stream with an RST_STREAM frame. */
+    private volatile boolean streamReset;
+
     /** Signals whether the background writer or the redirect handler releases the entity. */
     private volatile CompletableFuture<Boolean> releaseRequestEntity;
 
@@ -581,7 +584,15 @@ class NettyClientCall {
                     try {
                         writeRequest(entity);
                     } catch (IOException | RuntimeException e) {
-                        onFailure(e);
+                        if (streamReset) {
+                            // The write failed on the stream the peer reset, possibly after its
+                            // whole response (RFC 9113, section 8.1), whose last frames may still
+                            // wait to be read: the stream's closure, once they are, ends the
+                            // exchange with that response or with the reset.
+                            onRequestFailure(e);
+                        } else {
+                            onFailure(e);
+                        }
                     } finally {
                         if (releaseEntity.join() || forceEntityRelease.get()) {
                             entity.release();
@@ -1128,6 +1139,32 @@ class NettyClientCall {
         if (emptyEntity != null) {
             emptyEntity.release();
         }
+    }
+
+    /**
+     * Called on the event loop when the peer resets the HTTP/2 stream, before the stream is closed.
+     */
+    void onStreamReset() {
+        this.streamReset = true;
+    }
+
+    /**
+     * Called when the request body cannot be written to a stream the peer reset, which is left to
+     * end the exchange once closed.
+     *
+     * @param cause The failure cause.
+     */
+    private void onRequestFailure(Throwable cause) {
+        lock.lock();
+        try {
+            if (!requestSent && requestFailure == null) {
+                requestFailure = cause;
+                requestSentCondition.signalAll();
+            }
+        } finally {
+            lock.unlock();
+        }
+        helper.getLogger().fine(() -> "The request body was cut by the stream reset on " + channel);
     }
 
     /**
