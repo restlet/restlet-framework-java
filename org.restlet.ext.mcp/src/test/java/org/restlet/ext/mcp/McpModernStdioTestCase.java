@@ -177,6 +177,21 @@ class McpModernStdioTestCase {
                                                                                 params.get(
                                                                                         "key"))))))
                                 .withNameParam("key"));
+        adapter.getTools()
+                .add(
+                        McpAsyncTool.of(
+                                Tool.builder("upload", Map.of("type", "object")).build(),
+                                (ctx, request) ->
+                                        Mono.just(
+                                                McpAsyncResponse.<CallToolOutcome>result(
+                                                        request.requestState() == null
+                                                                ? McpRequestStateCodecTestCase
+                                                                        .UploadRequired.of("app.u1")
+                                                                : text(
+                                                                        "uploaded:"
+                                                                                + request
+                                                                                        .requestState())))));
+        adapter.setApplicationRequestStates(McpRequestStateCodecTestCase::uploadState);
         adapter.getSubscriptions().add(McpSubscription.of("com.example/jobs"));
         adapter.setMaxListenStreams(LISTENS);
         adapter.start();
@@ -222,6 +237,35 @@ class McpModernStdioTestCase {
         Map<String, Object> reply = read();
         assertEquals(2, ((Number) reply.get("id")).intValue());
         assertEquals("echo:line", firstText(result(reply)));
+    }
+
+    /**
+     * A state the application sealed itself reaches the handler unchanged on the retry, and one
+     * neither the predicate nor the codec accepts is refused.
+     */
+    @Test
+    void anApplicationStateReachesTheHandler() throws Exception {
+        send(request(4, "tools/call", Map.of("name", "upload", "arguments", Map.of()), meta()));
+        Map<String, Object> asked = result(read());
+        assertEquals("upload_required", asked.get("resultType"), asked.toString());
+        assertEquals("app.u1", asked.get("requestState"));
+
+        send(
+                request(
+                        5,
+                        "tools/call",
+                        Map.of("name", "upload", "arguments", Map.of(), "requestState", "app.u1"),
+                        meta()));
+        assertEquals("uploaded:app.u1", firstText(result(read())));
+
+        send(
+                request(
+                        6,
+                        "tools/call",
+                        Map.of("name", "upload", "arguments", Map.of(), "requestState", "other"),
+                        meta()));
+        Map<String, Object> refused = read();
+        assertEquals(-32602, ((Number) ((Map<?, ?>) refused.get("error")).get("code")).intValue());
     }
 
     /** An extension method is answered on stdio, where no Mcp-Name header is expected. */
