@@ -169,6 +169,10 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 		// Set the cookie name and value
 		CookieSetting result = new CookieSetting(pair.getName(), pair.getValue());
 
+		// Max-Age takes precedence over Expires, whatever their order (RFC 6265
+		// section 5.3)
+		boolean maxAgeRead = false;
+
 		while ((pair = readPair()) != null) {
 			if (pair.getName().equalsIgnoreCase(NAME_SET_PATH)) {
 				result.setPath(pair.getValue());
@@ -183,7 +187,11 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 			} else if (pair.getName().equalsIgnoreCase(NAME_SET_EXPIRES)) {
 				Date expires = CookieDate.parse(pair.getValue());
 
-				if (expires != null) {
+				if (expires == null) {
+					// Ignore the expires header
+					Context.getCurrentLogger().warning(
+							"Ignoring cookie setting expiration date. Unable to parse the date: " + pair.getValue());
+				} else if (!maxAgeRead) {
 					final Date current = new Date(System.currentTimeMillis());
 					if (DateUtils.after(current, expires)) {
 						// A date too far away for an int number of seconds is capped (#1789)
@@ -192,12 +200,9 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 					} else {
 						result.setMaxAge(0);
 					}
-				} else {
-					// Ignore the expires header
-					Context.getCurrentLogger().warning(
-							"Ignoring cookie setting expiration date. Unable to parse the date: " + pair.getValue());
 				}
 			} else if (pair.getName().equalsIgnoreCase(NAME_SET_MAX_AGE)) {
+				maxAgeRead = true;
 				try {
 					result.setMaxAge(Integer.valueOf(pair.getValue()));
 				} catch (NumberFormatException numberFormatException) {

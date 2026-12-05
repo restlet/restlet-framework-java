@@ -3,6 +3,7 @@ Changes log
 
 - 2.6.2 (??-??-2026)
     - Bugs fixed
+        - A `Set-Cookie` header with both `Max-Age` and `Expires` is now read with the value of `Max-Age`, whatever their order, as RFC 6265 section 5.3 requires: an `Expires` written after `Max-Age` replaced it. Issue #1800.
         - The `Expires` date of a `Set-Cookie` header is now read as RFC 6265 section 5.1.1 describes: a two digit year such as `37` is no longer read as a year of the antiquity (the cookie was seen as expired), a date without day of the week or time zone is no longer ignored, and an impossible date such as `32 Oct` is ignored instead of rolled over. The time zone is not read any more: a named zone or a numeric offset, not allowed in an HTTP date, is read as GMT. Issue #1793.
         - A `Set-Cookie` header whose `Expires` date is more than about 68 years ahead, such as the common `Fri, 31 Dec 9999 23:59:59 GMT`, was read as a negative `maxAge`: the number of seconds overflowed. It is now `Integer.MAX_VALUE`. Issue #1789.
         - A request whose preconditions fail (`If-Match`, `If-None-Match`...) with a method that the resource does not support is now answered 405 (Method Not Allowed) with the `Allow` header, instead of 412 (Precondition Failed) or of the status of a custom precondition such as 428, as RFC 9110 section 13.2.1 requires. The supported methods are the ones declared by `ServerResource.updateAllowedMethods()`, the annotated methods by default; a resource that declares nothing is not changed. Issue #1752.
