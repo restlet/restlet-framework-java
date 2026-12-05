@@ -16,9 +16,13 @@ import org.restlet.engine.util.DateUtils;
 import org.restlet.engine.util.StringUtils;
 
 import java.io.IOException;
+import java.time.DateTimeException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Date;
-
-import static org.restlet.engine.util.DateUtils.*;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Cookie setting header reader.
@@ -177,15 +181,7 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 			} else if (pair.getName().equalsIgnoreCase(NAME_SET_DISCARD)) {
 				result.setMaxAge(-1);
 			} else if (pair.getName().equalsIgnoreCase(NAME_SET_EXPIRES)) {
-				Date expires = DateUtils.parse(pair.getValue(), FORMAT_RFC_1036);
-
-				if (expires == null) {
-					expires = DateUtils.parse(pair.getValue(), FORMAT_RFC_1123);
-				}
-
-				if (expires == null) {
-					expires = DateUtils.parse(pair.getValue(), FORMAT_ASC_TIME);
-				}
+				Date expires = CookieDate.parse(pair.getValue());
 
 				if (expires != null) {
 					final Date current = new Date(System.currentTimeMillis());
@@ -230,4 +226,131 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 		return result;
 	}
 
+	/**
+	 * Reads an "Expires" date with the algorithm of RFC 6265 section 5.1.1: the time, the day, the
+	 * month and the year are searched among the tokens of the value, the other tokens (such as the
+	 * day of the week or the time zone) are not read, and the date is a GMT one.
+	 */
+	private static final class CookieDate {
+
+		private static final Pattern DELIMITERS =
+				Pattern.compile("[\\t\\x20-\\x2F\\x3B-\\x40\\x5B-\\x60\\x7B-\\x7E]+");
+
+		private static final Pattern TIME =
+				Pattern.compile("(\\d{1,2}):(\\d{1,2}):(\\d{1,2})(?:\\D.*)?");
+
+		private static final Pattern DAY = Pattern.compile("(\\d{1,2})(?:\\D.*)?");
+
+		private static final Pattern YEAR = Pattern.compile("(\\d{2,4})(?:\\D.*)?");
+
+		private static final String MONTHS = "janfebmaraprmayjunjulaugsepoctnovdec";
+
+		/** The hour, minute and second, or null if not found yet. */
+		private int[] time;
+
+		private Integer day;
+
+		private Integer month;
+
+		private Integer year;
+
+		/**
+		 * Parses an "Expires" value.
+		 *
+		 * @param value The value, possibly null.
+		 * @return The date, or null if the value does not contain a valid date.
+		 */
+		static Date parse(String value) {
+			CookieDate result = new CookieDate();
+
+			if (value != null) {
+				for (String token : DELIMITERS.split(value)) {
+					result.accept(token);
+				}
+			}
+
+			return result.toDate();
+		}
+
+		/** A token fills at most one of the missing parts, tried in the order of the RFC. */
+		private void accept(String token) {
+			if (!readTime(token) && !readDay(token) && !readMonth(token)) {
+				readYear(token);
+			}
+		}
+
+		private boolean readTime(String token) {
+			Matcher matcher = TIME.matcher(token);
+			boolean found = (time == null) && matcher.matches();
+
+			if (found) {
+				time =
+						new int[] {
+							Integer.parseInt(matcher.group(1)),
+							Integer.parseInt(matcher.group(2)),
+							Integer.parseInt(matcher.group(3))
+						};
+			}
+
+			return found;
+		}
+
+		private boolean readDay(String token) {
+			Matcher matcher = DAY.matcher(token);
+			boolean found = (day == null) && matcher.matches();
+
+			if (found) {
+				day = Integer.valueOf(matcher.group(1));
+			}
+
+			return found;
+		}
+
+		private boolean readMonth(String token) {
+			if ((month != null) || (token.length() < 3)) {
+				return false;
+			}
+
+			int index = MONTHS.indexOf(token.substring(0, 3).toLowerCase(Locale.ROOT));
+			boolean found = (index >= 0) && (index % 3 == 0);
+
+			if (found) {
+				month = index / 3 + 1;
+			}
+
+			return found;
+		}
+
+		private void readYear(String token) {
+			Matcher matcher = YEAR.matcher(token);
+
+			if ((year == null) && matcher.matches()) {
+				int value = Integer.parseInt(matcher.group(1));
+
+				if (value <= 69) {
+					year = value + 2000;
+				} else if (value <= 99) {
+					year = value + 1900;
+				} else {
+					year = value;
+				}
+			}
+		}
+
+		private Date toDate() {
+			if ((time == null) || (day == null) || (month == null) || (year == null)
+					|| (year < 1601)) {
+				return null;
+			}
+
+			try {
+				return Date.from(
+						LocalDateTime.of(year, month, day, time[0], time[1], time[2])
+								.toInstant(ZoneOffset.UTC));
+			} catch (DateTimeException e) {
+				// Impossible date or time, such as the 31st of February
+				return null;
+			}
+		}
+	}
 }
