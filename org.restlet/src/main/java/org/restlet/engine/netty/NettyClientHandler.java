@@ -17,9 +17,12 @@ import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http2.Http2Error;
+import io.netty.handler.codec.http2.Http2ResetFrame;
 import io.netty.util.AttributeKey;
 import io.netty.util.ReferenceCountUtil;
 import java.io.IOException;
+import org.restlet.engine.connector.StreamResetException;
 
 /**
  * Inbound handler feeding the response of the bound {@link NettyClientCall}. One instance per
@@ -39,6 +42,9 @@ class NettyClientHandler extends ChannelInboundHandlerAdapter {
 
     /** Skips the content of an interim (1xx) response. */
     private boolean skippingInterim;
+
+    /** The error code of the RST_STREAM frame that reset the HTTP/2 stream, or -1 if none. */
+    private volatile long resetCode = -1;
 
     /**
      * Binds a call to this handler.
@@ -123,17 +129,44 @@ class NettyClientHandler extends ChannelInboundHandlerAdapter {
         return readMore;
     }
 
+    /**
+     * Records the error code of an RST_STREAM frame, which the HTTP/2 multiplexer passes as a user
+     * event to the stream it resets. The call fails once the stream is closed, after the frames
+     * received before the reset are read.
+     */
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+        if (evt instanceof Http2ResetFrame reset) {
+            this.resetCode = reset.errorCode();
+        }
+        super.userEventTriggered(ctx, evt);
+    }
+
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         NettyClientCall current = this.call;
         if (current != null) {
-            current.onFailure(
-                    new IOException(
-                            isClientStopped(ctx.channel())
-                                    ? "Client stopped"
-                                    : "Connection closed by peer"));
+            current.onFailure(closedCause(ctx.channel()));
         }
         super.channelInactive(ctx);
+    }
+
+    /**
+     * Returns the cause of a closed stream: the client's stop, a reset by the peer, or the peer.
+     */
+    private IOException closedCause(Channel channel) {
+        if (isClientStopped(channel)) {
+            return new IOException("Client stopped");
+        }
+        long code = this.resetCode;
+        if (code >= 0) {
+            Http2Error error = Http2Error.valueOf(code);
+            return new StreamResetException(
+                    "HTTP/2 stream reset by peer with error code "
+                            + ((error == null) ? Long.toString(code) : error.name()),
+                    code);
+        }
+        return new IOException("Connection closed by peer");
     }
 
     /** Indicates whether a channel, or its parent connection, was closed by the client's stop. */

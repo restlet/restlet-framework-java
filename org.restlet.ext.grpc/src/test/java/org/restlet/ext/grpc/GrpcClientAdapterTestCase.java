@@ -729,7 +729,10 @@ class GrpcClientAdapterTestCase {
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
                         () -> call.get(30, TimeUnit.SECONDS));
-        assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(error).getCode());
+        // The stopping server resets its open streams with CANCEL before closing the connection.
+        Status status = Status.fromThrowable(error);
+        assertEquals(Status.Code.CANCELLED, status.getCode(), status.toString());
+        assertEquals("Received RST_STREAM with error code CANCEL", status.getDescription());
         assertTrue(client.isStarted());
         assertTrue(peer.awaitTermination(30, TimeUnit.SECONDS));
         peer = NettyServerBuilder.forPort(port).addService(echo()).build().start();
