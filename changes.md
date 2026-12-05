@@ -13,6 +13,9 @@ Changes log
           completion result of `subscriptions/listen`, over HTTP and stdio, so the client can listen
           again with a fresh credential.
     - Bugs fixed
+        - A "Set-Cookie" header whose "Expires" date is more than about 68 years ahead, such as the
+          common "Fri, 31 Dec 9999 23:59:59 GMT", was read as a negative "maxAge": the number of
+          seconds overflowed. It is now `Integer.MAX_VALUE` (#1789).
         - The MCP client sends its requests as an entity that can be read again, where it sent a
           transient one: a request customizer can hash the body, as the signer of AWS Signature
           Version 4 (`ChallengeScheme.HTTP_AWS_SIGV4`) does, which refused a service other than S3

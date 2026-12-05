@@ -13,6 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.data.CookieSetting;
 import org.restlet.data.SameSite;
 
@@ -63,12 +65,6 @@ class CookieSettingReaderTestCase {
     void read_validMaxAge_setsMaxAge() {
         CookieSetting cookieSetting = CookieSettingReader.read("name=value; max-age=3600");
         assertEquals(3600, cookieSetting.getMaxAge());
-    }
-
-    @Test
-    void read_invalidMaxAge_defaultsToIntegerMax() {
-        CookieSetting cookieSetting = CookieSettingReader.read("name=value; max-age=notanumber");
-        assertEquals(Integer.MAX_VALUE, cookieSetting.getMaxAge());
     }
 
     @Test
@@ -144,5 +140,37 @@ class CookieSettingReaderTestCase {
     void read_quotedValue_isUnquoted() {
         CookieSetting cookieSetting = CookieSettingReader.read("name=\"quoted value\"");
         assertEquals("quoted value", cookieSetting.getValue());
+    }
+
+    /**
+     * A {@code Max-Age} that cannot be parsed, or an {@code Expires} date too far away for an
+     * {@code int} number of seconds (#1789), gives the largest {@code maxAge}.
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "name=value; max-age=notanumber",
+                "name=value; expires=Fri, 31 Dec 9999 23:59:59 GMT",
+                "name=value; expires=Fri, 01 Jan 2100 00:00:00 GMT"
+            })
+    void read_unrepresentableLifetime_capsMaxAge(String header) {
+        assertEquals(Integer.MAX_VALUE, CookieSettingReader.read(header).getMaxAge());
+    }
+
+    @Test
+    void read_expiresInOneHour_givesAboutThatManySeconds() {
+        java.util.Date future = new java.util.Date(System.currentTimeMillis() + 3_600_000L);
+        String expires =
+                org.restlet.engine.util.DateUtils.format(
+                        future, org.restlet.engine.util.DateUtils.FORMAT_RFC_1123.getFirst());
+        int maxAge = CookieSettingReader.read("name=value; expires=" + expires).getMaxAge();
+        assertTrue(maxAge > 3_500 && maxAge <= 3_600, String.valueOf(maxAge));
+    }
+
+    @Test
+    void read_expiresInThePast_givesZero() {
+        CookieSetting cookieSetting =
+                CookieSettingReader.read("name=value; expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        assertEquals(0, cookieSetting.getMaxAge());
     }
 }
