@@ -40,13 +40,20 @@ final class TcpRelay implements AutoCloseable {
         while (!listener.isClosed()) {
             try {
                 Socket inbound = listener.accept();
-                Socket outbound = new Socket(InetAddress.getLoopbackAddress(), target);
+                Socket outbound;
+                try {
+                    outbound = new Socket(InetAddress.getLoopbackAddress(), target);
+                } catch (IOException _) {
+                    // The target refused the connection: the relayed one is closed too.
+                    close(inbound);
+                    continue;
+                }
                 sockets.add(inbound);
                 sockets.add(outbound);
                 pump(inbound, outbound);
                 pump(outbound, inbound);
             } catch (IOException _) {
-                // Closed, or the target refused the connection: the next accept tells.
+                // Closed: the loop ends.
             }
         }
     }
