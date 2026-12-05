@@ -32,9 +32,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
@@ -123,18 +126,34 @@ class EventStreamTestCase {
                 }
             };
 
+    /** Runs the calls blocked on a stream, each on its own thread, interrupted after each test. */
+    private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
+
     private Server server;
     private Client restlet;
+    private SmithyServerAdapter adapter;
 
     @AfterEach
     void stop() throws Exception {
         drain.countDown();
+        calls.shutdownNow();
+        if (adapter != null) {
+            adapter.stop();
+        }
         if (restlet != null) {
             restlet.stop();
         }
         if (server != null) {
             server.stop();
         }
+    }
+
+    private <T> CompletableFuture<T> supplyAsync(Supplier<T> call) {
+        return CompletableFuture.supplyAsync(call, calls);
+    }
+
+    private CompletableFuture<Void> runAsync(Runnable task) {
+        return CompletableFuture.runAsync(task, calls);
     }
 
     /** Starts the peer and the borrowed client, over HTTP/2 or HTTP/1.1. */
@@ -176,7 +195,7 @@ class EventStreamTestCase {
         StreamerClient client = start(http2);
         EventStream<Notes> events = EventStream.newWriter();
         var call =
-                CompletableFuture.supplyAsync(
+                supplyAsync(
                         () ->
                                 client.publish(
                                         PublishInput.builder()
@@ -213,9 +232,7 @@ class EventStreamTestCase {
     void duplexEventsInterleaveOverHttp2() throws Exception {
         StreamerClient client = start(true);
         EventStream<Notes> events = EventStream.newWriter();
-        var call =
-                CompletableFuture.supplyAsync(
-                        () -> client.chat(ChatInput.builder().events(events).build()));
+        var call = supplyAsync(() -> client.chat(ChatInput.builder().events(events).build()));
         EventStreamWriter<Notes> writer = events.asWriter();
         // The response head arrives before any event is sent.
         var output = call.get(10, TimeUnit.SECONDS);
@@ -237,9 +254,7 @@ class EventStreamTestCase {
     void duplexEventsWaitForTheWriterOverHttp11() throws Exception {
         StreamerClient client = start(false);
         EventStream<Notes> events = EventStream.newWriter();
-        var call =
-                CompletableFuture.supplyAsync(
-                        () -> client.chat(ChatInput.builder().events(events).build()));
+        var call = supplyAsync(() -> client.chat(ChatInput.builder().events(events).build()));
         EventStreamWriter<Notes> writer = events.asWriter();
         for (int i = 0; i < 3; i++) {
             writer.write(note(i, "q" + i));
@@ -330,7 +345,7 @@ class EventStreamTestCase {
         StreamerClient client = start(http2);
         EventStream<Notes> events = EventStream.newWriter();
         var call =
-                CompletableFuture.supplyAsync(
+                supplyAsync(
                         () ->
                                 client.publish(
                                         PublishInput.builder()
@@ -372,7 +387,7 @@ class EventStreamTestCase {
         StreamerClient client = start(http2);
         EventStream<Notes> events = EventStream.newWriter();
         var call =
-                CompletableFuture.supplyAsync(
+                supplyAsync(
                         () ->
                                 client.publish(
                                         PublishInput.builder()
@@ -382,7 +397,7 @@ class EventStreamTestCase {
         AtomicInteger sent = new AtomicInteger();
         int total = 400;
         var writing =
-                CompletableFuture.runAsync(
+                runAsync(
                         () -> {
                             EventStreamWriter<Notes> writer = events.asWriter();
                             for (int i = 0; i < total; i++) {
@@ -405,7 +420,7 @@ class EventStreamTestCase {
     @Test
     void serverRejectsEventStreams() throws Exception {
         AtomicInteger ran = new AtomicInteger();
-        SmithyServerAdapter adapter = new SmithyServerAdapter();
+        adapter = new SmithyServerAdapter();
         adapter.getServices()
                 .add(
                         Streamer.builder()
@@ -444,17 +459,21 @@ class EventStreamTestCase {
         frame.get(body);
         Request publish = new Request(Method.POST, base + "/publish/news");
         publish.setEntity(new ByteArrayRepresentation(body, EVENT_STREAM));
-        Status status = restlet.handle(publish).getStatus();
+        Response published = restlet.handle(publish);
+        Status status = published.getStatus();
+        published.release();
         assertEquals(501, status.getCode(), () -> String.valueOf(status.getThrowable()));
         assertEquals(0, ran.get());
-        adapter.stop();
     }
 
-    /** Waits until a count stops changing for half a second, and returns it. */
+    /** Waits until a count has moved and then stops changing for half a second, and returns it. */
     private static int awaitStable(AtomicInteger count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (count.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
         int last = -1;
         int current = count.get();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (current != last && System.nanoTime() < deadline) {
             last = current;
             Thread.sleep(500);
