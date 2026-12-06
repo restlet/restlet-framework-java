@@ -354,12 +354,10 @@ class McpExtensionMethodsTestCase {
                 IllegalArgumentException.class,
                 () -> McpJsonResult.complete(Map.of("resultType", "task")));
         assertThrows(IllegalArgumentException.class, () -> McpJsonResult.of(" ", Map.of()));
+        Map<String, Object> inputRequired = Map.of("requestState", "request-state-marker-1");
         assertThrows(
                 IllegalArgumentException.class,
-                () ->
-                        McpJsonResult.of(
-                                "input_required",
-                                Map.of("requestState", "request-state-marker-1")));
+                () -> McpJsonResult.of("input_required", inputRequired));
 
         McpJsonResult task = McpJsonResult.of("task", Map.of("_meta", Map.of("k", "v")));
         assertEquals("task", task.resultType());
