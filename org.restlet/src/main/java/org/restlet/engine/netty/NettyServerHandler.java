@@ -71,6 +71,11 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
     /** Whether to read the rest of the current HTTP/1.1 request once the channel read completes. */
     private boolean readRequestBody;
 
+    /**
+     * Whether to read on at the end of the current HTTP/1.1 request body. False for an upgrade or
+     * tunnel request, whose following bytes may belong to another protocol, until its response
+     * shows that the connection stays on HTTP/1.1.
+     */
     private boolean readAfterBody;
 
     NettyServerHandler(NettyServerHelper helper, boolean confidential, StreamKind kind) {
@@ -144,7 +149,13 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
 
     /** Invoked on the event loop after the previous response has been flushed. */
     void responseComplete(ChannelHandlerContext ctx, NettyServerCall call) {
-        activeCall.compareAndSet(call, null);
+        if (activeCall.compareAndSet(call, null)) {
+            // The response didn't switch protocols, so the connection stays on HTTP/1.1: what
+            // follows the rest of this request body, if still arriving, is the next request. An
+            // upgrade request answered early, like the "Upgrade: h2c" that Java's HttpClient sends
+            // on each request, must not stop the reads at the end of its body (#1782).
+            readAfterBody = true;
+        }
         while (!pending.isEmpty() && (activeCall.get() == null || currentBody != null)) {
             Object msg = pending.removeFirst();
             pendingBytes -= pendingSize(msg);

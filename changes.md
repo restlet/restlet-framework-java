@@ -2,6 +2,13 @@ Changes log
 ===========
 
 - 3.0 Milestone 5 (month-day-2026)
+    - Bugs fixed
+        - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
+          upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
+          sends on each request of a cleartext connection, before its body was fully received, for
+          example with a 401 or 403 status. The next request on that connection was then never
+          read, and the client got no response until the connector idle timeout closed the
+          connection (#1782).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
