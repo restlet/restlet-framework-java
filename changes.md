@@ -1,7 +1,7 @@
 Changes log
 ===========
 
-- 3.0 Milestone 4 (month-day-2026)
+- 3.0 Milestone 4 (12-06-2026)
     - Enhancements
         - An MCP server can end a `subscriptions/listen` stream, such as one carrying the
           `notifications/tasks` of the Tasks extension, when the credential that opened it expires
