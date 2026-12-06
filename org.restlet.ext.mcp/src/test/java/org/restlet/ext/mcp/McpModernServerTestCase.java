@@ -197,7 +197,9 @@ class McpModernServerTestCase {
         assertEquals("input_required", asked.get("resultType"), asked.toString());
         String state = (String) asked.get("requestState");
         assertNotNull(state);
-        assertFalse(state.contains("s1"), "the state must be sealed, not sent in clear");
+        assertFalse(
+                state.contains("request-state-marker-1"),
+                "the state must be sealed, not sent in clear");
 
         Map<String, Object> retry = new LinkedHashMap<>();
         retry.put("name", "approve");
@@ -208,7 +210,7 @@ class McpModernServerTestCase {
                 Map.of("confirm", Map.of("action", "accept", "content", Map.of())));
         Map<String, Object> answered =
                 result(second.handle(modern("tools/call", retry, "approve", meta)));
-        assertEquals("approved:s1", firstText(answered));
+        assertEquals("approved:request-state-marker-1", firstText(answered));
 
         Response refused = other.handle(modern("tools/call", retry, "approve", meta));
         assertNotNull(envelope(refused).get("error"), body(refused));
@@ -597,7 +599,7 @@ class McpModernServerTestCase {
 
         Request asAlice = modern("tools/call", retry, "approve", meta);
         asAlice.getClientInfo().setUser(new org.restlet.security.User("alice"));
-        assertEquals("approved:s1", firstText(result(adapter.handle(asAlice))));
+        assertEquals("approved:request-state-marker-1", firstText(result(adapter.handle(asAlice))));
     }
 
     /** A 2026-07-28 request from an origin that isn't allowed is forbidden. */
@@ -1071,7 +1073,8 @@ class McpModernServerTestCase {
                                                                                                                 Map
                                                                                                                         .of()))
                                                                                         .build())
-                                                                        .requestState("s1")
+                                                                        .requestState(
+                                                                                "request-state-marker-1")
                                                                         .build())
                                                         : McpAsyncResponse.<CallToolOutcome>result(
                                                                 text(

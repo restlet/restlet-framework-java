@@ -79,7 +79,9 @@ class McpRequestStateCodecTestCase {
         adapter.start();
 
         String state = ask(adapter, Map.of("amount", 10));
-        assertEquals("approved:s1", firstText(answer(adapter, Map.of("amount", 10), state)));
+        assertEquals(
+                "approved:request-state-marker-1",
+                firstText(answer(adapter, Map.of("amount", 10), state)));
         assertEquals(-32602, code(adapter.handle(retry(Map.of("amount", 99), state))));
     }
 
@@ -125,10 +127,12 @@ class McpRequestStateCodecTestCase {
         String state = ask(first, Map.of("amount", 10));
         String decoded =
                 new String(Base64.getUrlDecoder().decode(state), StandardCharsets.ISO_8859_1);
-        assertFalse(decoded.contains("s1"), "the state must be encrypted");
+        assertFalse(decoded.contains("request-state-marker-1"), "the state must be encrypted");
         assertNotEquals(state, ask(first, Map.of("amount", 10)), "each seal takes a new nonce");
 
-        assertEquals("approved:s1", firstText(answer(second, Map.of("amount", 10), state)));
+        assertEquals(
+                "approved:request-state-marker-1",
+                firstText(answer(second, Map.of("amount", 10), state)));
         assertEquals(-32602, code(second.handle(retry(Map.of("amount", 99), state))));
         assertEquals(-32602, code(other.handle(retry(Map.of("amount", 10), state))));
         byte[] bytes = Base64.getUrlDecoder().decode(state);
@@ -152,7 +156,7 @@ class McpRequestStateCodecTestCase {
         Request asked = as("alice", call(Map.of("amount", 10), null));
         String state = (String) result(adapter.handle(asked)).get("requestState");
         assertEquals(
-                "approved:s1",
+                "approved:request-state-marker-1",
                 firstText(result(adapter.handle(as("alice", retry(Map.of("amount", 10), state))))));
         assertEquals(-32602, code(adapter.handle(as("bob", retry(Map.of("amount", 10), state)))));
     }
@@ -200,7 +204,7 @@ class McpRequestStateCodecTestCase {
 
         Map<String, Object> asked =
                 result(adapter.handle(as("alice", call(Map.of("amount", 10), null))));
-        assertEquals("sealed-s1", asked.get("requestState"));
+        assertEquals("sealed-request-state-marker-1", asked.get("requestState"));
         assertEquals(1, seen.size());
         assertTrue(seen.get(0).startsWith("alice|"), seen.toString());
         assertEquals(64, seen.get(0).length() - "alice|".length());
@@ -251,11 +255,15 @@ class McpRequestStateCodecTestCase {
         assertEquals(-32602, code(adapter.handle(call("upload", Map.of(), "other.u1"))));
 
         String state = ask(adapter, Map.of("amount", 10));
-        assertNotEquals("s1", state);
-        assertEquals("approved:s1", firstText(answer(adapter, Map.of("amount", 10), state)));
+        assertNotEquals("request-state-marker-1", state);
+        assertEquals(
+                "approved:request-state-marker-1",
+                firstText(answer(adapter, Map.of("amount", 10), state)));
         // Claimed for the upload tool only: another tool's handler never sees it.
         assertEquals(-32602, code(adapter.handle(retry(Map.of("amount", 10), "app.u1"))));
-        assertEquals(-32602, code(adapter.handle(retry(Map.of("amount", 10), "s1"))));
+        assertEquals(
+                -32602,
+                code(adapter.handle(retry(Map.of("amount", 10), "request-state-marker-1"))));
     }
 
     /** The digest ignores key order, number forms and the params a retry adds. */
@@ -353,7 +361,8 @@ class McpRequestStateCodecTestCase {
                                                                                                                 Map
                                                                                                                         .of()))
                                                                                         .build())
-                                                                        .requestState("s1")
+                                                                        .requestState(
+                                                                                "request-state-marker-1")
                                                                         .build())
                                                         : McpAsyncResponse.<CallToolOutcome>result(
                                                                 McpTestFeatures.text(
