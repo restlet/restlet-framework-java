@@ -189,7 +189,9 @@ class McpExtensionMethodsTestCase {
         assertEquals("input_required", asked.get("resultType"), asked.toString());
         String state = (String) asked.get("requestState");
         assertNotNull(state);
-        assertFalse(state.contains("s1"), "the state must be sealed, not sent in clear");
+        assertFalse(
+                state.contains("request-state-marker-1"),
+                "the state must be sealed, not sent in clear");
 
         Map<String, Object> retry = new LinkedHashMap<>();
         retry.put("requestState", state);
@@ -198,7 +200,7 @@ class McpExtensionMethodsTestCase {
                 Map.of("confirm", Map.of("action", "accept", "content", Map.of())));
         Map<String, Object> answered =
                 result(adapter.handle(modern("com.example/confirm", retry, null, meta)));
-        assertEquals("s1", answered.get("confirmed"));
+        assertEquals("request-state-marker-1", answered.get("confirmed"));
     }
 
     /**
@@ -226,7 +228,7 @@ class McpExtensionMethodsTestCase {
 
         Map<String, Object> same = retry("t-1", state);
         assertEquals(
-                "s1",
+                "request-state-marker-1",
                 result(adapter.handle(modern("com.example/confirm", same, "t-1", meta)))
                         .get("confirmed"));
 
@@ -243,7 +245,7 @@ class McpExtensionMethodsTestCase {
                                 new McpRequestContext(null))
                         .orElseThrow();
         assertNull(opened.error(), String.valueOf(opened.error()));
-        assertEquals("s1", ((Map<?, ?>) opened.result()).get("confirmed"));
+        assertEquals("request-state-marker-1", ((Map<?, ?>) opened.result()).get("confirmed"));
 
         Map<String, Object> dispatched = new LinkedHashMap<>(other);
         dispatched.put("_meta", meta);
@@ -354,7 +356,10 @@ class McpExtensionMethodsTestCase {
         assertThrows(IllegalArgumentException.class, () -> McpJsonResult.of(" ", Map.of()));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> McpJsonResult.of("input_required", Map.of("requestState", "s1")));
+                () ->
+                        McpJsonResult.of(
+                                "input_required",
+                                Map.of("requestState", "request-state-marker-1")));
 
         McpJsonResult task = McpJsonResult.of("task", Map.of("_meta", Map.of("k", "v")));
         assertEquals("task", task.resultType());
@@ -413,7 +418,7 @@ class McpExtensionMethodsTestCase {
                                                                                         "properties",
                                                                                         Map.of()))
                                                                         .build())
-                                                        .requestState("s1")
+                                                        .requestState("request-state-marker-1")
                                                         .build())
                                         : McpAsyncResponse.<McpSchema.Result>result(
                                                 McpJsonResult.complete(
