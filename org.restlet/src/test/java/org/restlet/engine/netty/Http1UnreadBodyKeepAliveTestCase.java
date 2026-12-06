@@ -118,6 +118,38 @@ class Http1UnreadBodyKeepAliveTestCase {
         }
     }
 
+    /**
+     * Java's HttpClient asks for an h2c upgrade on every request of a cleartext connection that has
+     * not switched. An answer other than 101 keeps the connection on HTTP/1.1, so the rest of the
+     * body and the next request must still be read (#1782).
+     */
+    @Test
+    void readsTheNextRequestAfterARefusedUpgradeRequestWithABodyStillInTransit() throws Exception {
+        try (Socket socket = connect()) {
+            send(
+                    socket,
+                    post(
+                                    "/reject",
+                                    "Connection: Upgrade, HTTP2-Settings\r\n"
+                                            + "Upgrade: h2c\r\n"
+                                            + "HTTP2-Settings: AAEAAEAAAAIAAAABAAMAAABkAAQBAAAAAAUAAEAA\r\n"
+                                            + "Content-Length: 10")
+                            + "hello");
+            HttpMessage rejected = HttpMessage.read(socket.getInputStream());
+            assertEquals(403, rejected.status);
+            assertNull(rejected.headers.get("connection"));
+
+            // The rest of the body arrives after the response, then the next request comes in a
+            // later read, as from a client waiting for its whole exchange to end.
+            send(socket, "world");
+            Thread.sleep(200);
+            send(socket, get("/next"));
+            HttpMessage next = HttpMessage.read(socket.getInputStream());
+            assertEquals(200, next.status);
+            assertEquals("ok", next.body);
+        }
+    }
+
     @Test
     void announcesCloseForALargeUnreadBodyStillInTransit() throws Exception {
         try (Socket socket = connect()) {
