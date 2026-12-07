@@ -140,7 +140,9 @@ class Http1UnreadBodyKeepAliveTestCase {
             assertNull(rejected.headers.get("connection"));
 
             // The rest of the body arrives after the response, then the next request comes in a
-            // later read, as from a client waiting for its whole exchange to end.
+            // later read, as from a client waiting for its whole exchange to end. The first pause
+            // lets the server finish the exchange before the rest of the body arrives.
+            Thread.sleep(200);
             send(socket, "world");
             Thread.sleep(200);
             send(socket, get("/next"));
