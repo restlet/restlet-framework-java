@@ -9,6 +9,11 @@ Changes log
           example with a 401 or 403 status. The next request on that connection was then never
           read, and the client got no response until the connector idle timeout closed the
           connection (#1782).
+        - The Netty server logged a failed TLS handshake at `WARNING` with a stack trace, and, for
+          a plain HTTP request sent to an HTTPS port, wrote the first bytes of the request in hex
+          into the log, `Authorization` and API key headers included (#1809). A TLS failure is now
+          a client error, logged at `FINE` like an `IOException`, and the bytes of a record that is
+          not TLS are never logged.
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements

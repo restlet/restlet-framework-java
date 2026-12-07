@@ -10,6 +10,7 @@ package org.restlet.engine.netty;
 
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
@@ -23,6 +24,7 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.codec.http.TooLongHttpHeaderException;
 import io.netty.handler.codec.http.TooLongHttpLineException;
+import io.netty.handler.ssl.NotSslRecordException;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
 import io.netty.util.ReferenceCountUtil;
@@ -33,6 +35,7 @@ import java.util.Deque;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
+import javax.net.ssl.SSLException;
 import org.restlet.engine.Engine;
 
 /**
@@ -363,13 +366,52 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        if (cause instanceof IOException) {
+        Throwable tlsFailure = tlsFailureOf(cause);
+
+        if (tlsFailure instanceof NotSslRecordException) {
+            // The message of this exception is the first bytes of the record in hex, that is, the
+            // request line and headers of a plain HTTP request sent to a TLS port, credentials
+            // included: log the class only.
+            helper.getLogger()
+                    .log(
+                            Level.FINE,
+                            "Not a TLS record from {0}: is the client using plain HTTP on a TLS"
+                                    + " port?",
+                            ctx.channel().remoteAddress());
+        } else if (tlsFailure != null) {
+            // A client that fails the handshake, for example on a protocol version or a named
+            // group the server does not accept, is a client error, not a server fault.
+            helper.getLogger()
+                    .log(
+                            Level.FINE,
+                            "TLS handshake with {0} failed: {1}",
+                            new Object[] {ctx.channel().remoteAddress(), tlsFailure.getMessage()});
+        } else if (cause instanceof IOException) {
             helper.getLogger().log(Level.FINE, "Connection error", cause);
         } else {
             helper.getLogger().log(Level.WARNING, "Unexpected error on HTTP connection", cause);
         }
         failBody(cause);
         ctx.close();
+    }
+
+    /**
+     * Returns the TLS failure that a Netty decoder wraps, or null when the exception is not one. An
+     * {@link SSLException} is a TLS failure by itself, as is a {@link NotSslRecordException}, which
+     * is a {@link DecoderException} wrapped in another.
+     */
+    private static Throwable tlsFailureOf(Throwable cause) {
+        for (Throwable current = cause;
+                current != null;
+                current = current.getCause() == current ? null : current.getCause()) {
+            if (current instanceof NotSslRecordException || current instanceof SSLException) {
+                return current;
+            }
+            if (!(current instanceof DecoderException)) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void failBody(Throwable cause) {
