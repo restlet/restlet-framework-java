@@ -14,6 +14,10 @@ Changes log
           into the log, `Authorization` and API key headers included (#1809). A TLS failure is now
           a client error, logged at `FINE` like an `IOException`, and the bytes of a record that is
           not TLS are never logged.
+        - The legacy MCP edge answers an `initialize` that offers a protocol version it does not
+          serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
+          negotiation of the specification requires, where it answered HTTP 400 and `-32600`
+          (#1813).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements

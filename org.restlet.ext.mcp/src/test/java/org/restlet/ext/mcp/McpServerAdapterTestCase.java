@@ -519,10 +519,12 @@ class McpServerAdapterTestCase {
         assertEquals(Status.SUCCESS_OK, response.getStatus());
         assertNull(response.getHeaders().getFirstValue("Mcp-Session-Id", true));
         assertTrue(response.getEntity().getText().contains("2025-11-25"));
-        assertEquals(
-                Status.CLIENT_ERROR_BAD_REQUEST,
-                send(initialize.getEntity().getText().replace("2025-11-25", "2026-07-28"))
-                        .getStatus());
+        // Another offered version is answered with the one served, for the client to accept or
+        // leave.
+        Response negotiated =
+                send(initialize.getEntity().getText().replace("2025-11-25", "2026-07-28"));
+        assertEquals(Status.SUCCESS_OK, negotiated.getStatus());
+        assertTrue(negotiated.getEntity().getText().contains("\"protocolVersion\":\"2025-11-25\""));
         Request ping = request("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}");
         ping.getHeaders().removeAll(McpProtocol.VERSION_HEADER, true);
         assertEquals(Status.CLIENT_ERROR_BAD_REQUEST, server.handle(ping).getStatus());
