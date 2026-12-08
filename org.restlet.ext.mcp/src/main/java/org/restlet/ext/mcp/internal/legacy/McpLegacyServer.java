@@ -115,8 +115,8 @@ public final class McpLegacyServer implements McpLegacyEdge.Server {
             return badRequest(
                     McpMessages.error(rpc.id(), -32600, "MCP-Protocol-Version is required"));
         }
-        if (initialize && !supported(rpc)) {
-            return badRequest(McpMessages.error(rpc.id(), -32600, "Unsupported MCP version"));
+        if (initialize && !offersVersion(rpc)) {
+            return badRequest(McpMessages.error(rpc.id(), -32600, "Missing MCP protocolVersion"));
         }
         Object reply;
         if (initialize) {
@@ -137,10 +137,14 @@ public final class McpLegacyServer implements McpLegacyEdge.Server {
         return new McpLegacyEdge.Reply(Status.CLIENT_ERROR_BAD_REQUEST, body);
     }
 
-    /** Whether an {@code initialize} request offers the revision the edge speaks. */
-    private static boolean supported(McpSchema.JSONRPCRequest rpc) {
+    /**
+     * Whether an {@code initialize} request names a protocol version. Whichever it is, the answer
+     * carries the revision the edge speaks, which the client then accepts or leaves, as version
+     * negotiation requires.
+     */
+    private static boolean offersVersion(McpSchema.JSONRPCRequest rpc) {
         return rpc.params() instanceof Map<?, ?> params
-                && McpProtocol.VERSION.equals(params.get("protocolVersion"));
+                && params.get("protocolVersion") instanceof String;
     }
 
     /** Answers {@code initialize} from the core's {@code server/discover}. */

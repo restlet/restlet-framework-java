@@ -227,6 +227,36 @@ class McpUnsupportedVersionTestCase {
         assertTrue(McpServerAdapterTestCase.envelope(listed).containsKey("result"));
     }
 
+    /**
+     * An initialize offering a version the edge does not serve is answered with the one it serves,
+     * for the client to accept or leave; one offering none is refused.
+     */
+    @Test
+    void anUnservedInitializeIsAnsweredWithTheServedVersion() throws Exception {
+        for (String offered : List.of("2025-06-18", "2024-11-05", "2027-03-15", "garbage")) {
+            Response initialize =
+                    send(
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                    + "{\"protocolVersion\":\""
+                                    + offered
+                                    + "\",\"capabilities\":{},"
+                                    + "\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
+                            null);
+            assertEquals(200, initialize.getStatus().getCode(), offered);
+            Map<String, Object> answer = McpServerAdapterTestCase.envelope(initialize);
+            assertTrue(answer.containsKey("result"), answer.toString());
+            Map<?, ?> result = (Map<?, ?>) answer.get("result");
+            assertEquals(McpProtocol.VERSION, result.get("protocolVersion"), offered);
+        }
+
+        Response missing =
+                send(
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":"
+                                + "{\"capabilities\":{}}}",
+                        null);
+        assertEquals(400, missing.getStatus().getCode());
+    }
+
     private Response send(String body, String version) {
         return adapter.handle(request(body, version));
     }

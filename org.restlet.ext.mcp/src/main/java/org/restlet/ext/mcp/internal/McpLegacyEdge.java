@@ -26,9 +26,9 @@ import reactor.core.publisher.Mono;
 
 /**
  * The one seam between the modern core of the MCP extension and the legacy edge in {@code
- * internal.legacy}, which translates MCP {@code 2025-11-25} and earlier into the {@code 2026-07-28}
- * model and back. Nothing else references the legacy package, so dropping legacy support means
- * deleting that package and this interface.
+ * internal.legacy}, which translates MCP {@code 2025-11-25}, the only legacy revision it serves,
+ * into the {@code 2026-07-28} model and back. Nothing else references the legacy package, so
+ * dropping legacy support means deleting that package and this interface.
  *
  * <p>The edge exposes nothing 2026-07-28 deprecates or removes: no logging, sampling or roots, no
  * HTTP+SSE transport, no listening {@code GET} stream or resumption, and no server-issued session.
