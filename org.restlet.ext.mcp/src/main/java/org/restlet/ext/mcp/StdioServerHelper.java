@@ -18,6 +18,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -689,6 +690,25 @@ public final class StdioServerHelper extends ServerHelper {
         return Boolean.TRUE.equals(request.getAttributes().get(ANSWERED_ATTRIBUTE));
     }
 
+    /** Whether a response carries a result, rather than an error. */
+    private static boolean hasResult(byte[] message) {
+        try (JsonParser parser = JSON.createParser(ObjectReadContext.empty(), message)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                return false;
+            }
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+                if ("result".equals(parser.currentName())) {
+                    return true;
+                }
+                parser.nextToken();
+                parser.skipChildren();
+            }
+        } catch (JacksonException e) {
+            // Not JSON: no result.
+        }
+        return false;
+    }
+
     /** Whether a streamed message is a response, carrying a result or an error. */
     private static boolean isResponse(byte[] message) {
         try (JsonParser parser = JSON.createParser(ObjectReadContext.empty(), message)) {
@@ -795,8 +815,13 @@ public final class StdioServerHelper extends ServerHelper {
             }
             if (entity != null) {
                 if (MediaType.TEXT_EVENT_STREAM.isCompatible(entity.getMediaType())) {
+                    boolean ended;
                     try (var frames = new EventFrames(request)) {
                         entity.write(frames);
+                        ended = frames.endedWithResult();
+                    }
+                    if (ended && id != null && isListenRequest(request)) {
+                        tellListenEnded(request, id);
                     }
                 } else if (MediaType.APPLICATION_JSON.isCompatible(entity.getMediaType())) {
                     try (var input = entity.getStream()) {
@@ -813,6 +838,38 @@ public final class StdioServerHelper extends ServerHelper {
             requests.remove(request);
             if (response.getEntity() != null) {
                 response.getEntity().release();
+            }
+        }
+    }
+
+    /** Whether a request is a 2026-07-28 {@code subscriptions/listen}. */
+    private static boolean isListenRequest(Request request) {
+        return McpModernExchange.isListen(request.getHeaders().getFirstValue("Mcp-Method", true));
+    }
+
+    /**
+     * Tells the client that the server ended its listen stream, with a {@code
+     * notifications/cancelled} naming the request, written after the closing result: MCP 2026-07-28
+     * requires it of a server that tears a stream down (basic/patterns/cancellation). Nothing is
+     * sent for a stream the client cancelled, which is not told its own cancellation, nor once the
+     * connector is closed, nor for one that ended with an error. The output lock keeps it from
+     * interleaving with another message.
+     *
+     * @param request The listen request.
+     * @param id Its valid id.
+     */
+    private void tellListenEnded(Request request, Object id) throws IOException {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("requestId", id);
+        params.put("reason", "The server ended the subscription");
+        Map<String, Object> notification = new LinkedHashMap<>();
+        notification.put("jsonrpc", "2.0");
+        notification.put("method", CANCELLED);
+        notification.put("params", params);
+        byte[] frame = McpMessages.encode(mapper, notification, maxMessageBytes);
+        synchronized (output) {
+            if (!closed && !isCancelled(request)) {
+                writeFrame(frame);
             }
         }
     }
@@ -843,6 +900,7 @@ public final class StdioServerHelper extends ServerHelper {
         private final ByteArrayOutputStream line = new ByteArrayOutputStream();
         private final ByteArrayOutputStream data = new ByteArrayOutputStream();
         private boolean hasData;
+        private boolean endedWithResult;
 
         /**
          * @param request The request whose stream this is, which may be cancelled meanwhile.
@@ -886,11 +944,20 @@ public final class StdioServerHelper extends ServerHelper {
             }
         }
 
+        /** Whether the stream's response, written whole, is a result and not an error. */
+        private boolean endedWithResult() {
+            return endedWithResult;
+        }
+
         /** Writes the event that ends, if it has data; a cancelled request's is dropped. */
         private void endEvent() throws IOException {
             if (hasData) {
                 byte[] message = data.toByteArray();
-                emit(request, message, isResponse(message));
+                boolean response = isResponse(message);
+                emit(request, message, response);
+                if (response && !isCancelled(request) && hasResult(message)) {
+                    endedWithResult = true;
+                }
             }
             data.reset();
             hasData = false;
