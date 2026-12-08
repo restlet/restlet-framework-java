@@ -35,9 +35,11 @@ import org.restlet.ext.mcp.internal.McpMessages;
  * that requires input is an error, since a legacy client can't provide it.
  *
  * <p>{@code initialize} is answered from {@code server/discover}, advertising only tools, resources
- * and prompts, with no session. {@code ping} gets an empty result and notifications are accepted
- * and dropped, without reaching the core. Every other method a 2026-07-28 server doesn't share with
- * legacy clients, such as {@code logging/setLevel} or {@code resources/subscribe}, is not found.
+ * and prompts, with no session, and with the one revision served whatever version it offers; the
+ * {@code MCP-Protocol-Version} header is still checked before the edge. {@code ping} gets an empty
+ * result and notifications are accepted and dropped, without reaching the core. Every other method
+ * a 2026-07-28 server doesn't share with legacy clients, such as {@code logging/setLevel} or {@code
+ * resources/subscribe}, is not found.
  */
 public final class McpLegacyServer implements McpLegacyEdge.Server {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyServer.class.getName());
@@ -116,7 +118,8 @@ public final class McpLegacyServer implements McpLegacyEdge.Server {
                     McpMessages.error(rpc.id(), -32600, "MCP-Protocol-Version is required"));
         }
         if (initialize && !offersVersion(rpc)) {
-            return badRequest(McpMessages.error(rpc.id(), -32600, "Missing MCP protocolVersion"));
+            return badRequest(
+                    McpMessages.error(rpc.id(), -32602, "Missing or invalid MCP protocolVersion"));
         }
         Object reply;
         if (initialize) {
