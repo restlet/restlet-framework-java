@@ -249,12 +249,23 @@ class McpUnsupportedVersionTestCase {
             assertEquals(McpProtocol.VERSION, result.get("protocolVersion"), offered);
         }
 
-        Response missing =
-                send(
-                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":"
-                                + "{\"capabilities\":{}}}",
-                        null);
-        assertEquals(400, missing.getStatus().getCode());
+        for (String params :
+                List.of(
+                        ",\"params\":{\"capabilities\":{}}",
+                        ",\"params\":{\"protocolVersion\":20250618}",
+                        ",\"params\":{\"protocolVersion\":null}",
+                        "")) {
+            Response refused =
+                    send(
+                            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\""
+                                    + params
+                                    + "}",
+                            null);
+            assertEquals(400, refused.getStatus().getCode(), params);
+            Map<String, Object> error = McpServerAdapterTestCase.envelope(refused);
+            assertEquals(2, error.get("id"), params);
+            assertEquals(-32602, ((Map<?, ?>) error.get("error")).get("code"), params);
+        }
     }
 
     private Response send(String body, String version) {

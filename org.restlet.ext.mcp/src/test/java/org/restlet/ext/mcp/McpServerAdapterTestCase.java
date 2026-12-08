@@ -507,7 +507,7 @@ class McpServerAdapterTestCase {
     }
 
     @Test
-    void initializeRequiresSupportedBodyVersionAndPostInitializeHeader() throws Exception {
+    void initializeNegotiatesBodyVersionAndRequiresPostInitializeHeader() throws Exception {
         server.start();
         Request initialize =
                 request(
