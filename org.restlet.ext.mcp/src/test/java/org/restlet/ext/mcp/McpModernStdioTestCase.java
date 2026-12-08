@@ -547,6 +547,34 @@ class McpModernStdioTestCase {
         assertEquals("complete", result(closing).get("resultType"));
     }
 
+    /**
+     * A listen stream the server ends is followed by a {@code notifications/cancelled} naming the
+     * listen request, after its closing result, as MCP 2026-07-28 requires; a stream the client
+     * cancels is not told its own cancellation.
+     */
+    @Test
+    void aListenStreamTheServerEndsIsFollowedByACancellation() throws Exception {
+        send(
+                request(
+                        12,
+                        McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                        Map.of("notifications", Map.of("com.example/jobs", true)),
+                        meta()));
+        assertEquals(
+                McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, read().get("method"));
+        Map<String, Object> closing = read();
+        assertEquals(12, ((Number) closing.get("id")).intValue(), closing.toString());
+        assertEquals("complete", result(closing).get("resultType"));
+
+        Map<String, Object> cancellation = read();
+        assertEquals(
+                "notifications/cancelled", cancellation.get("method"), cancellation.toString());
+        assertTrue(!cancellation.containsKey("id"), "a notification has no id");
+        Map<?, ?> params = (Map<?, ?>) cancellation.get("params");
+        assertEquals(12, ((Number) params.get("requestId")).intValue(), cancellation.toString());
+        assertTrue(params.get("reason") instanceof String, cancellation.toString());
+    }
+
     /** A request naming the cancellation method is answered, and cancels nothing. */
     @Test
     void aRequestNamedCancelledIsAnsweredAndCancelsNothing() throws Exception {

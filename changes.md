@@ -37,6 +37,10 @@ Changes log
           streams with a 501 (Not Implemented) response, without running them, as the server
           protocols of smithy-java 1.9.1 have no event codec (#1559).
     - Bugs fixed
+        - The MCP STDIO server sends a `notifications/cancelled` naming the request of a
+          `subscriptions/listen` stream it ends itself, after its closing result, as MCP 2026-07-28
+          requires of a server that tears a stream down. A stream the client cancelled, or that
+          failed, is not told (#1811).
         - The "Expires" date of a "Set-Cookie" header is now read as RFC 6265 section 5.1.1 describes: a
           two digit year such as `37` is no longer read as a year of the antiquity (the cookie was
           seen as expired), a date without day of the week or time zone is no longer ignored, and an
