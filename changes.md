@@ -16,8 +16,8 @@ Changes log
           not TLS are never logged.
         - An MCP server answers a 2025-11-25-style `initialize` that offers a protocol version it
           does not serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
-          negotiation of the specification requires, where it answered HTTP 400 and `-32600`
-          (#1813).
+          negotiation of the specification requires, where it refused it with `-32600` (HTTP
+          400) (#1813).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
