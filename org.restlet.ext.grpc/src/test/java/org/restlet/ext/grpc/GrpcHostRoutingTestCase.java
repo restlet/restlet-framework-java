@@ -38,7 +38,9 @@ import io.netty.resolver.AddressResolverGroup;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Promise;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -52,6 +54,7 @@ import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLSession;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -256,8 +259,12 @@ class GrpcHostRoutingTestCase {
     }
 
     private String call(String value) {
+        return call(CallOptions.DEFAULT, value);
+    }
+
+    private String call(CallOptions options, String value) {
         return ClientCalls.blockingUnaryCall(
-                        adapter.getChannel(), ECHO, CallOptions.DEFAULT, StringValue.of(value))
+                        adapter.getChannel(), ECHO, options, StringValue.of(value))
                 .getValue();
     }
 
@@ -300,13 +307,21 @@ class GrpcHostRoutingTestCase {
 
     @Test
     void plaintextCallsToAnUnknownNameFailWhenResolving() throws Exception {
+        try {
+            InetAddress.getAllByName(ROUTED_HOST);
+            // A resolver that answers unknown names with an address would reach the peer.
+            Assumptions.abort("The system resolver answers " + ROUTED_HOST);
+        } catch (UnknownHostException _) {
+            // Expected: the name is not in the DNS.
+        }
         startPeer(false);
         startClient(false, false);
         startAdapter(ROUTED_HOST, true, true);
 
         // The SDK's DNS name resolver fails before the call reaches the connector. The status
         // depends on the system resolver, which may also time out.
-        assertThrows(StatusRuntimeException.class, () -> call("unknown"));
+        CallOptions shortly = CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS);
+        assertThrows(StatusRuntimeException.class, () -> call(shortly, "unknown"));
         assertEquals(List.of(), references);
         assertEquals(List.of(), routed);
     }
@@ -356,6 +371,21 @@ class GrpcHostRoutingTestCase {
         // Routed to a peer whose certificate is issued to localhost, not to the host name.
         assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
         assertEquals(List.of(ROUTED_HOST + ":" + peer.getPort()), routed);
+        // The same client reaches the same peer by the name of its certificate, so the failure is
+        // the host name check, not the trust store or the connection.
+        try (GrpcClientAdapter direct = new GrpcClientAdapter()) {
+            direct.setClient(client);
+            direct.setTarget("localhost:" + peer.getPort());
+            direct.start();
+            assertEquals(
+                    "localhost",
+                    ClientCalls.blockingUnaryCall(
+                                    direct.getChannel(),
+                                    ECHO,
+                                    CallOptions.DEFAULT,
+                                    StringValue.of("localhost"))
+                            .getValue());
+        }
     }
 
     @Test
