@@ -10,6 +10,7 @@ package org.restlet.engine.netty;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.netty.bootstrap.Bootstrap;
@@ -28,6 +29,7 @@ import io.netty.handler.codec.http3.Http3HeadersFrame;
 import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
 import io.netty.handler.codec.quic.Quic;
 import io.netty.handler.codec.quic.QuicChannel;
+import io.netty.handler.codec.quic.QuicClosedChannelException;
 import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import io.netty.handler.codec.quic.QuicStreamChannel;
@@ -39,7 +41,9 @@ import java.security.cert.X509Certificate;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +54,7 @@ import org.restlet.Server;
 import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
 import org.restlet.engine.connector.HttpsServerHelper;
+import org.restlet.engine.ssl.DefaultSslContextFactory;
 import org.restlet.engine.ssl.SslContextFactory;
 import org.restlet.engine.ssl.SslUtils;
 
@@ -93,8 +98,12 @@ class Http3SniTestCase {
     }
 
     private void startServer(String... parameters) throws Exception {
+        startServer(NettyServerSniTestCase.factory(keyStores, "a.example.test"), parameters);
+    }
+
+    private void startServer(SslContextFactory aFactory, String... parameters) throws Exception {
         Map<String, SslContextFactory> names = new LinkedHashMap<>();
-        names.put("a.example.test", NettyServerSniTestCase.factory(keyStores, "a.example.test"));
+        names.put("a.example.test", aFactory);
         names.put(
                 "*.b.example.test",
                 NettyServerSniTestCase.factory(keyStores, "wild.b.example.test"));
@@ -223,8 +232,31 @@ class Http3SniTestCase {
     void anUnknownNameIsRefusedWhenAsked() throws Exception {
         startServer("rejectUnknownServerNames", "true");
 
-        assertThrows(Exception.class, () -> exchange("other.example.test"));
+        // Refused by the handshake, well before the client gives up waiting for the connection.
+        long start = System.nanoTime();
+        ExecutionException refused =
+                assertThrows(ExecutionException.class, () -> exchange("other.example.test"));
+        assertTrue(
+                refused.getCause() instanceof QuicClosedChannelException
+                        || refused.getCause() instanceof SSLException,
+                () -> "Unexpected failure: " + refused.getCause());
+        assertTrue(
+                System.nanoTime() - start < TimeUnit.SECONDS.toNanos(20),
+                "The refusal should not wait for a timeout");
         assertEquals(new Exchange("a.example.test", "a.example.test"), exchange("a.example.test"));
         assertEquals(new Exchange("default.test", "-"), exchange(null));
+    }
+
+    @Test
+    void aServerNameCantChangeTheClientAuthenticationOverHttp3() throws Exception {
+        DefaultSslContextFactory needsClientCertificate =
+                NettyServerSniTestCase.factory(keyStores, "a.example.test");
+        needsClientCertificate.setNeedClientAuthentication(true);
+
+        IllegalArgumentException refused =
+                assertThrows(
+                        IllegalArgumentException.class, () -> startServer(needsClientCertificate));
+        assertTrue(refused.getMessage().contains("a.example.test"), refused::getMessage);
+        server = null;
     }
 }

@@ -12,6 +12,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.DecoderResult;
+import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
@@ -398,13 +399,18 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
     /**
      * Returns the TLS failure that a Netty decoder wraps, or null when the exception is not one. An
      * {@link SSLException} is a TLS failure by itself, as is a {@link NotSslRecordException}, which
-     * is a {@link DecoderException} wrapped in another.
+     * is a {@link DecoderException} wrapped in another, and a {@link TooLongFrameException} (not
+     * one of its HTTP subclasses), which the SniHandler throws for a ClientHello it won't read.
      */
     private static Throwable tlsFailureOf(Throwable cause) {
         for (Throwable current = cause;
                 current != null;
                 current = current.getCause() == current ? null : current.getCause()) {
-            if (current instanceof NotSslRecordException || current instanceof SSLException) {
+            if (current instanceof NotSslRecordException
+                    || current instanceof SSLException
+                    || current.getClass() == TooLongFrameException.class) {
+                // A ClientHello longer than the SniHandler accepts is reported as too long; the
+                // too long HTTP lines and headers are subclasses, which are not TLS failures.
                 return current;
             }
             if (!(current instanceof DecoderException)) {
