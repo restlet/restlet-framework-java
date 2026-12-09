@@ -24,13 +24,19 @@ import java.util.Objects;
  * <p>A scoped field's notifications must each be {@link McpNotification#scopedTo scoped}, and an
  * unscoped field's must not be: the adapter refuses to publish them otherwise, since an unscoped
  * notification would reach every stream of a scoped field, and a scoped one on an unscoped field
- * every stream asking for its scope. Experimental.
+ * every stream asking for its scope.
+ *
+ * <p>A field may also have a {@link Listener}, given each stream the field was honoured for once
+ * the stream was acknowledged, to send that stream its own notifications and end it, such as a
+ * stream of the Tasks extension sending the current state of the tasks it agreed to, then
+ * completing once they all ended. Experimental.
  *
  * @param field The subscription field, such as {@code io.modelcontextprotocol/tasks}.
  * @param honour Decides the honoured value: for a scoped field, the stream's scope.
  * @param scoped Whether the field's notifications are scoped.
+ * @param listener Given each stream the field was honoured for, or null.
  */
-public record McpSubscription(String field, Honour honour, boolean scoped) {
+public record McpSubscription(String field, Honour honour, boolean scoped, Listener listener) {
 
     /** Decides whether, and with which value, a stream's request for the field is honoured. */
     @FunctionalInterface
@@ -45,12 +51,43 @@ public record McpSubscription(String field, Honour honour, boolean scoped) {
         Object honour(McpRequestContext context, Object requested);
     }
 
+    /** Given each stream a field was honoured for, once the stream was acknowledged. */
+    @FunctionalInterface
+    public interface Listener {
+        /**
+         * Starts serving a stream the field was honoured for, once acknowledged and before the
+         * acknowledgment is written, so that the client never sees the acknowledgment before the
+         * listener ran: what it sends, such as the current state of each task the stream agreed to,
+         * follows the acknowledgment and replaces, on a slow stream, a pending broadcast
+         * notification of the same key. It runs on the thread serving the stream, which waits for
+         * it, so it must be quick, such as sending a few notifications or registering the stream
+         * where the application finds it again; one that throws is logged, and the stream goes on.
+         *
+         * @param context The listening request's context, as the honour function saw it.
+         * @param honoured The value the field was acknowledged with, not null.
+         * @param stream The stream.
+         */
+        void listening(McpRequestContext context, Object honoured, McpListenStream stream);
+    }
+
+    /**
+     * Creates a subscription without listener.
+     *
+     * @param field The subscription field.
+     * @param honour Decides the honoured value.
+     * @param scoped Whether the field's notifications are scoped.
+     */
+    public McpSubscription(String field, Honour honour, boolean scoped) {
+        this(field, honour, scoped, null);
+    }
+
     /**
      * Creates a subscription.
      *
      * @param field The subscription field.
      * @param honour Decides the honoured value.
      * @param scoped Whether the field's notifications are scoped.
+     * @param listener Given each stream the field was honoured for, or null.
      */
     public McpSubscription {
         Objects.requireNonNull(field, "field");
@@ -58,6 +95,17 @@ public record McpSubscription(String field, Honour honour, boolean scoped) {
         if (field.isBlank()) {
             throw new IllegalArgumentException("An MCP subscription field must not be blank");
         }
+    }
+
+    /**
+     * Returns this subscription giving each stream the field was honoured for to a listener.
+     *
+     * @param value The listener.
+     * @return A copy of this subscription.
+     */
+    public McpSubscription withListener(Listener value) {
+        return new McpSubscription(
+                field, honour, scoped, Objects.requireNonNull(value, "listener"));
     }
 
     /**

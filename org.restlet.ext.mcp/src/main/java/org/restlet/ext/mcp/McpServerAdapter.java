@@ -348,7 +348,8 @@ public final class McpServerAdapter extends Restlet {
                 params,
                 notification.field(),
                 notification.scope(),
-                notification.key());
+                notification.key(),
+                notification.element());
     }
 
     /** Refuses a notification no subscription honours, or with a scope its field doesn't have. */
@@ -656,7 +657,8 @@ public final class McpServerAdapter extends Restlet {
                         runningNameParams,
                         runningScopes,
                         (message, context, terminal) -> invoke(0, message, context, terminal),
-                        () -> stopping.asMono());
+                        () -> stopping.asMono(),
+                        List.copyOf(subscriptions));
         legacyEdge = McpLegacyEdge.server(jsonMapper, this::call, maxMessageBytes, requestTimeout);
         runningInterceptors = List.copyOf(interceptors);
         runningOrigins = Set.copyOf(allowedOrigins);

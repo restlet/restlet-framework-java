@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.restlet.ext.mcp.McpListenStream;
 import reactor.core.Exceptions;
 
 /**
@@ -39,6 +40,7 @@ public final class McpStreamGate {
     private volatile Runnable wake = () -> {};
     private volatile Instant expiry;
     private volatile BooleanSupplier check;
+    private volatile McpListenStream stream;
 
     /**
      * Bounds the stream's lifetime, before the stream subscribes to the feed: the feed ends it at
@@ -125,6 +127,20 @@ public final class McpStreamGate {
         }
         inFlight.incrementAndGet();
         return true;
+    }
+
+    /**
+     * The stream's handle for the application, once the stream subscribed to the feed.
+     *
+     * @return The handle, or null if the stream never subscribed.
+     */
+    public McpListenStream stream() {
+        return stream;
+    }
+
+    /** Records the stream's handle, as it subscribes to the feed. */
+    void attach(McpListenStream value) {
+        stream = value;
     }
 
     /** Sets what to run when the stream may take more changes. */

@@ -77,6 +77,10 @@ class McpModernStdioTestCase {
     private final java.util.concurrent.BlockingQueue<String> lines =
             new java.util.concurrent.LinkedBlockingQueue<>();
 
+    /** The task streams that ended, once each, by the first task they agreed to. */
+    private final java.util.concurrent.BlockingQueue<Object> taskStreamsEnded =
+            new java.util.concurrent.LinkedBlockingQueue<>();
+
     @BeforeEach
     void start() throws Exception {
         Pipe requests = Pipe.open();
@@ -193,6 +197,32 @@ class McpModernStdioTestCase {
                                                                                         .requestState())))));
         adapter.setApplicationRequestStates(McpRequestStateCodecTestCase::uploadState);
         adapter.getSubscriptions().add(McpSubscription.of("com.example/jobs"));
+        // A task stream sends the state of each task it agreed to, then completes once it agreed
+        // to "done".
+        adapter.getSubscriptions()
+                .add(
+                        new McpSubscription("taskIds", (context, asked) -> asked, false)
+                                .withListener(
+                                        (context, honoured, taskStream) -> {
+                                            List<?> taskIds = (List<?>) honoured;
+                                            taskStream.onEnd(
+                                                    () -> taskStreamsEnded.add(taskIds.getFirst()));
+                                            for (Object taskId : taskIds) {
+                                                taskStream.send(
+                                                        McpNotification.of(
+                                                                        "notifications/tasks",
+                                                                        Map.of(
+                                                                                "taskId",
+                                                                                taskId,
+                                                                                "status",
+                                                                                "completed"),
+                                                                        "taskIds")
+                                                                .forElement(taskId));
+                                            }
+                                            if (taskIds.contains("done")) {
+                                                taskStream.complete();
+                                            }
+                                        }));
         // The listen request of id 12 opens a stream whose credential expires shortly.
         adapter.getInterceptors()
                 .add(
@@ -573,6 +603,78 @@ class McpModernStdioTestCase {
         Map<?, ?> params = (Map<?, ?>) cancellation.get("params");
         assertEquals(12, ((Number) params.get("requestId")).intValue(), cancellation.toString());
         assertTrue(params.get("reason") instanceof String, cancellation.toString());
+    }
+
+    /**
+     * A task stream sends its own notifications after its acknowledgment, then, completed by the
+     * application, ends with its completion result, followed by the {@code notifications/cancelled}
+     * of a stream the server ends; its end callback runs once.
+     */
+    @Test
+    void aCompletedTaskStreamEndsWithItsResultThenACancellation() throws Exception {
+        send(
+                request(
+                        13,
+                        McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                        Map.of("notifications", Map.of("taskIds", List.of("t-1", "done"))),
+                        meta()));
+        Map<String, Object> ack = read();
+        assertEquals(McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, ack.get("method"));
+        for (String taskId : List.of("t-1", "done")) {
+            Map<String, Object> state = read();
+            assertEquals("notifications/tasks", state.get("method"), state.toString());
+            assertEquals(taskId, ((Map<?, ?>) state.get("params")).get("taskId"));
+        }
+        Map<String, Object> closing = read();
+        assertEquals(13, ((Number) closing.get("id")).intValue(), closing.toString());
+        assertEquals("complete", result(closing).get("resultType"));
+        Map<?, ?> meta = (Map<?, ?>) result(closing).get("_meta");
+        assertEquals(13, ((Number) meta.get(MetaKeys.SUBSCRIPTION_ID)).intValue());
+        Map<String, Object> cancellation = read();
+        assertEquals("notifications/cancelled", cancellation.get("method"));
+        assertEquals(
+                13,
+                ((Number) ((Map<?, ?>) cancellation.get("params")).get("requestId")).intValue());
+        assertEquals("t-1", taskStreamsEnded.poll(10, TimeUnit.SECONDS));
+        assertNull(taskStreamsEnded.poll(200, TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * A task stream the client cancels, or one still open at the end of the input, runs its end
+     * callback once, and is not told a cancellation.
+     */
+    @Test
+    void aTaskStreamsEndCallbackRunsOnACancelAndAtTheEndOfInput() throws Exception {
+        send(
+                request(
+                        14,
+                        McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                        Map.of("notifications", Map.of("taskIds", List.of("t-1"))),
+                        meta()));
+        assertEquals(
+                McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, read().get("method"));
+        assertEquals("notifications/tasks", read().get("method"));
+        Map<String, Object> cancel = new LinkedHashMap<>();
+        cancel.put("jsonrpc", "2.0");
+        cancel.put("method", "notifications/cancelled");
+        cancel.put("params", Map.of("requestId", 14));
+        send(cancel);
+        assertEquals("t-1", taskStreamsEnded.poll(10, TimeUnit.SECONDS));
+
+        send(
+                request(
+                        15,
+                        McpSchema.METHOD_SUBSCRIPTIONS_LISTEN,
+                        Map.of("notifications", Map.of("taskIds", List.of("t-2"))),
+                        meta()));
+        assertEquals(
+                McpSchema.METHOD_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED, read().get("method"));
+        assertEquals("notifications/tasks", read().get("method"));
+        toServer.close();
+        assertEquals("t-2", taskStreamsEnded.poll(10, TimeUnit.SECONDS));
+        assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
+        assertNull(lines.poll(), "a frame followed the cancelled streams");
+        assertNull(taskStreamsEnded.poll(200, TimeUnit.MILLISECONDS));
     }
 
     /** A request naming the cancellation method is answered, and cancels nothing. */
