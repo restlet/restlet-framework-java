@@ -396,6 +396,20 @@ class NettyServerSniTestCase {
                 () -> "The request bytes were logged: " + records);
     }
 
+    @Test
+    void aSingleLabelNameIsWarnedAbout() throws Exception {
+        startServer(Map.of("intranet", factory(keyStores, "a.example.test")));
+
+        assertTrue(
+                records.stream()
+                        .anyMatch(
+                                r ->
+                                        r.getLevel() == Level.WARNING
+                                                && r.getParameters() != null
+                                                && "intranet".equals(r.getParameters()[0])),
+                () -> "No warning about the single-label name: " + records);
+    }
+
     /**
      * Waits for the connector to log a client error, logged on the event loop once the connection
      * is closed, and checks that nothing was logged above FINE.

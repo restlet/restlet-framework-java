@@ -381,13 +381,14 @@ public abstract class NettyServerHelper extends ServerHelper {
      * the default SSL context of the connector, which refuses an unknown name when
      * "rejectUnknownServerNames" is set.
      *
-     * @param defaultContext The default SSL context of the connector.
+     * @param base The default SSL context of the connector, without SNI matchers.
+     * @param defaultContext The default SSL context of the connector, recording the requested name.
      * @param protocols The application protocols to negotiate.
      * @return The SSL contexts by server name, or null.
      * @throws Exception If an SSL context can't be created.
      */
     private Mapping<String, SslContext> createServerNameSslContexts(
-            SslContext defaultContext, List<String> protocols) throws Exception {
+            SslContext base, SslContext defaultContext, List<String> protocols) throws Exception {
         Map<String, SslContextFactory> factories = SslUtils.getServerNameSslContextFactories(this);
         boolean rejectUnknown = isRejectUnknownServerNames();
         if (factories.isEmpty()) {
@@ -402,14 +403,33 @@ public abstract class NettyServerHelper extends ServerHelper {
         }
         Map<String, SslContext> contexts = new HashMap<>();
         for (Map.Entry<String, SslContextFactory> entry : factories.entrySet()) {
-            contexts.put(entry.getKey(), createSslContext(entry.getValue(), protocols));
+            String name = entry.getKey();
+            if (!name.startsWith("*.") && name.indexOf('.') < 0) {
+                getLogger()
+                        .log(
+                                Level.WARNING,
+                                "The server name \"{0}\" has a single label: clients don't request"
+                                        + " such names with SNI, so its certificate is never chosen",
+                                name);
+            }
+            contexts.put(
+                    name, recordingServerName(createSslContext(entry.getValue(), protocols), null));
         }
-        SslContext unknown =
-                rejectUnknown
-                        ? NettySsl.withSniMatchers(
-                                defaultContext, ServerNames.knownNamesOnly(contexts))
-                        : defaultContext;
+        SslContext unknown = rejectUnknown ? recordingServerName(base, contexts) : defaultContext;
         return ServerNames.mapping(contexts, unknown, defaultContext);
+    }
+
+    /**
+     * Wraps a server SSL context so that each of its engines records the server name requested in
+     * its handshake (SNI), for the "org.restlet.https.serverName" request attribute.
+     *
+     * @param context The server SSL context.
+     * @param accepted The values by normalized server name whose names are accepted, the others
+     *     being refused; null to accept any name.
+     * @return The wrapping SSL context.
+     */
+    private static SslContext recordingServerName(SslContext context, Map<String, ?> accepted) {
+        return NettySsl.withSniMatchers(context, () -> List.of(new ServerNames.Recorder(accepted)));
     }
 
     /**
@@ -637,9 +657,11 @@ public abstract class NettyServerHelper extends ServerHelper {
         // HTTP/3 is not negotiated on TCP connections.
         applicationProtocols = validateProtocols(protocols, http3);
         if (isConfidential()) {
-            sslContext =
+            SslContext base =
                     createSslContext(SslUtils.getSslContextFactory(this), applicationProtocols);
-            serverNameSslContexts = createServerNameSslContexts(sslContext, applicationProtocols);
+            sslContext = recordingServerName(base, null);
+            serverNameSslContexts =
+                    createServerNameSslContexts(base, sslContext, applicationProtocols);
         } else {
             sslContext = null;
             serverNameSslContexts = null;

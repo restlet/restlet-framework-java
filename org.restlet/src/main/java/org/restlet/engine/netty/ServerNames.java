@@ -9,14 +9,12 @@
 package org.restlet.engine.netty;
 
 import io.netty.util.Mapping;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIMatcher;
 import javax.net.ssl.SNIServerName;
-import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.StandardConstants;
 
 /**
@@ -72,34 +70,54 @@ final class ServerNames {
     }
 
     /**
-     * Creates the SNI matchers that let a JDK SSL engine refuse, with an "unrecognized_name" alert,
-     * a requested host name that is not mapped. A client that requests no name is not refused.
-     *
-     * @param byName The values by normalized server name.
-     * @return The SNI matchers.
+     * Records the host name that a client requests with SNI in the handshake of one JDK SSL engine,
+     * and accepts it or not. A JDK engine refuses with an "unrecognized_name" alert a name that its
+     * matchers don't accept, and doesn't resume a TLS session under another name than the one it
+     * was created for. A client that requests no name is not checked.
      */
-    static List<SNIMatcher> knownNamesOnly(final Map<String, ?> byName) {
-        return List.of(
-                new SNIMatcher(StandardConstants.SNI_HOST_NAME) {
-                    @Override
-                    public boolean matches(SNIServerName serverName) {
-                        return (serverName instanceof SNIHostName hostName)
-                                && lookup(byName, hostName.getAsciiName()) != null;
-                    }
-                });
+    static final class Recorder extends SNIMatcher {
+
+        /** The names to accept, or null to accept any name. */
+        private final Map<String, ?> accepted;
+
+        /** The host name requested in the handshake, in lower case, or null. */
+        private volatile String requested;
+
+        /**
+         * Constructor.
+         *
+         * @param accepted The values by normalized server name whose names are accepted, or null to
+         *     accept any name.
+         */
+        Recorder(Map<String, ?> accepted) {
+            super(StandardConstants.SNI_HOST_NAME);
+            this.accepted = accepted;
+        }
+
+        @Override
+        public boolean matches(SNIServerName serverName) {
+            if (!(serverName instanceof SNIHostName hostName)) {
+                return accepted == null;
+            }
+            String name = hostName.getAsciiName().toLowerCase(Locale.ROOT);
+            requested = name;
+            return accepted == null || lookup(accepted, name) != null;
+        }
     }
 
     /**
-     * Returns the host name that a client requested with SNI on a TLS session.
+     * Returns the host name that a client requested with SNI in the handshake of a JDK SSL engine,
+     * as recorded by its {@link Recorder}. For a resumed TLS session, this is the name of the
+     * resuming handshake.
      *
-     * @param session The TLS session, or null.
+     * @param engine The SSL engine, or null.
      * @return The requested host name in lower case, or null if none.
      */
-    static String requested(SSLSession session) {
-        if (session instanceof ExtendedSSLSession extended) {
-            for (SNIServerName name : extended.getRequestedServerNames()) {
-                if (name instanceof SNIHostName hostName) {
-                    return hostName.getAsciiName().toLowerCase(Locale.ROOT);
+    static String requested(SSLEngine engine) {
+        if (engine != null) {
+            for (SNIMatcher matcher : engine.getSSLParameters().getSNIMatchers()) {
+                if (matcher instanceof Recorder recorder) {
+                    return recorder.requested;
                 }
             }
         }

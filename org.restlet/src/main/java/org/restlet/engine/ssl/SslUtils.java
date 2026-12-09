@@ -217,7 +217,8 @@ public class SslUtils {
      * "*.example.com", which matches one more label ("v1.example.com", not "example.com" nor
      * "a.v1.example.com"). An exact name wins over a wildcard. Names are compared without regard to
      * case, internationalized names in their ASCII form. IP addresses can't be mapped, as SNI
-     * doesn't carry them.
+     * doesn't carry them, and clients don't request single-label names, such as "intranet", with
+     * SNI either: a server connector warns about them at start.
      */
     public static final String SERVER_NAME_SSL_CONTEXT_FACTORIES = "serverNameSslContextFactories";
 
