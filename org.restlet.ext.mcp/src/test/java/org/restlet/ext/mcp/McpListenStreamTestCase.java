@@ -65,6 +65,8 @@ class McpListenStreamTestCase {
     @Test
     void aSentNotificationReachesItsStreamOnly() throws Exception {
         AtomicInteger streams = new AtomicInteger();
+        // Recorded in the listener, whose failures are only logged, and asserted here.
+        List<Boolean> taken = new CopyOnWriteArrayList<>();
         McpServerAdapter adapter = adapter();
         adapter.getSubscriptions()
                 .add(
@@ -72,7 +74,7 @@ class McpListenStreamTestCase {
                                 (context, honoured, stream) -> {
                                     int n = streams.incrementAndGet();
                                     for (Object taskId : (List<?>) honoured) {
-                                        assertTrue(stream.send(state(taskId, "working", n)));
+                                        taken.add(stream.send(state(taskId, "working", n)));
                                     }
                                 }));
         adapter.getSubscriptions().add(McpSubscription.of(JOBS));
@@ -84,6 +86,7 @@ class McpListenStreamTestCase {
         EventStreamReader second = listen(adapter, Map.of(TASKS, List.of("t-1"), JOBS, true), null);
         assertEquals(List.of("t-1"), honoured(next(second)).get(TASKS));
         assertEquals(2, stream(next(second)));
+        assertEquals(List.of(true, true), taken);
 
         // Nothing else reached either stream before this.
         adapter.getChanges().broadcast(McpNotification.of("notifications/jobs", Map.of(), JOBS));
@@ -131,6 +134,8 @@ class McpListenStreamTestCase {
         AtomicReference<McpListenStream> handle = new AtomicReference<>();
         CountDownLatch ended = new CountDownLatch(1);
         AtomicInteger ends = new AtomicInteger();
+        // Recorded in the listener, whose failures are only logged, and asserted here.
+        List<Boolean> observed = new CopyOnWriteArrayList<>();
         McpServerAdapter adapter = adapter();
         adapter.getSubscriptions()
                 .add(
@@ -150,10 +155,10 @@ class McpListenStreamTestCase {
                                                                 TASKS)
                                                         .forElement("t-1"));
                                     }
-                                    assertTrue(stream.isOpen());
+                                    observed.add(stream.isOpen());
                                     stream.complete();
-                                    assertFalse(stream.isOpen());
-                                    assertFalse(stream.send(state("t-1", "completed", 0)));
+                                    observed.add(stream.isOpen());
+                                    observed.add(stream.send(state("t-1", "completed", 0)));
                                 }));
         adapter.start();
 
@@ -165,6 +170,7 @@ class McpListenStreamTestCase {
         }
         assertClosedGracefully(next(reader));
         assertEnded(reader);
+        assertEquals(List.of(true, false, false), observed, "open, then completing, refusing");
         assertTrue(ended.await(5, TimeUnit.SECONDS));
         assertEquals(1, ends.get());
         handle.get().complete();

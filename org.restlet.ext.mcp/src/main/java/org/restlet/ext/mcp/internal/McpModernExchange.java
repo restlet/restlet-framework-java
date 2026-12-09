@@ -454,8 +454,8 @@ public final class McpModernExchange {
                         }
                         if (ack != null) {
                             gate.acknowledged(ack.notifications());
-                            // Before the acknowledgment is written, so that the client sees what
-                            // the listeners sent first; it still follows the acknowledgment.
+                            // Before the acknowledgment is written, so that the client never reads
+                            // it before the listeners ran; what they send follows it.
                             listening(forwarded, ack.notifications());
                         }
                         events.put(event);
