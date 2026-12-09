@@ -40,6 +40,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -332,40 +334,81 @@ class NettyServerSniTestCase {
         server = null;
     }
 
-    @Test
-    void anOversizedClientHelloIsAClientError() throws Exception {
-        startServerWithNames();
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP1_1", "HTTP2,HTTP1_1"})
+    void anOversizedClientHelloIsAClientError(String protocols) throws Exception {
+        startServerWithNames("http.transport.protocols", protocols);
         records.clear();
 
         try (Socket socket = new Socket("127.0.0.1", server.getActualPort())) {
             socket.setSoTimeout(10_000);
             // A handshake record announcing a ClientHello of 16 MiB, more than the server reads.
             socket.getOutputStream()
-                    .write(
-                            new byte[] {
-                                0x16,
-                                0x03,
-                                0x01,
-                                0x00,
-                                0x04,
-                                0x01,
-                                (byte) 0xff,
-                                (byte) 0xff,
-                                (byte) 0xff
-                            });
+                    .write(new byte[] {0x16, 0x03, 0x01, 0x00, 0x04, 0x01, -1, -1, -1});
             socket.getOutputStream().flush();
+            // Refused at once, well before the 10 s handshake timeout would close the connection.
+            long start = System.nanoTime();
             assertEquals(-1, socket.getInputStream().read(), "The server should close");
+            assertTrue(
+                    System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5),
+                    "The ClientHello should be refused, not timed out");
         }
 
-        // The failure is logged on the event loop, once the connection is closed.
+        assertLoggedAsClientError("TLS handshake with");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP1_1", "HTTP2,HTTP1_1"})
+    void aRefusedNameIsAClientError(String protocols) throws Exception {
+        startServerWithNames(
+                "http.transport.protocols", protocols, "rejectUnknownServerNames", "true");
+        records.clear();
+
+        assertThrows(SSLHandshakeException.class, () -> exchange("other.example.test"));
+
+        assertLoggedAsClientError("TLS handshake with");
+    }
+
+    @Test
+    void plainHttpOnAnHttp2PortIsAClientError() throws Exception {
+        startServerWithNames("http.transport.protocols", "HTTP2,HTTP1_1");
+        records.clear();
+
+        try (Socket socket = new Socket("127.0.0.1", server.getActualPort())) {
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream()
+                    .write(
+                            ("GET / HTTP/1.1\r\nHost: a.example.test\r\nAuthorization: Bearer"
+                                            + " s3cr3t\r\n\r\n")
+                                    .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            socket.getInputStream().readAllBytes();
+        }
+
+        assertLoggedAsClientError("Not a TLS record");
+        assertTrue(
+                records.stream()
+                        .noneMatch(
+                                r ->
+                                        String.valueOf(r.getMessage()).contains("s3cr3t")
+                                                || String.valueOf(r.getThrown())
+                                                        .contains("s3cr3t")),
+                () -> "The request bytes were logged: " + records);
+    }
+
+    /**
+     * Waits for the connector to log a client error, logged on the event loop once the connection
+     * is closed, and checks that nothing was logged above FINE.
+     */
+    private void assertLoggedAsClientError(String messageStart) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (records.stream().noneMatch(r -> r.getMessage().startsWith("TLS handshake with"))
+        while (records.stream().noneMatch(r -> r.getMessage().startsWith(messageStart))
                 && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
         assertTrue(
-                records.stream().anyMatch(r -> r.getMessage().startsWith("TLS handshake with")),
-                "The failure should be logged as a TLS failure");
+                records.stream().anyMatch(r -> r.getMessage().startsWith(messageStart)),
+                () -> "The failure should be logged as a client error: " + records);
         assertTrue(
                 records.stream().noneMatch(r -> r.getLevel().intValue() > Level.FINE.intValue()),
                 () -> "Unexpected record: " + records);

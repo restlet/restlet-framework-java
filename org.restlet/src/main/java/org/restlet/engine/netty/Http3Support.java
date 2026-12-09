@@ -362,8 +362,7 @@ final class Http3Support {
             if (cause instanceof SSLException) {
                 // A client that fails the handshake, for example with a server name refused by
                 // "rejectUnknownServerNames", is a client error, not a server fault. QUIC closes
-                // the connection
-                // itself, telling the client why: closing it here could stop that.
+                // the connection itself, telling the client why: closing it here could stop that.
                 logger.log(
                         Level.FINE,
                         "TLS handshake with {0} failed: {1}",

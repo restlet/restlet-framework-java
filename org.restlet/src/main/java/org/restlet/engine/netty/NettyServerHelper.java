@@ -242,7 +242,8 @@ public abstract class NettyServerHelper extends ServerHelper {
 
     /**
      * TLS handshake timeout in milliseconds when the SSL context is chosen by server name, the
-     * default of Netty's SslHandler.
+     * default of Netty's SslHandler. The SniHandler waits this long for the ClientHello, then the
+     * SslHandler that it puts in its place this long again for the rest of the handshake.
      */
     private static final long HANDSHAKE_TIMEOUT_MS = 10_000;
 
@@ -348,6 +349,18 @@ public abstract class NettyServerHelper extends ServerHelper {
     private ApplicationProtocolNegotiationHandler newAlpnHandler(final boolean http11) {
         return new ApplicationProtocolNegotiationHandler(http11 ? HTTP_1_1 : HTTP_2) {
             @Override
+            public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause)
+                    throws Exception {
+                // Until ALPN completes, this handler receives the TLS failures, which Netty would
+                // log as warnings, the bytes of a record that is not TLS included.
+                if (NettyServerHandler.logTlsFailure(getLogger(), ctx.channel(), cause)) {
+                    ctx.close();
+                } else {
+                    super.exceptionCaught(ctx, cause);
+                }
+            }
+
+            @Override
             protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
                 if (HTTP_2.equals(protocol)) {
                     addHttp2Handlers(ctx.pipeline());
@@ -377,8 +390,15 @@ public abstract class NettyServerHelper extends ServerHelper {
             SslContext defaultContext, List<String> protocols) throws Exception {
         Map<String, SslContextFactory> factories = SslUtils.getServerNameSslContextFactories(this);
         boolean rejectUnknown = isRejectUnknownServerNames();
-        if (factories.isEmpty() && !rejectUnknown) {
-            return null;
+        if (factories.isEmpty()) {
+            if (!rejectUnknown) {
+                return null;
+            }
+            getLogger()
+                    .warning(
+                            "\"rejectUnknownServerNames\" is set without"
+                                    + " \"serverNameSslContextFactories\": every client that requests a"
+                                    + " server name is refused");
         }
         Map<String, SslContext> contexts = new HashMap<>();
         for (Map.Entry<String, SslContextFactory> entry : factories.entrySet()) {
