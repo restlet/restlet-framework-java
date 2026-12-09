@@ -2,6 +2,19 @@ Changes log
 ===========
 
 - 3.0 Milestone 5 (month-day-2026)
+    - Enhancements
+        - The Netty HTTPS server chooses its certificate by the host name that the client requests
+          with the TLS "server name indication" extension (SNI), so several virtual hosts can
+          share one HTTPS port with their own certificates (#1816). The new
+          `serverNameSslContextFactories` context attribute maps host names, such as
+          `api.example.com`, or wildcards, such as `*.example.com`, to `SslContextFactory`
+          instances, over HTTP/1.1, HTTP/2 and the experimental HTTP/3. A client that requests no
+          name, or one that is not mapped, gets the certificate of the connector's
+          `sslContextFactory`, or, with the new `rejectUnknownServerNames` parameter, an unknown
+          name fails the handshake (with an `unrecognized_name` alert over TCP). The requested
+          name is given to the application in the new `org.restlet.https.serverName` request
+          attribute (`HeaderConstants.ATTRIBUTE_HTTPS_SERVER_NAME`), for example to refuse a
+          request whose `Host` header names another host.
     - Bugs fixed
         - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
           upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`

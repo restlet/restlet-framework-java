@@ -9,6 +9,11 @@
 package org.restlet.engine.ssl;
 
 import java.lang.reflect.InvocationTargetException;
+import java.net.IDN;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.StringTokenizer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -198,6 +203,114 @@ public class SslUtils {
         return context == null
                 ? null
                 : (SslContextFactory) context.getAttributes().get("sslContextFactory");
+    }
+
+    /**
+     * Name of the context attribute holding the SSL context factories of a server connector by
+     * server name, as a {@code Map<String, SslContextFactory>}. A server connector that supports it
+     * chooses its certificate with the host name that a client requests with the TLS "server name
+     * indication" extension (SNI, RFC 6066): the factory of that name, or the connector's own
+     * {@linkplain #getSslContextFactory(RestletHelper) SSL context factory} for a client that
+     * requests no name or one that is not mapped.
+     *
+     * <p>A name is either a host name, such as "api.example.com", or a wildcard, such as
+     * "*.example.com", which matches one more label ("v1.example.com", not "example.com" nor
+     * "a.v1.example.com"). An exact name wins over a wildcard. Names are compared without regard to
+     * case, internationalized names in their ASCII form. IP addresses can't be mapped, as SNI
+     * doesn't carry them.
+     */
+    public static final String SERVER_NAME_SSL_CONTEXT_FACTORIES = "serverNameSslContextFactories";
+
+    /**
+     * Returns the SSL context factories of a server connector by server name, from the {@value
+     * #SERVER_NAME_SSL_CONTEXT_FACTORIES} context attribute. The names are normalized: lower case,
+     * internationalized names in their ASCII form.
+     *
+     * @param helper The helper of the server connector.
+     * @return The SSL context factories by normalized server name, in the order of the attribute;
+     *     empty when the attribute is not set.
+     * @throws IllegalArgumentException If the attribute is not a map of server names to SSL context
+     *     factories, or if a name is invalid or given twice.
+     */
+    public static Map<String, SslContextFactory> getServerNameSslContextFactories(
+            RestletHelper<?> helper) {
+        Context context = helper.getContext();
+        Object value =
+                (context == null)
+                        ? null
+                        : context.getAttributes().get(SERVER_NAME_SSL_CONTEXT_FACTORIES);
+        if (value == null) {
+            return Map.of();
+        }
+        if (!(value instanceof Map<?, ?> map)) {
+            throw new IllegalArgumentException(
+                    "The '"
+                            + SERVER_NAME_SSL_CONTEXT_FACTORIES
+                            + "' attribute must be a Map of server names to SslContextFactory"
+                            + " instances");
+        }
+
+        Map<String, SslContextFactory> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof String name)) {
+                throw new IllegalArgumentException(
+                        "Invalid server name in '"
+                                + SERVER_NAME_SSL_CONTEXT_FACTORIES
+                                + "': "
+                                + entry.getKey());
+            }
+            if (!(entry.getValue() instanceof SslContextFactory factory)) {
+                throw new IllegalArgumentException(
+                        "The server name '"
+                                + name
+                                + "' must be mapped to an SslContextFactory instance");
+            }
+            String normalized = normalizeServerName(name);
+            if (result.putIfAbsent(normalized, factory) != null) {
+                throw new IllegalArgumentException(
+                        "The server name '" + normalized + "' is mapped more than once");
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    /**
+     * Normalizes a server name, or a wildcard name starting with "*.": lower case, ASCII form of an
+     * internationalized name.
+     *
+     * @param name The server name.
+     * @return The normalized server name.
+     * @throws IllegalArgumentException If the name is not a host name or a wildcard name.
+     */
+    static String normalizeServerName(String name) {
+        boolean wildcard = name.startsWith("*.");
+        String host = wildcard ? name.substring(2) : name;
+        String ascii;
+        try {
+            ascii = IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid server name: '" + name + "'", e);
+        }
+        if (ascii.isEmpty()
+                || ascii.startsWith(".")
+                || ascii.endsWith(".")
+                || ascii.contains("..")
+                || isIpv4Address(ascii)) {
+            throw new IllegalArgumentException(
+                    "Invalid server name: '"
+                            + name
+                            + "'. Expected a host name such as 'api.example.com', or a wildcard"
+                            + " such as '*.example.com'");
+        }
+        return wildcard ? "*." + ascii : ascii;
+    }
+
+    /**
+     * Indicates whether a name that passed the STD3 rules (letters, digits, hyphens and dots) is an
+     * IPv4 address. IPv6 addresses don't pass these rules.
+     */
+    private static boolean isIpv4Address(String name) {
+        return name.chars().allMatch(c -> c == '.' || (c >= '0' && c <= '9'));
     }
 
     /**

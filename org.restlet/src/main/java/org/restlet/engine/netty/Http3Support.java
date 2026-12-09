@@ -11,6 +11,8 @@ package org.restlet.engine.netty;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
@@ -27,19 +29,29 @@ import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.SniCompletionEvent;
 import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.Future;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.SocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.Principal;
+import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509ExtendedKeyManager;
 import org.restlet.engine.ssl.DefaultSslContextFactory;
 import org.restlet.engine.ssl.SslContextFactory;
 
@@ -54,8 +66,9 @@ import org.restlet.engine.ssl.SslContextFactory;
  *   <li>It requires the native QUIC library of Netty, available for Linux, macOS (x86_64 and
  *       aarch64) and Windows (x86_64).
  *   <li>TLS is provided by BoringSSL, configured from the key and trust stores of the {@link
- *       DefaultSslContextFactory}. Custom {@link SslContextFactory} implementations, and the
- *       enabled cipher suites and protocols settings, are not supported.
+ *       DefaultSslContextFactory}, and from those of the factories chosen by server name (SNI).
+ *       Custom {@link SslContextFactory} implementations, and the enabled cipher suites and
+ *       protocols settings, are not supported.
  *   <li>The client only uses HTTP/3 when asked to ("httpClientTransportMode" set to HTTP3), for
  *       HTTPS URIs and without proxy. It doesn't discover HTTP/3 with the "Alt-Svc" header.
  *   <li>Server push, 0-RTT and connection migration are not supported.
@@ -71,6 +84,10 @@ final class Http3Support {
     /** The origin of a client connection, used for SNI and the server certificate check. */
     private static final AttributeKey<InetSocketAddress> PEER =
             AttributeKey.valueOf(Http3Support.class, "peer");
+
+    /** The server name that the client of a QUIC connection requested (SNI). */
+    private static final AttributeKey<String> SERVER_NAME =
+            AttributeKey.valueOf(Http3Support.class, "serverName");
 
     /** Default QUIC flow control windows. */
     private static final long MAX_DATA = 16L * 1024 * 1024;
@@ -105,6 +122,8 @@ final class Http3Support {
      * @param group The event loop group.
      * @param address The address to bind.
      * @param factory The SSL context factory of the connector.
+     * @param serverNameFactories The SSL context factories by normalized server name (SNI).
+     * @param rejectUnknownServerNames True to refuse a requested server name that is not mapped.
      * @param idleTimeoutMs The connection idle timeout, 0 for none.
      * @param admit Called with each new QUIC connection; returning false closes it.
      * @param streamHandler Supplies the handler of each request stream.
@@ -117,29 +136,33 @@ final class Http3Support {
             EventLoopGroup group,
             InetSocketAddress address,
             SslContextFactory factory,
+            Map<String, SslContextFactory> serverNameFactories,
+            boolean rejectUnknownServerNames,
             long idleTimeoutMs,
             final Predicate<Channel> admit,
             final Supplier<ChannelHandler> streamHandler)
             throws GeneralSecurityException, IOException, InterruptedException {
         DefaultSslContextFactory defaultFactory = toDefaultFactory(factory);
-        KeyManagerFactory kmf = keyManagerFactory(defaultFactory);
-        if (kmf == null) {
-            throw new IllegalArgumentException("HTTP/3 requires a key store");
+        Map<String, QuicSslContext> byServerName = new HashMap<>();
+        for (Map.Entry<String, SslContextFactory> entry : serverNameFactories.entrySet()) {
+            byServerName.put(
+                    entry.getKey(), serverSslContext(toDefaultFactory(entry.getValue())).build());
         }
-
-        QuicSslContextBuilder builder =
-                QuicSslContextBuilder.forServer(kmf, null)
-                        .applicationProtocols(Http3.supportedApplicationProtocols());
-        TrustManagerFactory tmf = trustManagerFactory(defaultFactory);
-        if (tmf != null) {
-            builder.trustManager(tmf);
-        }
-        if (defaultFactory.isNeedClientAuthentication()) {
-            builder.clientAuth(ClientAuth.REQUIRE);
-        } else if (defaultFactory.isWantClientAuthentication()) {
-            builder.clientAuth(ClientAuth.OPTIONAL);
-        }
-        QuicSslContext sslContext = builder.build();
+        // The server name callback always runs, also when the client requests no name, so that
+        // the requested name is known. An unknown name to refuse is given a context without
+        // certificate, which fails the handshake: a callback that selects no context would leave
+        // the connection unanswered.
+        QuicSslContext fallback = serverSslContext(defaultFactory).build();
+        QuicSslContext unknown =
+                rejectUnknownServerNames
+                        ? QuicSslContextBuilder.forServer(NO_CERTIFICATE, null)
+                                .applicationProtocols(Http3.supportedApplicationProtocols())
+                                .build()
+                        : fallback;
+        QuicSslContext sslContext =
+                serverSslContext(defaultFactory)
+                        .sni(ServerNames.mapping(byServerName, unknown, fallback))
+                        .build();
 
         final ChannelInitializer<QuicStreamChannel> requestStreamInitializer =
                 new ChannelInitializer<>() {
@@ -163,6 +186,7 @@ final class Http3Support {
                                             connection.close();
                                             return;
                                         }
+                                        connection.pipeline().addLast(SERVER_NAME_RECORDER);
                                         connection
                                                 .pipeline()
                                                 .addLast(
@@ -179,6 +203,109 @@ final class Http3Support {
                 .bind(address)
                 .sync()
                 .channel();
+    }
+
+    /**
+     * Creates a builder of a server QUIC SSL context from an SSL context factory.
+     *
+     * @param factory The SSL context factory.
+     * @return The builder.
+     * @throws GeneralSecurityException If the TLS settings are invalid.
+     * @throws IOException If the key or trust store can't be read.
+     */
+    private static QuicSslContextBuilder serverSslContext(DefaultSslContextFactory factory)
+            throws GeneralSecurityException, IOException {
+        KeyManagerFactory kmf = keyManagerFactory(factory);
+        if (kmf == null) {
+            throw new IllegalArgumentException("HTTP/3 requires a key store");
+        }
+        QuicSslContextBuilder builder =
+                QuicSslContextBuilder.forServer(kmf, null)
+                        .applicationProtocols(Http3.supportedApplicationProtocols());
+        TrustManagerFactory tmf = trustManagerFactory(factory);
+        if (tmf != null) {
+            builder.trustManager(tmf);
+        }
+        if (factory.isNeedClientAuthentication()) {
+            builder.clientAuth(ClientAuth.REQUIRE);
+        } else if (factory.isWantClientAuthentication()) {
+            builder.clientAuth(ClientAuth.OPTIONAL);
+        }
+        return builder;
+    }
+
+    /** A key manager without certificate, refusing the handshake of an unknown server name. */
+    private static final X509ExtendedKeyManager NO_CERTIFICATE =
+            new X509ExtendedKeyManager() {
+                @Override
+                public String[] getClientAliases(String keyType, Principal[] issuers) {
+                    return new String[0];
+                }
+
+                @Override
+                public String chooseClientAlias(
+                        String[] keyType, Principal[] issuers, Socket socket) {
+                    return null;
+                }
+
+                @Override
+                public String[] getServerAliases(String keyType, Principal[] issuers) {
+                    return new String[0];
+                }
+
+                @Override
+                public String chooseServerAlias(
+                        String keyType, Principal[] issuers, Socket socket) {
+                    return null;
+                }
+
+                @Override
+                public String chooseEngineServerAlias(
+                        String keyType, Principal[] issuers, SSLEngine engine) {
+                    return null;
+                }
+
+                @Override
+                public X509Certificate[] getCertificateChain(String alias) {
+                    return null;
+                }
+
+                @Override
+                public PrivateKey getPrivateKey(String alias) {
+                    return null;
+                }
+            };
+
+    /** Records on a QUIC connection the server name that its client requested (SNI). */
+    private static final ChannelHandler SERVER_NAME_RECORDER =
+            new ChannelInboundHandlerAdapter() {
+                @Override
+                public boolean isSharable() {
+                    return true;
+                }
+
+                @Override
+                public void userEventTriggered(ChannelHandlerContext ctx, Object event)
+                        throws Exception {
+                    if (event instanceof SniCompletionEvent sni
+                            && sni.isSuccess()
+                            && sni.hostname() != null) {
+                        ctx.channel()
+                                .attr(SERVER_NAME)
+                                .set(sni.hostname().toLowerCase(Locale.ROOT));
+                    }
+                    super.userEventTriggered(ctx, event);
+                }
+            };
+
+    /**
+     * Returns the server name that the client of a QUIC connection requested (SNI).
+     *
+     * @param connection The QUIC connection.
+     * @return The requested server name in lower case, or null if none.
+     */
+    static String serverName(Channel connection) {
+        return connection.attr(SERVER_NAME).get();
     }
 
     private static <B extends io.netty.handler.codec.quic.QuicCodecBuilder<B>> B configure(

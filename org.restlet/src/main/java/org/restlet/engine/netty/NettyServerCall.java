@@ -10,6 +10,7 @@ package org.restlet.engine.netty;
 
 import static org.restlet.engine.header.HeaderConstants.ATTRIBUTE_HEADERS;
 import static org.restlet.engine.header.HeaderConstants.ATTRIBUTE_HTTPS_KEY_SIZE;
+import static org.restlet.engine.header.HeaderConstants.ATTRIBUTE_HTTPS_SERVER_NAME;
 import static org.restlet.engine.header.HeaderConstants.ATTRIBUTE_HTTPS_SSL_SESSION_ID;
 import static org.restlet.engine.header.HeaderConstants.ATTRIBUTE_VERSION;
 
@@ -293,6 +294,11 @@ class NettyServerCall {
             String sslSessionId = getSslSessionId();
             if (sslSessionId != null) {
                 result.getAttributes().put(ATTRIBUTE_HTTPS_SSL_SESSION_ID, sslSessionId);
+            }
+
+            String serverName = getServerName();
+            if (serverName != null) {
+                result.getAttributes().put(ATTRIBUTE_HTTPS_SERVER_NAME, serverName);
             }
         }
 
@@ -1178,6 +1184,12 @@ class NettyServerCall {
     private String getCipherSuite() {
         SSLSession session = sslSession();
         return (session != null) ? session.getCipherSuite() : null;
+    }
+
+    private String getServerName() {
+        return (kind == StreamKind.HTTP3)
+                ? Http3Support.serverName(connection)
+                : ServerNames.requested(sslSession());
     }
 
     private String getSslSessionId() {

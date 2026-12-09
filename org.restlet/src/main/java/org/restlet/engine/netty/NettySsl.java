@@ -10,13 +10,16 @@ package org.restlet.engine.netty;
 
 import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.DelegatingSslContext;
 import io.netty.handler.ssl.IdentityCipherSuiteFilter;
 import io.netty.handler.ssl.JdkSslContext;
 import io.netty.handler.ssl.SslContext;
 import java.util.Arrays;
 import java.util.List;
+import javax.net.ssl.SNIMatcher;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 
 /**
  * Adapts a Restlet-configured JDK {@link SSLContext} to a Netty {@link SslContext}.
@@ -59,6 +62,26 @@ final class NettySsl {
                 clientAuth,
                 protocols,
                 false);
+    }
+
+    /**
+     * Wraps a server SSL context so that its engines check the requested server name (SNI) with the
+     * given matchers: a JDK engine refuses a name that no matcher accepts with an
+     * "unrecognized_name" alert.
+     *
+     * @param context The server SSL context.
+     * @param matchers The SNI matchers.
+     * @return The wrapping SSL context.
+     */
+    public static SslContext withSniMatchers(SslContext context, final List<SNIMatcher> matchers) {
+        return new DelegatingSslContext(context) {
+            @Override
+            protected void initEngine(SSLEngine engine) {
+                SSLParameters parameters = engine.getSSLParameters();
+                parameters.setSNIMatchers(matchers);
+                engine.setSSLParameters(parameters);
+            }
+        };
     }
 
     /**

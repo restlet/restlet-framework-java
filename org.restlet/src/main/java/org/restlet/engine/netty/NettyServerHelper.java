@@ -36,15 +36,19 @@ import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.SniHandler;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.util.AsciiString;
+import io.netty.util.Mapping;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import java.io.IOException;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -227,6 +231,21 @@ public abstract class NettyServerHelper extends ServerHelper {
     /** The Netty SSL context, set on start when confidential. */
     private volatile SslContext sslContext;
 
+    /**
+     * The Netty SSL contexts by requested server name (SNI), set on start when confidential and
+     * configured; null otherwise.
+     */
+    private volatile Mapping<String, SslContext> serverNameSslContexts;
+
+    /** Maximum length of a TLS ClientHello read to find the requested server name. */
+    private static final int MAX_CLIENT_HELLO_LENGTH = 64 * 1024;
+
+    /**
+     * TLS handshake timeout in milliseconds when the SSL context is chosen by server name, the
+     * default of Netty's SslHandler.
+     */
+    private static final long HANDSHAKE_TIMEOUT_MS = 10_000;
+
     /** The UDP channel of the experimental HTTP/3 server, or null. */
     private volatile Channel http3Channel;
 
@@ -301,7 +320,13 @@ public abstract class NettyServerHelper extends ServerHelper {
         SslContext ssl = this.sslContext;
 
         if (ssl != null) {
-            pipeline.addLast("ssl", ssl.newHandler(channel.alloc()));
+            Mapping<String, SslContext> byServerName = this.serverNameSslContexts;
+            pipeline.addLast(
+                    "ssl",
+                    (byServerName != null)
+                            ? new SniHandler(
+                                    byServerName, MAX_CLIENT_HELLO_LENGTH, HANDSHAKE_TIMEOUT_MS)
+                            : ssl.newHandler(channel.alloc()));
             if (h2) {
                 pipeline.addLast("alpn", newAlpnHandler(protocols.contains(HTTP_1_1)));
             } else {
@@ -337,14 +362,46 @@ public abstract class NettyServerHelper extends ServerHelper {
     }
 
     /**
-     * Creates the Netty SSL context from the Restlet SSL context factory.
+     * Creates the SSL contexts chosen by the server name that a client requests (SNI), or returns
+     * null when the connector has no {@value SslUtils#SERVER_NAME_SSL_CONTEXT_FACTORIES} and
+     * doesn't reject unknown names. A client that requests no name, or one that is not mapped, gets
+     * the default SSL context of the connector, which refuses an unknown name when
+     * "rejectUnknownServerNames" is set.
      *
+     * @param defaultContext The default SSL context of the connector.
+     * @param protocols The application protocols to negotiate.
+     * @return The SSL contexts by server name, or null.
+     * @throws Exception If an SSL context can't be created.
+     */
+    private Mapping<String, SslContext> createServerNameSslContexts(
+            SslContext defaultContext, List<String> protocols) throws Exception {
+        Map<String, SslContextFactory> factories = SslUtils.getServerNameSslContextFactories(this);
+        boolean rejectUnknown = isRejectUnknownServerNames();
+        if (factories.isEmpty() && !rejectUnknown) {
+            return null;
+        }
+        Map<String, SslContext> contexts = new HashMap<>();
+        for (Map.Entry<String, SslContextFactory> entry : factories.entrySet()) {
+            contexts.put(entry.getKey(), createSslContext(entry.getValue(), protocols));
+        }
+        SslContext unknown =
+                rejectUnknown
+                        ? NettySsl.withSniMatchers(
+                                defaultContext, ServerNames.knownNamesOnly(contexts))
+                        : defaultContext;
+        return ServerNames.mapping(contexts, unknown, defaultContext);
+    }
+
+    /**
+     * Creates a Netty SSL context from a Restlet SSL context factory.
+     *
+     * @param factory The Restlet SSL context factory.
      * @param protocols The application protocols to negotiate.
      * @return The Netty SSL context.
      * @throws Exception If the SSL context can't be created.
      */
-    private SslContext createSslContext(List<String> protocols) throws Exception {
-        SslContextFactory factory = SslUtils.getSslContextFactory(this);
+    private SslContext createSslContext(SslContextFactory factory, List<String> protocols)
+            throws Exception {
         SSLContext jdkContext = factory.createSslContext();
 
         ClientAuth clientAuth = ClientAuth.NONE;
@@ -559,7 +616,14 @@ public abstract class NettyServerHelper extends ServerHelper {
         boolean http3 = protocols.contains(HTTP_3);
         // HTTP/3 is not negotiated on TCP connections.
         applicationProtocols = validateProtocols(protocols, http3);
-        sslContext = isConfidential() ? createSslContext(applicationProtocols) : null;
+        if (isConfidential()) {
+            sslContext =
+                    createSslContext(SslUtils.getSslContextFactory(this), applicationProtocols);
+            serverNameSslContexts = createServerNameSslContexts(sslContext, applicationProtocols);
+        } else {
+            sslContext = null;
+            serverNameSslContexts = null;
+        }
         super.start();
         stopping = false;
 
@@ -696,6 +760,8 @@ public abstract class NettyServerHelper extends ServerHelper {
                         workerGroup,
                         address,
                         SslUtils.getSslContextFactory(this),
+                        SslUtils.getServerNameSslContextFactories(this),
+                        isRejectUnknownServerNames(),
                         idleTimeout,
                         connection -> admitConnection(connection, maxConnections),
                         () -> new NettyServerHandler(this, true, StreamKind.HTTP3));
@@ -966,6 +1032,19 @@ public abstract class NettyServerHelper extends ServerHelper {
      */
     public long getShutdownTimeout() {
         return Long.parseLong(getHelpedParameters().getFirstValue("shutdown.timeout", "0"));
+    }
+
+    /**
+     * Whether a TLS handshake that requests a server name (SNI) not mapped in the {@value
+     * SslUtils#SERVER_NAME_SSL_CONTEXT_FACTORIES} attribute is refused, instead of being served
+     * with the default certificate. Defaults to false. A client that requests no name is always
+     * served with the default certificate.
+     *
+     * @return True if unknown server names are refused.
+     */
+    public boolean isRejectUnknownServerNames() {
+        return Boolean.parseBoolean(
+                getHelpedParameters().getFirstValue("rejectUnknownServerNames", "false"));
     }
 
     /**

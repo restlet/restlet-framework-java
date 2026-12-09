@@ -249,4 +249,13 @@ public final class HeaderConstants {
     public static final String ATTRIBUTE_HTTPS_KEY_SIZE = "org.restlet.https.keySize";
 
     public static final String ATTRIBUTE_HTTPS_SSL_SESSION_ID = "org.restlet.https.sslSessionId";
+
+    /**
+     * Request attribute holding the host name (a {@code String}, in lower case) that the client
+     * requested with the TLS "server name indication" extension (SNI), when it requested one. It
+     * names the certificate the server presented, and a server can compare it with the host of the
+     * request (the "Host" header or the ":authority" pseudo-header) to refuse a request meant for
+     * another host, for example with 421 (Misdirected Request).
+     */
+    public static final String ATTRIBUTE_HTTPS_SERVER_NAME = "org.restlet.https.serverName";
 }
