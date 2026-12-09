@@ -21,7 +21,9 @@ public interface McpListenStream {
      * Sends a notification to this stream only, after its acknowledgment, as a {@link
      * McpServerAdapter#getChanges() broadcast} one would reach it: checked against the adapter's
      * subscriptions, its params converted at once, and, on a slow stream, replacing a pending
-     * notification of the same {@link McpNotification#key() key}, broadcast or sent.
+     * notification, broadcast or sent, of the same method, field, scope, {@link
+     * McpNotification#element() element} and {@link McpNotification#key() key}: built as the
+     * broadcast ones are, such as {@code forElement(taskId).coalescedBy(taskId)}.
      *
      * @param notification The notification, which the stream's acknowledged subscriptions must
      *     honour.
