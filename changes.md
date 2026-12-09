@@ -2,14 +2,6 @@ Changes log
 ===========
 
 - 3.0 Milestone 5 (month-day-2026)
-    - Enhancements
-        - `GrpcClientAdapter.setResolving(false)` sends plaintext calls to the target's host name
-          instead of the addresses that grpc-java's DNS name resolver finds for it, so that the
-          borrowed client connector resolves the name or routes the call by it, as a
-          `NettyClientTransport` route to an overlay network such as OpenZiti does (#1805). The
-          request's resource reference then carries the host name, as the `Host` header does, and
-          a name known only to the connector can be a target. TLS calls already kept the host name,
-          used for SNI and to check the server certificate.
     - Bugs fixed
         - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
           upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
@@ -52,6 +44,13 @@ Changes log
           acknowledgment, and a list change broadcast through `getChanges()` is ignored, as a
           resource update is with resource subscriptions off. It is `true` by default, so nothing
           changes for existing applications, and the 2025-11-25 edge is unchanged (#1806).
+        - `GrpcClientAdapter.setResolving(false)` sends plaintext calls to the target's host name
+          instead of the addresses that grpc-java's DNS name resolver finds for it, so that the
+          borrowed client connector resolves the name or routes the call by it, as a
+          `NettyClientTransport` route to an overlay network such as OpenZiti does (#1805). The
+          request's resource reference then carries the host name, as the `Host` header does, and
+          a name known only to the connector can be a target. TLS calls already kept the host name,
+          used for SNI and to check the server certificate.
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
