@@ -90,22 +90,18 @@ class SslUtilsServerNamesTestCase {
     @Test
     void refusesInvalidAttributes() {
         SslContextFactory factory = new DefaultSslContextFactory();
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> SslUtils.getServerNameSslContextFactories(helper("a.example.com")));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> SslUtils.getServerNameSslContextFactories(helper(Map.of(1, factory))));
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        SslUtils.getServerNameSslContextFactories(
-                                helper(Map.of("a.example.com", "factory"))));
         Map<String, SslContextFactory> twice = new LinkedHashMap<>();
         twice.put("a.example.com", factory);
         twice.put("A.EXAMPLE.COM", factory);
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> SslUtils.getServerNameSslContextFactories(helper(twice)));
+        for (HttpsServerHelper invalid :
+                List.of(
+                        helper("a.example.com"),
+                        helper(Map.of(1, factory)),
+                        helper(Map.of("a.example.com", "factory")),
+                        helper(twice))) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> SslUtils.getServerNameSslContextFactories(invalid));
+        }
     }
 }

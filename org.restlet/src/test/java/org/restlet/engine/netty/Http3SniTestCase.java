@@ -192,7 +192,9 @@ class Http3SniTestCase {
                                         @Override
                                         protected void channelRead(
                                                 ChannelHandlerContext ctx,
-                                                Http3HeadersFrame frame) {}
+                                                Http3HeadersFrame frame) {
+                                            // Only the end of the stream matters.
+                                        }
 
                                         @Override
                                         protected void channelRead(

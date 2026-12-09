@@ -79,15 +79,19 @@ class NettyServerSniTestCase {
     private final Handler capture =
             new Handler() {
                 @Override
-                public void publish(LogRecord record) {
-                    records.add(record);
+                public void publish(LogRecord logRecord) {
+                    records.add(logRecord);
                 }
 
                 @Override
-                public void flush() {}
+                public void flush() {
+                    // Nothing is buffered.
+                }
 
                 @Override
-                public void close() {}
+                public void close() {
+                    // Nothing to release.
+                }
             };
 
     /** Creates a key store holding a self-signed certificate for a common name. */
@@ -238,10 +242,14 @@ class NettyServerSniTestCase {
     private static final X509TrustManager TRUST_ALL =
             new X509TrustManager() {
                 @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+                public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                    // The test client trusts any server certificate.
+                }
 
                 @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+                public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                    // The test client trusts any server certificate.
+                }
 
                 @Override
                 public X509Certificate[] getAcceptedIssuers() {

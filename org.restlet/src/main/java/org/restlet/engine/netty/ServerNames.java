@@ -15,7 +15,6 @@ import io.netty.util.Mapping;
 import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIMatcher;
 import javax.net.ssl.SNIServerName;
@@ -32,9 +31,15 @@ import javax.net.ssl.StandardConstants;
  */
 final class ServerNames {
 
-    /** The server name requested by the client of a TCP connection, once looked up. */
-    private static final AttributeKey<Optional<String>> REQUESTED =
+    /**
+     * The server name requested by the client of a TCP connection, once looked up, or {@link
+     * #NONE}.
+     */
+    private static final AttributeKey<String> REQUESTED =
             AttributeKey.valueOf(ServerNames.class, "requested");
+
+    /** The cached value of a connection whose client requested no server name. */
+    private static final String NONE = "";
 
     private ServerNames() {}
 
@@ -123,13 +128,16 @@ final class ServerNames {
      * @return The requested server name in lower case, or null.
      */
     static String requested(Channel connection) {
-        Optional<String> name = connection.attr(REQUESTED).get();
+        String name = connection.attr(REQUESTED).get();
         if (name == null) {
             SslHandler ssl = connection.pipeline().get(SslHandler.class);
-            name = Optional.ofNullable((ssl != null) ? requested(ssl.engine()) : null);
+            name = (ssl != null) ? requested(ssl.engine()) : null;
+            if (name == null) {
+                name = NONE;
+            }
             connection.attr(REQUESTED).set(name);
         }
-        return name.orElse(null);
+        return NONE.equals(name) ? null : name;
     }
 
     /**
