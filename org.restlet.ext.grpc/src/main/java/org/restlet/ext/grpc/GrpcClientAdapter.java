@@ -266,7 +266,8 @@ public final class GrpcClientAdapter implements AutoCloseable {
             // Refused by the SDK's DNS name resolver, which plaintext calls use.
             throw new IllegalArgumentException(
                     "Plaintext targets need a server-based host name, without underscore and with"
-                            + " a last label starting with a letter");
+                            + " a last label starting with a letter, or setResolving(false) for"
+                            + " the client connector to resolve or route it");
         }
         configured = true;
         var factory =
