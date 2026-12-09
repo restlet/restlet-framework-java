@@ -37,7 +37,8 @@ public interface McpListenStream {
      * only once the notifications it took were written: it takes no more, and then ends with the
      * completion result of {@code subscriptions/listen}, followed over stdio by the {@code
      * notifications/cancelled} the protocol requires of a server ending a stream. Its expiry or
-     * check may still end it first, dropping what it has pending. Completing a stream twice, or one
+     * check may still end it first, dropping what it has pending. The stream is the same for every
+     * field it was honoured for, so completing it ends them all. Completing a stream twice, or one
      * that ended, does nothing.
      */
     void complete();

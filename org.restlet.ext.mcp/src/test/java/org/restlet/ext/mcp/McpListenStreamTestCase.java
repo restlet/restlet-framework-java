@@ -401,6 +401,51 @@ class McpListenStreamTestCase {
         assertTrue(completed.get());
     }
 
+    /**
+     * A notification sent while another thread completes the stream is either refused or delivered
+     * before the stream completes, never taken then left behind.
+     */
+    @Test
+    void aSendRacingACompletionIsRefusedOrDelivered() throws Exception {
+        for (int i = 0; i < 500; i++) {
+            McpCoalescingFeed feed = new McpCoalescingFeed();
+            McpStreamGate gate = new McpStreamGate();
+            List<ServerChange> received = new CopyOnWriteArrayList<>();
+            CountDownLatch completed = new CountDownLatch(1);
+            feed.changes()
+                    .contextWrite(context -> context.put(McpStreamGate.KEY, gate))
+                    .subscribe(received::add, null, completed::countDown);
+            gate.acknowledged(SubscriptionFilter.of(Map.of(TASKS, List.of("t-1"))));
+            McpListenStream stream = gate.stream();
+            CountDownLatch start = new CountDownLatch(1);
+            var sent =
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> {
+                                await(start);
+                                return stream.send(state("t-1", "completed", 0));
+                            });
+            var completing =
+                    java.util.concurrent.CompletableFuture.runAsync(
+                            () -> {
+                                await(start);
+                                stream.complete();
+                            });
+            start.countDown();
+            boolean taken = sent.get(5, TimeUnit.SECONDS);
+            completing.get(5, TimeUnit.SECONDS);
+            assertTrue(completed.await(5, TimeUnit.SECONDS));
+            assertEquals(taken ? 1 : 0, received.size(), "taken: " + taken);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /** A stream cancelled before its expiry ends once, and its handle says so. */
     @Test
     void aCancelledStreamEndsOnce() {

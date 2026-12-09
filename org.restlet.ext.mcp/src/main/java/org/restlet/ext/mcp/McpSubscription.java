@@ -62,6 +62,8 @@ public record McpSubscription(String field, Honour honour, boolean scoped, Liste
          * notification of the same key. It runs on the thread serving the stream, which waits for
          * it, so it must be quick, such as sending a few notifications or registering the stream
          * where the application finds it again; one that throws is logged, and the stream goes on.
+         * A stream honoured for several fields with a listener gives each the same handle, so
+         * completing it from one listener ends it for the other fields too.
          *
          * @param context The listening request's context, as the honour function saw it.
          * @param honoured The value the field was acknowledged with, not null.

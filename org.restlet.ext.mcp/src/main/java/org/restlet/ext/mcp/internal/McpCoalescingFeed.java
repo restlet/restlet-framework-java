@@ -193,7 +193,9 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
 
         @Override
         public void complete() {
-            completing = true;
+            synchronized (pending) {
+                completing = true;
+            }
             drain();
         }
 
@@ -244,6 +246,11 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
             }
             Object key = coalescing(change);
             synchronized (pending) {
+                // Checked again under the lock completing takes, so that a change taken here is
+                // never left behind by a completion that found nothing pending.
+                if (ended || completing) {
+                    return false;
+                }
                 // A replaced change keeps its place: the stream still sees changes in order.
                 if (pending.replace(key, change) == null) {
                     if (pending.size() >= MAX_PENDING) {

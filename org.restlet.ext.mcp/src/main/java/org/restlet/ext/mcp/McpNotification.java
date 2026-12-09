@@ -116,7 +116,9 @@ public record McpNotification(
      * "taskIds").forElement(taskId)} for the streams that agreed to that task. The element is
      * compared with the list's own elements, as the {@link McpSubscription.Honour honour} function
      * returned them, with {@code equals}. The honour function decides which elements a stream may
-     * receive, so the field is unscoped: such a notification can't be {@link #scopedTo scoped}.
+     * receive, so the field is unscoped: such a notification can't be {@link #scopedTo scoped}, and
+     * the honour function must only agree to the elements the stream's principal may see, such as
+     * the tasks it owns.
      *
      * @param value The element.
      * @return A copy of this notification.
