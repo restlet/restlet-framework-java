@@ -48,6 +48,7 @@ import org.restlet.data.Status;
 import org.restlet.engine.header.PreferenceReader;
 import org.restlet.ext.mcp.internal.McpBindings;
 import org.restlet.ext.mcp.internal.McpCallScopes;
+import org.restlet.ext.mcp.internal.McpCapabilitySwitches;
 import org.restlet.ext.mcp.internal.McpCoalescingFeed;
 import org.restlet.ext.mcp.internal.McpExtensionFeatures;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
@@ -99,6 +100,8 @@ public final class McpServerAdapter extends Restlet {
     private final Map<String, Map<String, Object>> extensions = new ConcurrentHashMap<>();
     private McpTaskStore taskStore;
     private boolean resourceSubscriptions = true;
+    private boolean listChanges = true;
+    private volatile McpCapabilitySwitches runningSwitches = new McpCapabilitySwitches(true, true);
     private final McpCoalescingFeed changes = new McpCoalescingFeed(this::publishable);
     private final List<McpSubscription> subscriptions = new CopyOnWriteArrayList<>();
     private SubscriptionRestriction subscriptionRestriction;
@@ -250,9 +253,11 @@ public final class McpServerAdapter extends Restlet {
      * Publishes changes to the MCP {@link McpProtocol#MODERN_VERSION} clients listening through
      * {@code subscriptions/listen}: tools, prompts and resources list changes, resource updates,
      * and the application's {@link McpNotification}s on the fields of {@link #getSubscriptions()}.
-     * A change nobody listens to is dropped. A stream too slow to write its changes keeps them
-     * pending, a later change replacing an equal one or a notification of the same {@link
-     * McpNotification#key() key} in place; past {@value
+     * A change nobody listens to is dropped, as is a list change once {@link
+     * #setListChanges(boolean) list changes} are off, or a resource update once {@link
+     * #setResourceSubscriptions(boolean) resource subscriptions} are. A stream too slow to write
+     * its changes keeps them pending, a later change replacing an equal one or a notification of
+     * the same {@link McpNotification#key() key} in place; past {@value
      * org.restlet.ext.mcp.internal.McpCoalescingFeed#MAX_PENDING} pending, its oldest is dropped.
      * Broadcasting a notification whose field isn't one of {@link #getSubscriptions()}, whose scope
      * doesn't match the field's, or whose params the {@link #getJsonMapper() JSON mapper} can't
@@ -271,10 +276,11 @@ public final class McpServerAdapter extends Restlet {
      * notifications/resources/updated} on {@code subscriptions/listen} streams. It is {@code true}
      * by default, which suits an application broadcasting resource updates through {@link
      * #getChanges()}. An application never doing so should turn it off, so that no client waits for
-     * updates that never come: {@code resources} is then advertised without {@code subscribe}, and
-     * a {@code subscriptions/listen} asking for resource updates is answered as for any field the
-     * server doesn't honour. The legacy {@link McpProtocol#LEGACY_VERSIONS} edge never serves
-     * {@code resources/subscribe}, and advertises none either way. Experimental.
+     * updates that never come: {@code resources} is then advertised without {@code subscribe}, a
+     * {@code subscriptions/listen} asking for resource updates is answered as for any field the
+     * server doesn't honour, and a resource update broadcast through {@link #getChanges()} is
+     * ignored, since no stream honours it. The legacy {@link McpProtocol#LEGACY_VERSIONS} edge
+     * never serves {@code resources/subscribe}, and advertises none either way. Experimental.
      *
      * @param value True to serve resource subscriptions.
      */
@@ -285,6 +291,32 @@ public final class McpServerAdapter extends Restlet {
 
     public synchronized boolean isResourceSubscriptions() {
         return resourceSubscriptions;
+    }
+
+    /**
+     * Sets whether the adapter advertises tools, resources and prompts list changes: {@code
+     * listChanged} on {@code capabilities.tools}, {@code capabilities.resources} and {@code
+     * capabilities.prompts} in {@code server/discover}, and {@code toolsListChanged}, {@code
+     * resourcesListChanged} and {@code promptsListChanged} on {@code subscriptions/listen} streams.
+     * It is {@code true} by default, which suits an application broadcasting list changes through
+     * {@link #getChanges()}. An application whose lists are fixed at start should turn it off, so
+     * that no client keeps a stream open for list changes that never come: the capabilities are
+     * then advertised without {@code listChanged}, a {@code subscriptions/listen} asking for list
+     * changes is answered as for any field the server doesn't honour, its acknowledgment leaving
+     * them out, and a list change broadcast through {@link #getChanges()} is ignored, as a resource
+     * update is without {@link #setResourceSubscriptions(boolean) resource subscriptions}. The
+     * legacy {@link McpProtocol#LEGACY_VERSIONS} edge advertises no list changes either way.
+     * Experimental.
+     *
+     * @param value True to serve list changes.
+     */
+    public synchronized void setListChanges(boolean value) {
+        requireConfigurable();
+        listChanges = value;
+    }
+
+    public synchronized boolean isListChanges() {
+        return listChanges;
     }
 
     /**
@@ -603,7 +635,9 @@ public final class McpServerAdapter extends Restlet {
             runningExtensions.putIfAbsent(McpTask.EXTENSION_ID, Map.of());
         }
         runningMethods = List.copyOf(runningMethods);
-        var modern = modernServer(runningMethods, Map.copyOf(runningExtensions));
+        var switches = new McpCapabilitySwitches(resourceSubscriptions, listChanges);
+        var modern = modernServer(runningMethods, Map.copyOf(runningExtensions), switches);
+        runningSwitches = switches;
         runningNameParams = McpExtensionFeatures.nameParams(runningMethods);
         runningScopes = List.copyOf(callScopes);
         workers = new McpWorkers(maxConcurrentCalls, requestTimeout);
@@ -633,7 +667,9 @@ public final class McpServerAdapter extends Restlet {
 
     /** Builds the SDK's modern server from the registrations. */
     private io.modelcontextprotocol.modern.server.McpServer modernServer(
-            List<McpMethod> runningMethods, Map<String, Map<String, Object>> runningExtensions) {
+            List<McpMethod> runningMethods,
+            Map<String, Map<String, Object>> runningExtensions,
+            McpCapabilitySwitches switches) {
         var builder =
                 io.modelcontextprotocol.modern.server.McpServer.builder()
                         .serverInfo(serverInfo)
@@ -653,8 +689,9 @@ public final class McpServerAdapter extends Restlet {
                         .features(McpExtensionFeatures.of(runningMethods, runningExtensions))
                         .features(McpExtensionFeatures.subscriptions(List.copyOf(subscriptions)))
                         .subscriptions(changes);
-        if (subscriptionRestriction != null) {
-            builder.restrictSubscriptions(subscriptionRestriction);
+        SubscriptionRestriction restriction = switches.restriction(subscriptionRestriction);
+        if (restriction != null) {
+            builder.restrictSubscriptions(restriction);
         }
         McpCacheHint discover = cacheHints.getOrDefault("server/discover", McpCacheHint.NONE);
         builder.discoverCache(discover.ttlMs(), discover.scope());
@@ -767,7 +804,11 @@ public final class McpServerAdapter extends Restlet {
         return invoke(0, request, context, this::terminal);
     }
 
-    /** Runs the interceptors from {@code index}, then {@code terminal}. */
+    /**
+     * Runs the interceptors from {@code index}, then {@code terminal}, whose {@code
+     * server/discover} result is narrowed to what the adapter serves before any interceptor sees
+     * it.
+     */
     private Mono<JsonRpc.JSONRPCResponse> invoke(
             int index,
             JsonRpc.JSONRPCMessage message,
@@ -781,7 +822,9 @@ public final class McpServerAdapter extends Restlet {
                             context,
                             (next, nextContext) -> invoke(index + 1, next, nextContext, terminal));
         }
-        return terminal.proceed(message, context);
+        McpCapabilitySwitches switches = runningSwitches;
+        return terminal.proceed(message, context)
+                .map(response -> switches.discovered(message, response, runningMapper));
     }
 
     /**
