@@ -420,8 +420,9 @@ final class RestletClientStream extends AbstractClientStream {
                 raw.add(key, new String(metadata[i + 1], StandardCharsets.US_ASCII));
             }
         }
-        // The target selects the peer (the resolved address, or the authority over TLS), and the
-        // host header the authority as is, with a default port too, like native clients send it.
+        // The target selects the peer (the resolved address, or the unresolved target, which the
+        // connector resolves or routes by its host name), and the host header the authority as
+        // is, with a default port too, like native clients send it.
         raw.add("host", authority);
         call.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
         call.getClientInfo().setAgent("restlet-grpc/1.85.1");
