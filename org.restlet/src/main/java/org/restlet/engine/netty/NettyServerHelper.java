@@ -355,6 +355,9 @@ public abstract class NettyServerHelper extends ServerHelper {
                 // log as warnings, the bytes of a record that is not TLS included.
                 if (NettyServerHandler.logTlsFailure(getLogger(), ctx.channel(), cause)) {
                     ctx.close();
+                } else if (cause instanceof IOException) {
+                    getLogger().log(Level.FINE, "Connection error", cause);
+                    ctx.close();
                 } else {
                     super.exceptionCaught(ctx, cause);
                 }
@@ -378,17 +381,14 @@ public abstract class NettyServerHelper extends ServerHelper {
      * Creates the SSL contexts chosen by the server name that a client requests (SNI), or returns
      * null when the connector has no {@value SslUtils#SERVER_NAME_SSL_CONTEXT_FACTORIES} and
      * doesn't reject unknown names. A client that requests no name, or one that is not mapped, gets
-     * the default SSL context of the connector, which refuses an unknown name when
-     * "rejectUnknownServerNames" is set.
+     * the default SSL context of the connector.
      *
-     * @param base The default SSL context of the connector, without SNI matchers.
-     * @param defaultContext The default SSL context of the connector, recording the requested name.
      * @param protocols The application protocols to negotiate.
-     * @return The SSL contexts by server name, or null.
+     * @return The SSL contexts by normalized server name, or null.
      * @throws Exception If an SSL context can't be created.
      */
-    private Mapping<String, SslContext> createServerNameSslContexts(
-            SslContext base, SslContext defaultContext, List<String> protocols) throws Exception {
+    private Map<String, SslContext> createServerNameSslContexts(List<String> protocols)
+            throws Exception {
         Map<String, SslContextFactory> factories = SslUtils.getServerNameSslContextFactories(this);
         boolean rejectUnknown = isRejectUnknownServerNames();
         if (factories.isEmpty()) {
@@ -408,15 +408,15 @@ public abstract class NettyServerHelper extends ServerHelper {
                 getLogger()
                         .log(
                                 Level.WARNING,
-                                "The server name \"{0}\" has a single label: clients don't request"
-                                        + " such names with SNI, so its certificate is never chosen",
+                                "The server name \"{0}\" has a single label: Java clients don't"
+                                        + " request such names with SNI, so they never get its"
+                                        + " certificate",
                                 name);
             }
             contexts.put(
                     name, recordingServerName(createSslContext(entry.getValue(), protocols), null));
         }
-        SslContext unknown = rejectUnknown ? recordingServerName(base, contexts) : defaultContext;
-        return ServerNames.mapping(contexts, unknown, defaultContext);
+        return contexts;
     }
 
     /**
@@ -659,9 +659,14 @@ public abstract class NettyServerHelper extends ServerHelper {
         if (isConfidential()) {
             SslContext base =
                     createSslContext(SslUtils.getSslContextFactory(this), applicationProtocols);
-            sslContext = recordingServerName(base, null);
+            Map<String, SslContext> byName = createServerNameSslContexts(applicationProtocols);
+            // The default context also refuses the unknown names, since Netty chooses it, and not
+            // the mapping, for some ClientHello records, such as one after a warning alert.
+            sslContext =
+                    recordingServerName(
+                            base, (byName != null && isRejectUnknownServerNames()) ? byName : null);
             serverNameSslContexts =
-                    createServerNameSslContexts(base, sslContext, applicationProtocols);
+                    (byName == null) ? null : ServerNames.mapping(byName, sslContext, sslContext);
         } else {
             sslContext = null;
             serverNameSslContexts = null;
