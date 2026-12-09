@@ -44,11 +44,15 @@ import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509ExtendedKeyManager;
@@ -66,9 +70,10 @@ import org.restlet.engine.ssl.SslContextFactory;
  *   <li>It requires the native QUIC library of Netty, available for Linux, macOS (x86_64 and
  *       aarch64) and Windows (x86_64).
  *   <li>TLS is provided by BoringSSL, configured from the key and trust stores of the {@link
- *       DefaultSslContextFactory}, and from those of the factories chosen by server name (SNI).
- *       Custom {@link SslContextFactory} implementations, and the enabled cipher suites and
- *       protocols settings, are not supported.
+ *       DefaultSslContextFactory}, and from those of the factories chosen by server name (SNI),
+ *       which must have the client authentication settings of the default one. Custom {@link
+ *       SslContextFactory} implementations, and the enabled cipher suites and protocols settings,
+ *       are not supported.
  *   <li>The client only uses HTTP/3 when asked to ("httpClientTransportMode" set to HTTP3), for
  *       HTTPS URIs and without proxy. It doesn't discover HTTP/3 with the "Alt-Svc" header.
  *   <li>Server push, 0-RTT and connection migration are not supported.
@@ -127,6 +132,7 @@ final class Http3Support {
      * @param idleTimeoutMs The connection idle timeout, 0 for none.
      * @param admit Called with each new QUIC connection; returning false closes it.
      * @param streamHandler Supplies the handler of each request stream.
+     * @param logger The logger of the connector.
      * @return The bound UDP channel.
      * @throws GeneralSecurityException If the TLS settings are invalid.
      * @throws IOException If the key or trust store can't be read.
@@ -140,13 +146,15 @@ final class Http3Support {
             boolean rejectUnknownServerNames,
             long idleTimeoutMs,
             final Predicate<Channel> admit,
-            final Supplier<ChannelHandler> streamHandler)
+            final Supplier<ChannelHandler> streamHandler,
+            final Logger logger)
             throws GeneralSecurityException, IOException, InterruptedException {
         DefaultSslContextFactory defaultFactory = toDefaultFactory(factory);
         Map<String, QuicSslContext> byServerName = new HashMap<>();
         for (Map.Entry<String, SslContextFactory> entry : serverNameFactories.entrySet()) {
-            byServerName.put(
-                    entry.getKey(), serverSslContext(toDefaultFactory(entry.getValue())).build());
+            DefaultSslContextFactory nameFactory = toDefaultFactory(entry.getValue());
+            checkSameClientAuthentication(entry.getKey(), nameFactory, defaultFactory);
+            byServerName.put(entry.getKey(), serverSslContext(nameFactory).build());
         }
         // The server name callback always runs, also when the client requests no name, so that
         // the requested name is known. An unknown name to refuse is given a context without
@@ -164,6 +172,7 @@ final class Http3Support {
                         .sni(ServerNames.mapping(byServerName, unknown, fallback))
                         .build();
 
+        final ChannelHandler connectionHandler = new ConnectionHandler(logger);
         final ChannelInitializer<QuicStreamChannel> requestStreamInitializer =
                 new ChannelInitializer<>() {
                     @Override
@@ -186,7 +195,7 @@ final class Http3Support {
                                             connection.close();
                                             return;
                                         }
-                                        connection.pipeline().addLast(SERVER_NAME_RECORDER);
+                                        connection.pipeline().addLast(connectionHandler);
                                         connection
                                                 .pipeline()
                                                 .addLast(
@@ -276,27 +285,94 @@ final class Http3Support {
                 }
             };
 
-    /** Records on a QUIC connection the server name that its client requested (SNI). */
-    private static final ChannelHandler SERVER_NAME_RECORDER =
-            new ChannelInboundHandlerAdapter() {
-                @Override
-                public boolean isSharable() {
-                    return true;
-                }
+    /**
+     * Checks that a factory chosen by server name has the client authentication settings of the
+     * default factory. A QUIC connection is created with the default SSL context, and the server
+     * name only switches it to the certificate of another context, not to its client authentication
+     * settings.
+     *
+     * @param name The server name.
+     * @param nameFactory The SSL context factory of the server name.
+     * @param defaultFactory The default SSL context factory.
+     * @throws IllegalArgumentException If the settings differ.
+     */
+    private static void checkSameClientAuthentication(
+            String name,
+            DefaultSslContextFactory nameFactory,
+            DefaultSslContextFactory defaultFactory) {
+        boolean clientAuthentication =
+                defaultFactory.isNeedClientAuthentication()
+                        || defaultFactory.isWantClientAuthentication();
+        boolean same =
+                nameFactory.isNeedClientAuthentication()
+                                == defaultFactory.isNeedClientAuthentication()
+                        && nameFactory.isWantClientAuthentication()
+                                == defaultFactory.isWantClientAuthentication()
+                        && (!clientAuthentication
+                                || (Objects.equals(
+                                                nameFactory.getTrustStorePath(),
+                                                defaultFactory.getTrustStorePath())
+                                        && Objects.equals(
+                                                nameFactory.getTrustStoreType(),
+                                                defaultFactory.getTrustStoreType())
+                                        && Objects.equals(
+                                                nameFactory.getTrustStoreProvider(),
+                                                defaultFactory.getTrustStoreProvider())
+                                        && Objects.equals(
+                                                nameFactory.getTrustManagerAlgorithm(),
+                                                defaultFactory.getTrustManagerAlgorithm())));
+        if (!same) {
+            throw new IllegalArgumentException(
+                    "With HTTP/3, the SSL context factory of the server name '"
+                            + name
+                            + "' must have the client authentication settings (need, want and"
+                            + " trust store) of the default SSL context factory");
+        }
+    }
 
-                @Override
-                public void userEventTriggered(ChannelHandlerContext ctx, Object event)
-                        throws Exception {
-                    if (event instanceof SniCompletionEvent sni
-                            && sni.isSuccess()
-                            && sni.hostname() != null) {
-                        ctx.channel()
-                                .attr(SERVER_NAME)
-                                .set(sni.hostname().toLowerCase(Locale.ROOT));
-                    }
-                    super.userEventTriggered(ctx, event);
-                }
-            };
+    /**
+     * Handles the events of a QUIC connection: records the server name that its client requested
+     * (SNI), and logs a failed TLS handshake as a client error.
+     */
+    private static final class ConnectionHandler extends ChannelInboundHandlerAdapter {
+
+        private final Logger logger;
+
+        ConnectionHandler(Logger logger) {
+            this.logger = logger;
+        }
+
+        @Override
+        public boolean isSharable() {
+            return true;
+        }
+
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object event) throws Exception {
+            if (event instanceof SniCompletionEvent sni
+                    && sni.isSuccess()
+                    && sni.hostname() != null) {
+                ctx.channel().attr(SERVER_NAME).set(sni.hostname().toLowerCase(Locale.ROOT));
+            }
+            super.userEventTriggered(ctx, event);
+        }
+
+        @Override
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            if (cause instanceof SSLException) {
+                // A client that fails the handshake, for example with a server name refused by
+                // "rejectUnknownServerNames", is a client error, not a server fault. QUIC closes
+                // the connection
+                // itself, telling the client why: closing it here could stop that.
+                logger.log(
+                        Level.FINE,
+                        "TLS handshake with {0} failed: {1}",
+                        new Object[] {remoteSocketAddress(ctx.channel()), cause.getMessage()});
+            } else {
+                ctx.fireExceptionCaught(cause);
+            }
+        }
+    }
 
     /**
      * Returns the server name that the client of a QUIC connection requested (SNI).

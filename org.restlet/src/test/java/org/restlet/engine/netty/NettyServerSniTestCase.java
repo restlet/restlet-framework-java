@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -22,7 +23,12 @@ import java.security.cert.X509Certificate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
@@ -59,6 +65,24 @@ class NettyServerSniTestCase {
     @TempDir static Path keyStores;
 
     private Server server;
+
+    private final Logger logger = Logger.getLogger(getClass().getName());
+
+    private final List<LogRecord> records = new CopyOnWriteArrayList<>();
+
+    private final Handler capture =
+            new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    records.add(record);
+                }
+
+                @Override
+                public void flush() {}
+
+                @Override
+                public void close() {}
+            };
 
     /** Creates a key store holding a self-signed certificate for a common name. */
     static Path keyStore(Path directory, String commonName) throws Exception {
@@ -121,10 +145,13 @@ class NettyServerSniTestCase {
     void registerConnector() {
         Engine.register(false);
         Engine.getInstance().getRegisteredServers().add(new HttpsServerHelper(null));
+        logger.setLevel(Level.ALL);
+        logger.addHandler(capture);
     }
 
     @AfterEach
     void stopServer() throws Exception {
+        logger.removeHandler(capture);
         if (server != null) {
             server.stop();
         }
@@ -133,6 +160,7 @@ class NettyServerSniTestCase {
 
     private void startServer(Map<String, ?> serverNames, String... parameters) throws Exception {
         Context context = new Context();
+        context.setLogger(logger);
         context.getAttributes().put("sslContextFactory", factory(keyStores, "default.test"));
         if (serverNames != null) {
             context.getAttributes().put(SslUtils.SERVER_NAME_SSL_CONTEXT_FACTORIES, serverNames);
@@ -302,5 +330,44 @@ class NettyServerSniTestCase {
         Map<String, Object> ipAddress = Map.of("127.0.0.1", factory(keyStores, "default.test"));
         assertThrows(IllegalArgumentException.class, () -> startServer(ipAddress));
         server = null;
+    }
+
+    @Test
+    void anOversizedClientHelloIsAClientError() throws Exception {
+        startServerWithNames();
+        records.clear();
+
+        try (Socket socket = new Socket("127.0.0.1", server.getActualPort())) {
+            socket.setSoTimeout(10_000);
+            // A handshake record announcing a ClientHello of 16 MiB, more than the server reads.
+            socket.getOutputStream()
+                    .write(
+                            new byte[] {
+                                0x16,
+                                0x03,
+                                0x01,
+                                0x00,
+                                0x04,
+                                0x01,
+                                (byte) 0xff,
+                                (byte) 0xff,
+                                (byte) 0xff
+                            });
+            socket.getOutputStream().flush();
+            assertEquals(-1, socket.getInputStream().read(), "The server should close");
+        }
+
+        // The failure is logged on the event loop, once the connection is closed.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (records.stream().noneMatch(r -> r.getMessage().startsWith("TLS handshake with"))
+                && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(
+                records.stream().anyMatch(r -> r.getMessage().startsWith("TLS handshake with")),
+                "The failure should be logged as a TLS failure");
+        assertTrue(
+                records.stream().noneMatch(r -> r.getLevel().intValue() > Level.FINE.intValue()),
+                () -> "Unexpected record: " + records);
     }
 }

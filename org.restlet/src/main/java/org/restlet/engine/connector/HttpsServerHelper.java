@@ -43,7 +43,8 @@ import org.restlet.engine.ssl.SslContextFactory;
  * by the host name that the client requests with the TLS "server name indication" extension
  * (SNI), such as "api.example.com" or "*.example.com". A client that requests no name, or one that
  * is not mapped, gets the one of "sslContextFactory". With HTTP3, they must be {@link
- * DefaultSslContextFactory} instances. See {@link
+ * DefaultSslContextFactory} instances with the client authentication settings (need, want and trust
+ * store) of "sslContextFactory". See {@link
  * org.restlet.engine.ssl.SslUtils#SERVER_NAME_SSL_CONTEXT_FACTORIES}. The requested name is
  * available in the "org.restlet.https.serverName" request attribute.</td>
  * </tr>

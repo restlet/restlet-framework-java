@@ -764,7 +764,8 @@ public abstract class NettyServerHelper extends ServerHelper {
                         isRejectUnknownServerNames(),
                         idleTimeout,
                         connection -> admitConnection(connection, maxConnections),
-                        () -> new NettyServerHandler(this, true, StreamKind.HTTP3));
+                        () -> new NettyServerHandler(this, true, StreamKind.HTTP3),
+                        getLogger());
         altSvc = "h3=\":" + address.getPort() + "\"; ma=86400";
     }
 
