@@ -2,18 +2,6 @@ Changes log
 ===========
 
 - 3.0 Milestone 5 (month-day-2026)
-    - Enhancements
-        - An MCP server application can serve each `subscriptions/listen` stream on its own, such
-          as one carrying the `notifications/tasks` of the Tasks extension, where it could only
-          broadcast to all streams (#1807). An `McpSubscription` given a listener (`withListener`,
-          experimental) gets, once a stream is acknowledged, the stream's new
-          `McpListenStream` handle (experimental): `send` delivers a notification to that stream
-          only, after its acknowledgment and coalesced by key as a broadcast one; `complete` ends
-          it gracefully once what it took was written, with the completion result of
-          `subscriptions/listen`, as at its expiry, over HTTP and stdio; `isOpen` and `onEnd` tell
-          when it ended, however it ended. A notification published `forElement(x)` (experimental)
-          only reaches the streams whose field was honoured with a list containing `x`, such as
-          the streams that agreed to a task among the `taskIds` they asked for.
     - Bugs fixed
         - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
           upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
@@ -63,6 +51,17 @@ Changes log
           request's resource reference then carries the host name, as the `Host` header does, and
           a name known only to the connector can be a target. TLS calls already kept the host name,
           used for SNI and to check the server certificate.
+        - An MCP server application can serve each `subscriptions/listen` stream on its own, such
+          as one carrying the `notifications/tasks` of the Tasks extension, where it could only
+          broadcast to all streams (#1807). An `McpSubscription` given a listener (`withListener`,
+          experimental) gets, once a stream is acknowledged, the stream's new
+          `McpListenStream` handle (experimental): `send` delivers a notification to that stream
+          only, after its acknowledgment and coalesced by key as a broadcast one; `complete` ends
+          it gracefully once what it took was written, with the completion result of
+          `subscriptions/listen`, as at its expiry, over HTTP and stdio; `isOpen` and `onEnd` tell
+          when it ended, however it ended. A notification published `forElement(x)` (experimental)
+          only reaches the streams whose field was honoured with a list containing `x`, such as
+          the streams that agreed to a task among the `taskIds` they asked for.
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
