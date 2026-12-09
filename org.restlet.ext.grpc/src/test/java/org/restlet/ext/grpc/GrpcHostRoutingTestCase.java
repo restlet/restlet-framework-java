@@ -74,6 +74,9 @@ class GrpcHostRoutingTestCase {
     /** The routed host name: not in the DNS, as the ".invalid" top-level domain never is. */
     private static final String ROUTED_HOST = "grpc.tunnel.invalid";
 
+    /** A routed host name with an underscore, which the SDK's DNS name resolver refuses. */
+    private static final String UNDERSCORE_HOST = "my_service";
+
     private static final String PASSWORD = "testtest";
 
     private static final MethodDescriptor<StringValue, StringValue> ECHO =
@@ -167,8 +170,8 @@ class GrpcHostRoutingTestCase {
     }
 
     /**
-     * Routes {@link #ROUTED_HOST} to the peer over TCP, with a resolver that never asks the DNS,
-     * and leaves the other hosts to TCP.
+     * Routes {@link #ROUTED_HOST} and {@link #UNDERSCORE_HOST} to the peer over TCP, with a
+     * resolver that never asks the DNS, and leaves the other hosts to TCP.
      */
     private NettyClientTransport transport() {
         int peerPort = peer.getPort();
@@ -202,12 +205,12 @@ class GrpcHostRoutingTestCase {
         var route = new NettyClientTransport.Route(NioSocketChannel::new, resolver);
         return (host, port) -> {
             routed.add(host + ":" + port);
-            return ROUTED_HOST.equals(host) ? route : null;
+            return ROUTED_HOST.equals(host) || UNDERSCORE_HOST.equals(host) ? route : null;
         };
     }
 
     /**
-     * Starts a client of the core Netty connector routing {@link #ROUTED_HOST}, which records the
+     * Starts a client of the core Netty connector routing {@link #transport()}, which records the
      * resource reference and the "host" header of each request it handles.
      *
      * @param verified Over TLS, whether the certificate is checked against the host name.
@@ -290,6 +293,9 @@ class GrpcHostRoutingTestCase {
                 references.get(0));
         assertEquals(List.of(origin), hosts);
         assertEquals(origin, authority.get());
+        // The connector is asked to route the resolved address, never the host name.
+        assertEquals(1, routed.size());
+        assertFalse(routed.get(0).startsWith("localhost:"), routed.get(0));
     }
 
     @Test
@@ -298,25 +304,27 @@ class GrpcHostRoutingTestCase {
         startClient(false, false);
         startAdapter(ROUTED_HOST, true, true);
 
-        StatusRuntimeException error =
-                assertThrows(StatusRuntimeException.class, () -> call("unknown"));
-        // The SDK's DNS name resolver fails before the call reaches the connector.
-        assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
+        // The SDK's DNS name resolver fails before the call reaches the connector. The status
+        // depends on the system resolver, which may also time out.
+        assertThrows(StatusRuntimeException.class, () -> call("unknown"));
         assertEquals(List.of(), references);
         assertEquals(List.of(), routed);
     }
 
     @Test
-    void plaintextCallsAcceptHostNamesOnlyTheConnectorKnowsWithoutResolving() throws Exception {
+    void plaintextCallsAcceptHostNamesWithUnderscoresWithoutResolving() throws Exception {
         startPeer(false);
         startClient(false, false);
-        adapter.setClient(client);
-        adapter.setPlaintext(true);
-        adapter.setResolving(false);
         // Refused by the SDK's DNS name resolver, but not by the connector.
-        adapter.setTarget("my_service:" + peer.getPort());
-        adapter.start();
-        assertEquals("my_service:" + peer.getPort(), adapter.getChannel().authority());
+        startAdapter(UNDERSCORE_HOST, true, false);
+        String origin = UNDERSCORE_HOST + ":" + peer.getPort();
+
+        assertEquals("underscore", call("underscore"));
+        assertEquals(origin, adapter.getChannel().authority());
+        assertEquals(List.of("http://" + origin + "/review.Routing/Echo"), references);
+        assertEquals(List.of(origin), hosts);
+        assertEquals(List.of(origin), routed);
+        assertEquals(origin, authority.get());
     }
 
     @ParameterizedTest

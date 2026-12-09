@@ -167,6 +167,48 @@ class RestletClientStreamTestCase {
                                 io.grpc.SecurityLevel.PRIVACY_AND_INTEGRITY));
     }
 
+    @Test
+    void tlsTransportsKeepTheUnresolvedTarget() {
+        var timeout = java.time.Duration.ofSeconds(1);
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        new RestletTransportFactory(
+                                null,
+                                1024,
+                                16384,
+                                1,
+                                timeout,
+                                true,
+                                true,
+                                io.grpc.SecurityLevel.PRIVACY_AND_INTEGRITY));
+    }
+
+    @Test
+    void unresolvedTransportsRefuseResolvedAddresses() {
+        var factory =
+                new RestletTransportFactory(
+                        null,
+                        1024,
+                        16384,
+                        1,
+                        java.time.Duration.ofSeconds(1),
+                        false,
+                        false,
+                        io.grpc.SecurityLevel.NONE);
+        try {
+            var options = new ClientTransportFactory.ClientTransportOptions();
+            options.setAuthority("localhost:1");
+            var resolved = new InetSocketAddress(InetAddress.getLoopbackAddress(), 1);
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> factory.newClientTransport(resolved, options, null));
+        } finally {
+            factory.close();
+            factory.awaitTermination();
+        }
+    }
+
     private static MethodDescriptor<byte[], byte[]> method() {
         var marshaller =
                 new MethodDescriptor.Marshaller<byte[]>() {

@@ -101,7 +101,11 @@ public final class GrpcClientAdapter implements AutoCloseable {
         return client;
     }
 
-    /** Sets a native DNS target, for example {@code dns:///localhost:8080}. */
+    /**
+     * Sets the target, {@code host:port} or {@code dns:///host:port}, with a bracketed IPv6 host,
+     * for example {@code dns:///localhost:8080}. The SDK's DNS name resolver only resolves it for
+     * plaintext calls, unless {@link #setResolving(boolean)} is off.
+     */
     public synchronized void setTarget(String value) {
         requireConfigurable();
         target = Objects.requireNonNull(value, "target");
@@ -137,8 +141,8 @@ public final class GrpcClientAdapter implements AutoCloseable {
      * refuses.
      *
      * <p>TLS calls are always sent to the target's host name, which the connector resolves or
-     * routes, and checks the server certificate against, sending it with SNI too, so this setting
-     * only changes plaintext calls.
+     * routes, sends with SNI, and, with hostname verification on, checks the server certificate
+     * against, so this setting only changes plaintext calls.
      *
      * @param value True (the default) for the SDK to resolve the target of plaintext calls, false
      *     for the client connector to resolve or route it.
