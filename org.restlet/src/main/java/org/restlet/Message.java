@@ -140,6 +140,13 @@ public abstract class Message {
      * <td>For requests received via a secure connector, indicates the ordered list
      * of client certificates if they are available and accessible.</td>
      * </tr>
+     * <tr>
+     * <td>org.restlet.https.serverName</td>
+     * <td>String</td>
+     * <td>For requests received via a secure connector, the host name that the
+     * client requested with the TLS "server name indication" extension (SNI), in
+     * lower case, if it requested one.</td>
+     * </tr>
      * </table>
      *
      * <br>

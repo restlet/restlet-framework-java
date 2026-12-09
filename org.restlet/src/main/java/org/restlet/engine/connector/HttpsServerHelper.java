@@ -36,6 +36,26 @@ import org.restlet.engine.ssl.SslContextFactory;
  * instance as an attribute for a more complete and flexible SSL context setting</td>
  * </tr>
  * <tr>
+ * <td>serverNameSslContextFactories</td>
+ * <td>Map&lt;String, SslContextFactory&gt; (attribute)</td>
+ * <td>none</td>
+ * <td>SSL context factories by server name, set as a context attribute: the certificate is chosen
+ * by the host name that the client requests with the TLS "server name indication" extension
+ * (SNI), such as "api.example.com" or "*.example.com". A client that requests no name, or one that
+ * is not mapped, gets the one of "sslContextFactory". With HTTP3, they must be {@link
+ * DefaultSslContextFactory} instances. See {@link
+ * org.restlet.engine.ssl.SslUtils#SERVER_NAME_SSL_CONTEXT_FACTORIES}. The requested name is
+ * available in the "org.restlet.https.serverName" request attribute.</td>
+ * </tr>
+ * <tr>
+ * <td>rejectUnknownServerNames</td>
+ * <td>boolean</td>
+ * <td>false</td>
+ * <td>When true, a TLS handshake that requests a server name not mapped in
+ * "serverNameSslContextFactories" fails, with an "unrecognized_name" alert over TCP, instead of
+ * getting the default certificate. A client that requests no name still gets the default certificate.</td>
+ * </tr>
+ * <tr>
  * <td>http.transport.protocols</td>
  * <td>String</td>
  * <td>HTTP1_1</td>
