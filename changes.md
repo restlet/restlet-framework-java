@@ -15,6 +15,14 @@ Changes log
           a client error, logged at `FINE` like an `IOException`, and the bytes of a record that is
           not TLS are never logged, including before the protocol negotiation of an HTTP/2 server
           completes (#1816).
+        - An MCP server answers a 2025-11-25-style `initialize` that offers a protocol version it
+          does not serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
+          negotiation of the specification requires, where it refused it with `-32600` (HTTP
+          400) (#1813).
+        - An MCP server whose resource subscriptions are turned off with
+          `McpServerAdapter.setResourceSubscriptions(false)` advertised `"subscribe": false` in
+          `capabilities.resources` of `server/discover`, where its documentation says the field is
+          left out. It is now left out (#1806).
     - Enhancements
         - The Netty HTTPS server chooses its certificate by the host name that the client requests
           with the TLS "server name indication" extension (SNI), so several virtual hosts can

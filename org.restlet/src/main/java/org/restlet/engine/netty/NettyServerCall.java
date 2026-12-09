@@ -55,7 +55,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import org.restlet.Context;
@@ -1187,15 +1186,10 @@ class NettyServerCall {
         return (session != null) ? session.getCipherSuite() : null;
     }
 
-    private SSLEngine sslEngine() {
-        SslHandler ssl = connection.pipeline().get(SslHandler.class);
-        return (ssl != null) ? ssl.engine() : null;
-    }
-
     private String getServerName() {
         return (kind == StreamKind.HTTP3)
                 ? Http3Support.serverName(connection)
-                : ServerNames.requested(sslEngine());
+                : ServerNames.requested(connection);
     }
 
     private String getSslSessionId() {

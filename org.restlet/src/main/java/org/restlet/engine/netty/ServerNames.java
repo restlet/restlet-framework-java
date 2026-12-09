@@ -8,9 +8,14 @@
  */
 package org.restlet.engine.netty;
 
+import io.netty.channel.Channel;
+import io.netty.handler.ssl.SslHandler;
+import io.netty.util.AttributeKey;
 import io.netty.util.Mapping;
+import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIMatcher;
 import javax.net.ssl.SNIServerName;
@@ -26,6 +31,10 @@ import javax.net.ssl.StandardConstants;
  * <p>This class is internal to the Netty connectors.
  */
 final class ServerNames {
+
+    /** The server name requested by the client of a TCP connection, once looked up. */
+    private static final AttributeKey<Optional<String>> REQUESTED =
+            AttributeKey.valueOf(ServerNames.class, "requested");
 
     private ServerNames() {}
 
@@ -106,16 +115,33 @@ final class ServerNames {
     }
 
     /**
-     * Returns the host name that a client requested with SNI in the handshake of a JDK SSL engine,
-     * as recorded by its {@link Recorder}. For a resumed TLS session, this is the name of the
-     * resuming handshake.
+     * Returns the server name that the client of a TLS connection requested (SNI), as recorded by
+     * the {@link Recorder} of its SSL engine, once per connection. For a resumed TLS session, this
+     * is the name of the resuming handshake.
      *
-     * @param engine The SSL engine, or null.
-     * @return The requested host name in lower case, or null if none.
+     * @param connection The TCP connection, its handshake complete.
+     * @return The requested server name in lower case, or null.
      */
-    static String requested(SSLEngine engine) {
-        if (engine != null) {
-            for (SNIMatcher matcher : engine.getSSLParameters().getSNIMatchers()) {
+    static String requested(Channel connection) {
+        Optional<String> name = connection.attr(REQUESTED).get();
+        if (name == null) {
+            SslHandler ssl = connection.pipeline().get(SslHandler.class);
+            name = Optional.ofNullable((ssl != null) ? requested(ssl.engine()) : null);
+            connection.attr(REQUESTED).set(name);
+        }
+        return name.orElse(null);
+    }
+
+    /**
+     * Returns the server name recorded by the {@link Recorder} of an SSL engine.
+     *
+     * @param engine The SSL engine.
+     * @return The requested server name in lower case, or null.
+     */
+    private static String requested(SSLEngine engine) {
+        Collection<SNIMatcher> matchers = engine.getSSLParameters().getSNIMatchers();
+        if (matchers != null) {
+            for (SNIMatcher matcher : matchers) {
                 if (matcher instanceof Recorder recorder) {
                     return recorder.requested;
                 }

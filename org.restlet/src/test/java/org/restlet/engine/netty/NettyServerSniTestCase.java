@@ -12,10 +12,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -31,6 +34,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -332,6 +336,47 @@ class NettyServerSniTestCase {
         Map<String, Object> ipAddress = Map.of("127.0.0.1", factory(keyStores, "default.test"));
         assertThrows(IllegalArgumentException.class, () -> startServer(ipAddress));
         server = null;
+    }
+
+    @Test
+    void anUnknownNameAfterAnAlertIsRefused() throws Exception {
+        startServerWithNames("rejectUnknownServerNames", "true");
+
+        try (Socket socket = new Socket("127.0.0.1", server.getActualPort())) {
+            socket.setSoTimeout(10_000);
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            // A warning alert record (user_canceled) makes Netty pick the default SSL context
+            // without looking at the requested name, so that context must refuse it too.
+            data.write(new byte[] {0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x5a});
+            data.write(clientHello("other.example.test"));
+            socket.getOutputStream().write(data.toByteArray());
+            socket.getOutputStream().flush();
+
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            assertEquals(0x15, in.read(), "The server should answer with an alert");
+            in.readShort();
+            byte[] alert = new byte[in.readUnsignedShort()];
+            in.readFully(alert);
+            assertEquals(112, alert[1], "The alert should be unrecognized_name");
+        }
+    }
+
+    /** Returns the first TLS records of a JDK client handshake that requests a server name. */
+    private static byte[] clientHello(String serverName) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {TRUST_ALL}, new SecureRandom());
+        SSLEngine engine = context.createSSLEngine();
+        engine.setUseClientMode(true);
+        SSLParameters parameters = engine.getSSLParameters();
+        parameters.setServerNames(List.of(new SNIHostName(serverName)));
+        engine.setSSLParameters(parameters);
+        ByteBuffer out = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        engine.beginHandshake();
+        engine.wrap(ByteBuffer.allocate(0), out);
+        out.flip();
+        byte[] result = new byte[out.remaining()];
+        out.get(result);
+        return result;
     }
 
     @ParameterizedTest
