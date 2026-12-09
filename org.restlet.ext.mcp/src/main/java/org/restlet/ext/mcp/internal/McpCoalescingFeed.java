@@ -13,8 +13,10 @@ import io.modelcontextprotocol.modern.server.feature.McpChangePublisher;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -24,9 +26,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.restlet.ext.mcp.McpListenStream;
 import org.restlet.ext.mcp.McpNotification;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.scheduler.Schedulers;
@@ -37,11 +41,13 @@ import reactor.core.scheduler.Schedulers;
  * fewer than {@link McpStreamGate#MAX_IN_FLIGHT} of its changes are on their way to the client, and
  * only keeps the changes its acknowledged subscriptions let through; otherwise it takes what its
  * subscriber asks for. A pending change is replaced in place by a later one of the same coalescing
- * identity: an {@link McpNotification} with the same method, field, scope and {@link
+ * identity: an {@link McpNotification} with the same method, field, scope, element and {@link
  * McpNotification#key() key}, or another change equal to it, such as a list change. Past {@link
  * #MAX_PENDING}, the oldest pending change is dropped, logged as a warning once per stream. A gated
  * stream completes, dropping what it has pending, at its gate's expiry or before a change its gate
- * no longer permits, so that the SDK ends it with its completion result. Internal to the MCP
+ * no longer permits, so that the SDK ends it with its completion result. A gated stream is also the
+ * {@link McpListenStream} its gate hands to the application: a notification sent to it joins its
+ * pending changes alone, and completing it ends it once those were taken. Internal to the MCP
  * extension.
  */
 public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBroadcaster {
@@ -84,7 +90,7 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
         return Flux.create(
                 sink -> {
                     McpStreamGate gate = sink.contextView().getOrDefault(McpStreamGate.KEY, null);
-                    Stream stream = new Stream(sink, gate);
+                    Stream stream = new Stream(sink, gate, prepare);
                     streams.add(stream);
                     sink.onRequest(ignored -> stream.drain());
                     Disposable.Swap timer = Disposables.swap();
@@ -93,8 +99,10 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
                             () -> {
                                 streams.remove(stream);
                                 timer.dispose();
+                                stream.closed();
                             });
                     if (gate != null) {
+                        gate.attach(stream);
                         gate.onReady(stream::drain);
                         // Disposed at once should the stream have ended meanwhile.
                         timer.update(expiry(stream, gate.expiry()));
@@ -134,18 +142,23 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
                             notification.method(),
                             notification.field(),
                             notification.scope(),
+                            notification.element(),
                             notification.key());
         }
         // The SDK's changes are records: an equal one says the same.
         return change;
     }
 
-    /** One listening stream's pending changes. */
-    private static final class Stream {
+    /** One listening stream's pending changes, and its handle for the application. */
+    private static final class Stream implements McpListenStream {
         private final FluxSink<ServerChange> sink;
         private final McpStreamGate gate;
+        private final UnaryOperator<ServerChange> prepare;
         private final Map<Object, ServerChange> pending = new LinkedHashMap<>();
         private final AtomicInteger draining = new AtomicInteger();
+
+        /** What to run once the stream closed; null once run. */
+        private List<Runnable> endActions = new ArrayList<>();
 
         /** Whether a drop was logged as a warning yet; the next ones are logged finely. */
         private boolean warned;
@@ -153,14 +166,81 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
         /** Whether the stream ended: it takes no more changes. */
         private volatile boolean ended;
 
-        private Stream(FluxSink<ServerChange> sink, McpStreamGate gate) {
+        /** Whether the stream completes once its pending changes were taken: it takes no more. */
+        private volatile boolean completing;
+
+        private Stream(
+                FluxSink<ServerChange> sink,
+                McpStreamGate gate,
+                UnaryOperator<ServerChange> prepare) {
             this.sink = sink;
             this.gate = gate;
+            this.prepare = prepare;
         }
 
-        private void offer(ServerChange change) {
-            if (ended || (gate != null && !gate.admits(change))) {
-                return;
+        @Override
+        public boolean send(McpNotification notification) {
+            ServerChange prepared = prepare.apply(Objects.requireNonNull(notification, "change"));
+            if (gate != null && !gate.admits(prepared)) {
+                throw new IllegalArgumentException(
+                        "The subscriptions of this MCP listen stream don't honour "
+                                + notification.method()
+                                + " on "
+                                + notification.field());
+            }
+            return offer(prepared);
+        }
+
+        @Override
+        public void complete() {
+            completing = true;
+            drain();
+        }
+
+        @Override
+        public boolean isOpen() {
+            return !ended && !completing && !sink.isCancelled();
+        }
+
+        @Override
+        public void onEnd(Runnable action) {
+            Objects.requireNonNull(action, "action");
+            synchronized (this) {
+                if (endActions != null) {
+                    endActions.add(action);
+                    return;
+                }
+            }
+            run(action);
+        }
+
+        /** Runs the end actions, once the stream closed however it ended. */
+        private void closed() {
+            ended = true;
+            List<Runnable> actions;
+            synchronized (this) {
+                actions = endActions;
+                endActions = null;
+            }
+            if (actions != null) {
+                actions.forEach(Stream::run);
+            }
+        }
+
+        /** Runs an end action, logging what it throws short of a JVM-fatal error. */
+        private static void run(Runnable action) {
+            try {
+                action.run();
+            } catch (Throwable e) {
+                Exceptions.throwIfJvmFatal(e);
+                LOGGER.log(Level.WARNING, "An MCP listen stream's end action failed", e);
+            }
+        }
+
+        /** Queues a change, if the stream admits it; returns whether it did. */
+        private boolean offer(ServerChange change) {
+            if (ended || completing || (gate != null && !gate.admits(change))) {
+                return false;
             }
             Object key = coalescing(change);
             synchronized (pending) {
@@ -179,6 +259,7 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
                 }
             }
             drain();
+            return true;
         }
 
         /** Whether the stream can take one more change now. */
@@ -209,6 +290,16 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
                         break;
                     }
                     sink.next(next);
+                }
+                if (completing && !ended) {
+                    boolean empty;
+                    synchronized (pending) {
+                        empty = pending.isEmpty();
+                    }
+                    if (empty) {
+                        ended = true;
+                        sink.complete();
+                    }
                 }
                 missed = draining.addAndGet(-missed);
             } while (missed != 0);
@@ -245,5 +336,5 @@ public final class McpCoalescingFeed implements McpChangePublisher, McpChangeBro
     }
 
     /** A coalescing key, apart from the unkeyed notifications' own identities. */
-    private record Key(String method, String field, Object scope, Object value) {}
+    private record Key(String method, String field, Object scope, Object element, Object value) {}
 }

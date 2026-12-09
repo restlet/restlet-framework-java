@@ -13,6 +13,7 @@ import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpSchema.ErrorCodes;
 import io.modelcontextprotocol.modern.McpSchema.MetaKeys;
+import io.modelcontextprotocol.modern.McpSchema.SubscriptionFilter;
 import io.modelcontextprotocol.modern.McpSchema.SubscriptionsAcknowledgedParams;
 import io.modelcontextprotocol.modern.server.McpHeaders;
 import io.modelcontextprotocol.modern.server.McpServer;
@@ -48,13 +49,16 @@ import org.restlet.data.ServerSentEvent;
 import org.restlet.data.Status;
 import org.restlet.ext.mcp.McpCallScope;
 import org.restlet.ext.mcp.McpInterceptor;
+import org.restlet.ext.mcp.McpListenStream;
 import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.McpRequestContext;
+import org.restlet.ext.mcp.McpSubscription;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.EventStreamRepresentation;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
 import reactor.core.Disposable;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 
 /**
@@ -123,6 +127,7 @@ public final class McpModernExchange {
     private final List<McpCallScope> scopes;
     private final Interceptors interceptors;
     private final Supplier<Mono<Boolean>> stopping;
+    private final List<McpSubscription> subscriptions;
 
     /**
      * Creates the exchange handler of an adapter.
@@ -137,6 +142,8 @@ public final class McpModernExchange {
      * @param scopes The call scopes around blocking handlers, first outermost.
      * @param interceptors The adapter's interceptor chain.
      * @param stopping Emits when the adapter stops.
+     * @param subscriptions The application's subscriptions, whose listeners are given each stream
+     *     their field was honoured for.
      */
     public McpModernExchange(
             McpServer sdk,
@@ -148,7 +155,8 @@ public final class McpModernExchange {
             Map<String, String> nameParams,
             List<McpCallScope> scopes,
             Interceptors interceptors,
-            Supplier<Mono<Boolean>> stopping) {
+            Supplier<Mono<Boolean>> stopping,
+            List<McpSubscription> subscriptions) {
         this.sdk = sdk;
         this.mapper = mapper;
         this.workers = workers;
@@ -159,6 +167,8 @@ public final class McpModernExchange {
         this.scopes = List.copyOf(scopes);
         this.interceptors = interceptors;
         this.stopping = stopping;
+        this.subscriptions =
+                subscriptions.stream().filter(each -> each.listener() != null).toList();
     }
 
     /**
@@ -444,6 +454,9 @@ public final class McpModernExchange {
                         }
                         if (ack != null) {
                             gate.acknowledged(ack.notifications());
+                            // Before the acknowledgment is written, so that the client sees what
+                            // the listeners sent first; it still follows the acknowledgment.
+                            listening(forwarded, ack.notifications());
                         }
                         events.put(event);
                     }
@@ -453,6 +466,34 @@ public final class McpModernExchange {
                 throw new IOException("MCP stream ended without a response");
             }
             return last;
+        }
+
+        /**
+         * Gives the stream, once acknowledged, to the listeners of the fields it was honoured for:
+         * what they send is queued behind the acknowledgment.
+         */
+        private void listening(McpRequestContext forwarded, SubscriptionFilter honoured) {
+            McpListenStream stream = gate.stream();
+            if (stream == null) {
+                return;
+            }
+            for (McpSubscription subscription : subscriptions) {
+                Object value = honoured.get(subscription.field());
+                if (value == null || Boolean.FALSE.equals(value)) {
+                    continue;
+                }
+                try {
+                    subscription.listener().listening(forwarded, value, stream);
+                } catch (Throwable e) {
+                    Exceptions.throwIfJvmFatal(e);
+                    LOGGER.log(
+                            Level.WARNING,
+                            "The listener of the MCP subscription "
+                                    + subscription.field()
+                                    + " failed",
+                            e);
+                }
+            }
         }
 
         /** The servlet transport's header checks, on Restlet headers. */
