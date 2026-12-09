@@ -50,6 +50,7 @@ public final class RestletTransportFactory implements ClientTransportFactory {
     private final int queueBytes;
     private final Duration shutdownTimeout;
     private final boolean secure;
+    private final boolean resolved;
     private final Attributes attributes;
     private final Semaphore admission;
     private final Set<Transport> transports = new HashSet<>();
@@ -62,8 +63,10 @@ public final class RestletTransportFactory implements ClientTransportFactory {
     /**
      * Constructor.
      *
-     * @param secure True for TLS, with the unresolved target address, which the client connector
-     *     resolves; false for plaintext to resolved addresses.
+     * @param secure True for TLS, false for plaintext.
+     * @param resolved True for the addresses resolved by the SDK, which only plaintext calls may
+     *     use; false for the unresolved target address, whose host name the client connector
+     *     resolves or routes, and checks the certificate against over TLS.
      * @param security The security level reported to the calls.
      */
     public RestletTransportFactory(
@@ -73,12 +76,17 @@ public final class RestletTransportFactory implements ClientTransportFactory {
             int maxCalls,
             Duration timeout,
             boolean secure,
+            boolean resolved,
             SecurityLevel security) {
         if (!secure && security != SecurityLevel.NONE) {
             throw new IllegalArgumentException("A plaintext transport has no security");
         }
+        if (secure && resolved) {
+            throw new IllegalArgumentException("A TLS transport keeps the unresolved target");
+        }
         this.client = client;
         this.secure = secure;
+        this.resolved = resolved;
         attributes =
                 Attributes.newBuilder().set(GrpcAttributes.ATTR_SECURITY_LEVEL, security).build();
         this.maxBytes = maxBytes;
@@ -96,13 +104,13 @@ public final class RestletTransportFactory implements ClientTransportFactory {
             throw new IllegalStateException("gRPC transport factory is closed");
         }
         if (!(address instanceof InetSocketAddress inet)
-                || inet.isUnresolved() != secure
+                || inet.isUnresolved() == resolved
                 || options.getHttpConnectProxiedSocketAddress() != null) {
             throw new IllegalArgumentException(
-                    secure
-                            ? "Only the unresolved target address without proxy CONNECT is"
-                                    + " supported over TLS"
-                            : "Only resolved Internet addresses without proxy CONNECT are"
+                    resolved
+                            ? "Only resolved Internet addresses without proxy CONNECT are"
+                                    + " supported"
+                            : "Only the unresolved target address without proxy CONNECT is"
                                     + " supported");
         }
         Transport transport = new Transport(inet, options.getAuthority());
@@ -157,7 +165,7 @@ public final class RestletTransportFactory implements ClientTransportFactory {
     private final class Transport implements ConnectionClientTransport {
         private final String authority;
 
-        /** The origin of the request targets: the resolved peer, or the authority over TLS. */
+        /** The origin of the request targets: the resolved peer, or the unresolved target. */
         private final String origin;
 
         private final Set<RestletClientStream> streams = new HashSet<>();
@@ -168,11 +176,11 @@ public final class RestletTransportFactory implements ClientTransportFactory {
 
         private Transport(InetSocketAddress address, String authority) {
             this.authority = authority;
-            if (secure) {
-                // The unresolved target, which the connector resolves, checking the certificate
-                // against its host.
+            if (!resolved) {
+                // The unresolved target, which the connector resolves or routes by its host name,
+                // checking the certificate against it over TLS.
                 origin =
-                        "https://"
+                        (secure ? "https://" : "http://")
                                 + HostAndPort.fromParts(address.getHostString(), address.getPort());
             } else {
                 origin =

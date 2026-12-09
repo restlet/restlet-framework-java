@@ -52,6 +52,7 @@ class RestletClientStreamTestCase {
                         1,
                         java.time.Duration.ofSeconds(1),
                         false,
+                        true,
                         io.grpc.SecurityLevel.NONE);
         try {
             var timer = (ScheduledThreadPoolExecutor) factory.getScheduledExecutorService();
@@ -74,6 +75,7 @@ class RestletClientStreamTestCase {
                         1,
                         java.time.Duration.ofSeconds(1),
                         false,
+                        true,
                         io.grpc.SecurityLevel.NONE);
         AtomicReference<Status> shutdown = new AtomicReference<>();
         try {
@@ -161,6 +163,7 @@ class RestletClientStreamTestCase {
                                 1,
                                 timeout,
                                 false,
+                                true,
                                 io.grpc.SecurityLevel.PRIVACY_AND_INTEGRITY));
     }
 

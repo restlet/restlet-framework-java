@@ -54,8 +54,10 @@ import org.restlet.ext.grpc.internal.RestletTransportFactory;
  * started. TLS calls follow the client's proxy settings: they are tunneled with CONNECT through its
  * HTTPS proxy, if any. Plaintext calls to the resolved addresses of the target must be explicitly
  * enabled with {@link #setPlaintext(boolean)}, with a borrowed HTTP client; they must not go
- * through an HTTP forward proxy, to which the connector speaks HTTP/1.1. The borrowed client must
- * be the core Netty connector, which sends the metadata as is. Retry, keepalive and
+ * through an HTTP forward proxy, to which the connector speaks HTTP/1.1. With {@link
+ * #setResolving(boolean)} off, plaintext calls are sent to the target's host name instead, which
+ * the client connector resolves or routes, for example over an overlay network. The borrowed client
+ * must be the core Netty connector, which sends the metadata as is. Retry, keepalive and
  * physical-connection controls are not implemented.
  */
 public final class GrpcClientAdapter implements AutoCloseable {
@@ -67,6 +69,7 @@ public final class GrpcClientAdapter implements AutoCloseable {
     private Client client;
     private String target;
     private boolean plaintext;
+    private boolean resolving = true;
     private int maxMessageBytes = 1024 * 1024;
     private int maxQueuedBytes = 256 * 1024;
     private int maxConcurrentCalls = 128;
@@ -120,6 +123,40 @@ public final class GrpcClientAdapter implements AutoCloseable {
 
     public synchronized boolean isPlaintext() {
         return plaintext;
+    }
+
+    /**
+     * Sets whether plaintext calls are sent to the addresses that the SDK's DNS name resolver finds
+     * for the target's host name, or to the host name itself.
+     *
+     * <p>When off, the SDK resolves no name: each call is sent to the target's host and port, in
+     * the request's resource reference as in its "host" header, and the borrowed client connector
+     * resolves the host name, or routes the call by it, as a {@code NettyClientTransport} route to
+     * an overlay network such as OpenZiti does. A host name known only to the connector, not in the
+     * DNS, can so be a target, and so can a host name with underscores, which the SDK's resolver
+     * refuses.
+     *
+     * <p>TLS calls are always sent to the target's host name, which the connector resolves or
+     * routes, and checks the server certificate against, sending it with SNI too, so this setting
+     * only changes plaintext calls.
+     *
+     * @param value True (the default) for the SDK to resolve the target of plaintext calls, false
+     *     for the client connector to resolve or route it.
+     */
+    public synchronized void setResolving(boolean value) {
+        requireConfigurable();
+        resolving = value;
+    }
+
+    /**
+     * Returns whether plaintext calls are sent to the addresses that the SDK's DNS name resolver
+     * finds for the target's host name.
+     *
+     * @return True (the default) if the SDK resolves the target of plaintext calls.
+     * @see #setResolving(boolean)
+     */
+    public synchronized boolean isResolving() {
+        return resolving;
     }
 
     public synchronized void setMaxMessageBytes(int value) {
@@ -220,7 +257,8 @@ public final class GrpcClientAdapter implements AutoCloseable {
         Objects.requireNonNull(target, "target");
         NettyClientHelper netty = borrowedHelper();
         HostAndPort hostPort = parse(target);
-        if (plaintext && URI.create("//" + hostPort).getHost() == null) {
+        boolean resolved = plaintext && resolving;
+        if (resolved && URI.create("//" + hostPort).getHost() == null) {
             // Refused by the SDK's DNS name resolver, which plaintext calls use.
             throw new IllegalArgumentException(
                     "Plaintext targets need a server-based host name, without underscore and with"
@@ -235,13 +273,14 @@ public final class GrpcClientAdapter implements AutoCloseable {
                         maxConcurrentCalls,
                         shutdownTimeout,
                         !plaintext,
+                        resolved,
                         // Without hostname verification, the peer is not authenticated.
                         !plaintext && netty.isHostnameVerification()
                                 ? SecurityLevel.PRIVACY_AND_INTEGRITY
                                 : SecurityLevel.NONE);
         try {
             var builder =
-                    newBuilder(hostPort, factory)
+                    newBuilder(hostPort, resolved, factory)
                             .disableRetry()
                             .disableServiceConfigLookUp()
                             .proxyDetector(address -> null)
@@ -308,18 +347,25 @@ public final class GrpcClientAdapter implements AutoCloseable {
         return netty;
     }
 
+    /**
+     * Returns the channel builder: on the SDK's DNS name resolver when it resolves the target, or
+     * else on the unresolved target address, with no name resolution.
+     */
     private ManagedChannelImplBuilder newBuilder(
-            HostAndPort hostPort, RestletTransportFactory factory) {
-        if (plaintext) {
-            // The target has a port, so the default one is never used.
-            return new ManagedChannelImplBuilder("dns:///" + hostPort, () -> factory, () -> 80);
+            HostAndPort hostPort, boolean resolved, RestletTransportFactory factory) {
+        // The target has a port, so the default one is never used.
+        int defaultPort = plaintext ? 80 : 443;
+        if (resolved) {
+            return new ManagedChannelImplBuilder(
+                    "dns:///" + hostPort, () -> factory, () -> defaultPort);
         }
-        // Resolved by the connector, so that the certificate is checked against the target's host.
+        // Resolved or routed by the connector, which checks the certificate against the target's
+        // host over TLS.
         return new ManagedChannelImplBuilder(
                 InetSocketAddress.createUnresolved(hostPort.getHost(), hostPort.getPort()),
                 hostPort.toString(),
                 () -> factory,
-                () -> 443);
+                () -> defaultPort);
     }
 
     /**
