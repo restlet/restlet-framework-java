@@ -8,6 +8,7 @@
  */
 package org.restlet.engine.netty;
 
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.DecoderException;
@@ -36,6 +37,7 @@ import java.util.Deque;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
+import java.util.logging.Logger;
 import javax.net.ssl.SSLException;
 import org.restlet.engine.Engine;
 
@@ -367,33 +369,47 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        if (!logTlsFailure(helper.getLogger(), ctx.channel(), cause)) {
+            if (cause instanceof IOException) {
+                helper.getLogger().log(Level.FINE, "Connection error", cause);
+            } else {
+                helper.getLogger().log(Level.WARNING, "Unexpected error on HTTP connection", cause);
+            }
+        }
+        failBody(cause);
+        ctx.close();
+    }
+
+    /**
+     * Logs a TLS failure of a connection as a client error, at FINE.
+     *
+     * @param logger The logger of the connector.
+     * @param connection The connection.
+     * @param cause The failure.
+     * @return True if the failure is a TLS failure, now logged.
+     */
+    static boolean logTlsFailure(Logger logger, Channel connection, Throwable cause) {
         Throwable tlsFailure = tlsFailureOf(cause);
 
         if (tlsFailure instanceof NotSslRecordException) {
             // The message of this exception is the first bytes of the record in hex, that is, the
             // request line and headers of a plain HTTP request sent to a TLS port, credentials
             // included: log the class only.
-            helper.getLogger()
-                    .log(
-                            Level.FINE,
-                            "Not a TLS record from {0}: is the client using plain HTTP on a TLS"
-                                    + " port?",
-                            ctx.channel().remoteAddress());
+            logger.log(
+                    Level.FINE,
+                    "Not a TLS record from {0}: is the client using plain HTTP on a TLS port?",
+                    connection.remoteAddress());
+            return true;
         } else if (tlsFailure != null) {
             // A client that fails the handshake, for example on a protocol version or a named
             // group the server does not accept, is a client error, not a server fault.
-            helper.getLogger()
-                    .log(
-                            Level.FINE,
-                            "TLS handshake with {0} failed: {1}",
-                            new Object[] {ctx.channel().remoteAddress(), tlsFailure.getMessage()});
-        } else if (cause instanceof IOException) {
-            helper.getLogger().log(Level.FINE, "Connection error", cause);
-        } else {
-            helper.getLogger().log(Level.WARNING, "Unexpected error on HTTP connection", cause);
+            logger.log(
+                    Level.FINE,
+                    "TLS handshake with {0} failed: {1}",
+                    new Object[] {connection.remoteAddress(), tlsFailure.getMessage()});
+            return true;
         }
-        failBody(cause);
-        ctx.close();
+        return false;
     }
 
     /**

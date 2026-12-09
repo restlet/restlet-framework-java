@@ -2,6 +2,29 @@ Changes log
 ===========
 
 - 3.0 Milestone 5 (month-day-2026)
+    - Bugs fixed
+        - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
+          upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
+          sends on each request of a cleartext connection, before its body was fully received, for
+          example with a 401 or 403 status. The next request on that connection was then never
+          read, and the client got no response until the connector idle timeout closed the
+          connection (#1782).
+        - The Netty server logged a failed TLS handshake at `WARNING` with a stack trace, and, for
+          a plain HTTP request sent to an HTTPS port, wrote the first bytes of the request in hex
+          into the log, `Authorization` and API key headers included (#1809). A TLS failure is now
+          a client error, logged at `FINE` like an `IOException`, and the bytes of a record that is
+          not TLS are never logged.
+        - On an HTTPS server with HTTP/2 enabled, the TLS failures of #1809 were still logged by
+          Netty's protocol negotiation handler, at `WARN` with a stack trace, the bytes of a record
+          that is not TLS included. They are now logged at `FINE` as well (#1816).
+        - An MCP server answers a 2025-11-25-style `initialize` that offers a protocol version it
+          does not serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
+          negotiation of the specification requires, where it refused it with `-32600` (HTTP
+          400) (#1813).
+        - An MCP server whose resource subscriptions are turned off with
+          `McpServerAdapter.setResourceSubscriptions(false)` advertised `"subscribe": false` in
+          `capabilities.resources` of `server/discover`, where its documentation says the field is
+          left out. It is now left out (#1806).
     - Enhancements
         - The Netty HTTPS server chooses its certificate by the host name that the client requests
           with the TLS "server name indication" extension (SNI), so several virtual hosts can
@@ -15,27 +38,6 @@ Changes log
           name is given to the application in the new `org.restlet.https.serverName` request
           attribute (`HeaderConstants.ATTRIBUTE_HTTPS_SERVER_NAME`), for example to refuse a
           request whose `Host` header names another host.
-    - Bugs fixed
-        - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
-          upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
-          sends on each request of a cleartext connection, before its body was fully received, for
-          example with a 401 or 403 status. The next request on that connection was then never
-          read, and the client got no response until the connector idle timeout closed the
-          connection (#1782).
-        - The Netty server logged a failed TLS handshake at `WARNING` with a stack trace, and, for
-          a plain HTTP request sent to an HTTPS port, wrote the first bytes of the request in hex
-          into the log, `Authorization` and API key headers included (#1809). A TLS failure is now
-          a client error, logged at `FINE` like an `IOException`, and the bytes of a record that is
-          not TLS are never logged.
-        - An MCP server answers a 2025-11-25-style `initialize` that offers a protocol version it
-          does not serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
-          negotiation of the specification requires, where it refused it with `-32600` (HTTP
-          400) (#1813).
-        - An MCP server whose resource subscriptions are turned off with
-          `McpServerAdapter.setResourceSubscriptions(false)` advertised `"subscribe": false` in
-          `capabilities.resources` of `server/discover`, where its documentation says the field is
-          left out. It is now left out (#1806).
-    - Enhancements
         - `McpServerAdapter.setListChanges(boolean)` (experimental) lets an application whose
           tools, resources and prompts are fixed at start stop advertising `listChanged` on them in
           `server/discover`, so that no client keeps a `subscriptions/listen` stream open for list

@@ -35,6 +35,7 @@ import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.util.CharsetUtil;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.security.cert.X509Certificate;
@@ -118,8 +119,21 @@ class Http3SniTestCase {
         for (int i = 0; i < parameters.length; i += 2) {
             context.getParameters().add(parameters[i], parameters[i + 1]);
         }
-        server = new Server(context, Protocol.HTTPS, 0, NettyServerSniTestCase.SERVER_NAME_ECHO);
-        server.start();
+        // On a busy machine, the UDP port having the number of the ephemeral TCP port may stay
+        // taken through the connector's own attempts: try again with a new server.
+        for (int attempt = 1; ; attempt++) {
+            server =
+                    new Server(context, Protocol.HTTPS, 0, NettyServerSniTestCase.SERVER_NAME_ECHO);
+            try {
+                server.start();
+                return;
+            } catch (BindException e) {
+                server = null;
+                if (attempt == 3) {
+                    throw e;
+                }
+            }
+        }
     }
 
     /** The certificate and the answer that a client got. */
