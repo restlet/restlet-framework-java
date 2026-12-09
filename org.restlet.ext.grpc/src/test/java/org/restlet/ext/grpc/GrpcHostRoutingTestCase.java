@@ -285,6 +285,21 @@ class GrpcHostRoutingTestCase {
     }
 
     @Test
+    void plaintextCallsLetTheConnectorResolveAnUnroutedHostName() throws Exception {
+        startPeer(false);
+        startClient(false, false);
+        startAdapter("localhost", true, false);
+        String origin = "localhost:" + peer.getPort();
+
+        assertEquals("unrouted", call("unrouted"));
+        // Not routed by the transport, so the connector resolves the host name itself, over TCP.
+        assertEquals(List.of("http://" + origin + "/review.Routing/Echo"), references);
+        assertEquals(List.of(origin), hosts);
+        assertEquals(List.of(origin), routed);
+        assertEquals(origin, authority.get());
+    }
+
+    @Test
     void plaintextCallsResolveTheTargetByDefault() throws Exception {
         startPeer(false);
         startClient(false, false);
