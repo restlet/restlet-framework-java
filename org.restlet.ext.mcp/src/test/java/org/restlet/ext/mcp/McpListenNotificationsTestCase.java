@@ -519,6 +519,85 @@ class McpListenNotificationsTestCase {
         assertEquals(Map.of("toolsListChanged", true), honoured(next(listen(off, asked, null))));
     }
 
+    /**
+     * Once the application turned list changes off, a stream asking for them has them left out of
+     * its acknowledgment, and a list change broadcast is ignored while the fields it still honours
+     * carry their changes.
+     */
+    @Test
+    void listChangesFollowTheAdapterSetting() throws Exception {
+        Map<String, Object> asked =
+                Map.of(
+                        "toolsListChanged",
+                        true,
+                        "resourcesListChanged",
+                        true,
+                        "promptsListChanged",
+                        true,
+                        "resourceSubscriptions",
+                        List.of("test://one"),
+                        JOBS,
+                        true);
+
+        McpServerAdapter on = resourceAdapter();
+        on.getPrompts().add(McpTestFeatures.prompt("greet", "greeting", "hello"));
+        on.getSubscriptions().add(McpSubscription.of(JOBS));
+        on.start();
+        assertEquals(asked, honoured(next(listen(on, asked, null))));
+
+        McpServerAdapter off = resourceAdapter();
+        off.getPrompts().add(McpTestFeatures.prompt("greet", "greeting", "hello"));
+        off.getSubscriptions().add(McpSubscription.of(JOBS));
+        off.setListChanges(false);
+        off.start();
+        EventStreamReader reader = listen(off, asked, null);
+        assertEquals(
+                Map.of("resourceSubscriptions", List.of("test://one"), JOBS, true),
+                honoured(next(reader)));
+
+        off.getChanges().broadcast(new ServerChange.ToolsListChanged());
+        off.getChanges().broadcast(new ServerChange.ResourcesListChanged());
+        off.getChanges().broadcast(new ServerChange.PromptsListChanged());
+        off.getChanges().broadcast(new ServerChange.ResourceUpdated("test://one"));
+        Map<String, Object> updated = next(reader);
+        assertEquals(McpSchema.METHOD_NOTIFICATION_RESOURCES_UPDATED, updated.get("method"));
+    }
+
+    /**
+     * With list changes off, a stream asking only for them is acknowledged with nothing, without
+     * the restriction being asked, and a restriction can't add them back.
+     */
+    @Test
+    void listChangesOffComeBeforeTheRestriction() throws Exception {
+        var asked = new java.util.concurrent.atomic.AtomicReference<SubscriptionFilter>();
+        McpServerAdapter adapter = adapter();
+        McpServerAdapterTestCase.addEcho(adapter);
+        adapter.getSubscriptions().add(McpSubscription.of(JOBS));
+        adapter.setListChanges(false);
+        adapter.setSubscriptionRestriction(
+                (ctx, requested, honoured) -> {
+                    asked.set(honoured);
+                    return Mono.just(
+                            SubscriptionFilter.of(
+                                    Map.of(
+                                            SubscriptionFilter.TOOLS_LIST_CHANGED,
+                                            true,
+                                            JOBS,
+                                            true)));
+                });
+        adapter.start();
+
+        assertEquals(
+                Map.of(), honoured(next(listen(adapter, Map.of("toolsListChanged", true), null))));
+        assertEquals(null, asked.get());
+
+        assertEquals(
+                Map.of(JOBS, true),
+                honoured(
+                        next(listen(adapter, Map.of("toolsListChanged", true, JOBS, true), null))));
+        assertEquals(SubscriptionFilter.of(Map.of(JOBS, true)), asked.get());
+    }
+
     private McpServerAdapter resourceAdapter() {
         McpServerAdapter adapter = adapter();
         McpServerAdapterTestCase.addEcho(adapter);

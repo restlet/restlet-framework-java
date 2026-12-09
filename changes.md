@@ -18,6 +18,19 @@ Changes log
           does not serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
           negotiation of the specification requires, where it refused it with `-32600` (HTTP
           400) (#1813).
+        - An MCP server whose resource subscriptions are turned off with
+          `McpServerAdapter.setResourceSubscriptions(false)` advertised `"subscribe": false` in
+          `capabilities.resources` of `server/discover`, where its documentation says the field is
+          left out. It is now left out (#1806).
+    - Enhancements
+        - `McpServerAdapter.setListChanges(boolean)` (experimental) lets an application whose
+          tools, resources and prompts are fixed at start stop advertising `listChanged` on them in
+          `server/discover`, so that no client keeps a `subscriptions/listen` stream open for list
+          changes that never come. A `subscriptions/listen` asking for `toolsListChanged`,
+          `resourcesListChanged` or `promptsListChanged` then has them left out of its
+          acknowledgment, and a list change broadcast through `getChanges()` is ignored, as a
+          resource update is with resource subscriptions off. It is `true` by default, so nothing
+          changes for existing applications, and the 2025-11-25 edge is unchanged (#1806).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
