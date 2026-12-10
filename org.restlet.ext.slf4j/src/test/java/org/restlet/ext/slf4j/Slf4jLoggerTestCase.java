@@ -8,10 +8,12 @@
  */
 package org.restlet.ext.slf4j;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
@@ -243,5 +245,139 @@ class Slf4jLoggerTestCase {
             assertEquals(expected[i] + "/2", calls.get(i * 4 + 2));
             assertEquals(expected[i] + "/2", calls.get(i * 4 + 3));
         }
+    }
+
+    /** Records the calls made on a fake SLF4J logger, every level being enabled. */
+    private static <T> T recordingLogger(Class<T> type, List<Object[]> calls) {
+        return type.cast(
+                Proxy.newProxyInstance(
+                        Slf4jLoggerTestCase.class.getClassLoader(),
+                        new Class<?>[] {type},
+                        (proxy, method, args) -> {
+                            String name = method.getName();
+                            if ("getName".equals(name)) {
+                                return "fake";
+                            } else if (name.startsWith("is")) {
+                                return true;
+                            }
+                            Object[] call = new Object[(args == null ? 0 : args.length) + 1];
+                            call[0] = name;
+                            if (args != null) {
+                                System.arraycopy(args, 0, call, 1, args.length);
+                            }
+                            calls.add(call);
+                            return null;
+                        }));
+    }
+
+    @Test
+    void aMessageFormatPatternIsFilledInBeforeReachingALocationAwareLogger() {
+        List<Object[]> calls = new ArrayList<>();
+        Slf4jLogger wrapper = new Slf4jLogger(recordingLogger(LocationAwareLogger.class, calls));
+
+        wrapper.log(Level.FINE, "No generated keys for SQL procedure {0}", "proc");
+        wrapper.log(Level.WARNING, "HTTP {0} from {1}", new Object[] {401, "https://a.example"});
+        wrapper.log(Level.INFO, "Driver for type ''{0}''", "sql");
+
+        assertEquals(3, calls.size());
+        assertEquals("No generated keys for SQL procedure proc", calls.get(0)[4]);
+        assertNull(calls.get(0)[5]);
+        assertEquals("HTTP 401 from https://a.example", calls.get(1)[4]);
+        assertEquals("Driver for type 'sql'", calls.get(2)[4]);
+    }
+
+    @Test
+    void aMessageFormatPatternIsFilledInBeforeReachingAPlainLogger() {
+        List<Object[]> calls = new ArrayList<>();
+        Slf4jLogger wrapper = new Slf4jLogger(recordingLogger(org.slf4j.Logger.class, calls));
+
+        wrapper.log(
+                Level.WARNING, "Several providers: {0}. Using {1}.", new Object[] {"a, b", "a"});
+
+        assertEquals(1, calls.size());
+        assertEquals("warn", calls.getFirst()[0]);
+        assertEquals(2, calls.getFirst().length);
+        assertEquals("Several providers: a, b. Using a.", calls.getFirst()[1]);
+    }
+
+    @Test
+    void anSlf4jPatternKeepsItsParameters() {
+        List<Object[]> calls = new ArrayList<>();
+        Slf4jLogger wrapper = new Slf4jLogger(recordingLogger(LocationAwareLogger.class, calls));
+
+        wrapper.log(Level.INFO, "msg {}", "p");
+        wrapper.log(Level.INFO, "no placeholder", new Object[0]);
+
+        assertEquals("msg {}", calls.get(0)[4]);
+        assertArrayEquals(new Object[] {"p"}, (Object[]) calls.get(0)[5]);
+        assertEquals("no placeholder", calls.get(1)[4]);
+        assertNull(calls.get(1)[5]);
+    }
+
+    @Test
+    void aPatternMessageFormatRejectsIsLoggedAsWritten() {
+        List<Object[]> calls = new ArrayList<>();
+        Slf4jLogger wrapper = new Slf4jLogger(recordingLogger(LocationAwareLogger.class, calls));
+
+        wrapper.log(Level.INFO, "broken {0", "p");
+
+        assertEquals("broken {0", calls.getFirst()[4]);
+        assertNull(calls.getFirst()[5]);
+    }
+
+    @Test
+    void aDisabledLevelIsNotFormatted() {
+        List<Object[]> calls = new ArrayList<>();
+        org.slf4j.Logger disabled =
+                (org.slf4j.Logger)
+                        Proxy.newProxyInstance(
+                                getClass().getClassLoader(),
+                                new Class<?>[] {org.slf4j.Logger.class},
+                                (proxy, method, args) -> {
+                                    String name = method.getName();
+                                    if ("getName".equals(name)) {
+                                        return "fake";
+                                    } else if (name.startsWith("is")) {
+                                        return false;
+                                    }
+                                    calls.add(args);
+                                    return null;
+                                });
+        Object param =
+                new Object() {
+                    @Override
+                    public String toString() {
+                        throw new AssertionError("formatted although the level is disabled");
+                    }
+                };
+
+        new Slf4jLogger(disabled).log(Level.FINE, "value {0}", param);
+
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void aLogRecordKeepsItsParametersAlongsideItsThrowable() {
+        List<Object[]> located = new ArrayList<>();
+        List<Object[]> plain = new ArrayList<>();
+        Throwable t = new RuntimeException("test");
+        LogRecord formatted = new LogRecord(Level.SEVERE, "failed {0}");
+        formatted.setParameters(new Object[] {"x"});
+        formatted.setThrown(t);
+        LogRecord slf4jStyle = new LogRecord(Level.SEVERE, "failed {}");
+        slf4jStyle.setParameters(new Object[] {"x"});
+        slf4jStyle.setThrown(t);
+
+        new Slf4jLogger(recordingLogger(LocationAwareLogger.class, located)).log(formatted);
+        Slf4jLogger plainWrapper = new Slf4jLogger(recordingLogger(org.slf4j.Logger.class, plain));
+        plainWrapper.log(formatted);
+        plainWrapper.log(slf4jStyle);
+
+        assertEquals("failed x", located.getFirst()[4]);
+        assertEquals(t, located.getFirst()[6]);
+        assertEquals("failed x", plain.get(0)[1]);
+        assertEquals(t, plain.get(0)[2]);
+        assertEquals("failed {}", plain.get(1)[1]);
+        assertArrayEquals(new Object[] {"x", t}, (Object[]) plain.get(1)[2]);
     }
 }
