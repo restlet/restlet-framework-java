@@ -3,6 +3,11 @@ Changes log
 
 - 3.0 Milestone 5 (month-day-2026)
     - Bugs fixed
+        - The Netty HTTP/2 server leaked the request body frames that arrived after a
+          call stopped reading its body and before the call ended, such as the frame that ends a
+          gRPC client stream: the stream channel waits for its queued frames to be read before it
+          closes, so neither was ever released. The server now reads and releases the rest of the
+          body once the call ends (#1824).
         - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
           upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
           sends on each request of a cleartext connection, before its body was fully received, for

@@ -331,6 +331,11 @@ class NettyServerCall {
         return result;
     }
 
+    /** The channel of the call: the connection for HTTP/1.1, the stream for HTTP/2 and HTTP/3. */
+    Channel getChannel() {
+        return channel;
+    }
+
     /** The request method name. */
     String getMethod() {
         return request.method().name();
