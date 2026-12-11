@@ -284,7 +284,9 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
             if (kind == StreamKind.HTTP1 && readAfterBody && pending.isEmpty()) {
                 ctx.read();
             }
-        } else if (readMore) {
+        } else if (readMore || (kind == StreamKind.HTTP2 && activeCall.get() == null)) {
+            // The rest of an HTTP/2 request body, left unread by its completed call, is read and
+            // released: the stream channel only closes once its queued frames are read.
             ctx.read();
         }
         // Otherwise the body stream requests the next read once the consumer catches up.
@@ -309,8 +311,13 @@ class NettyServerHandler extends ChannelInboundHandlerAdapter {
             try {
                 call.complete();
             } finally {
-                if (kind.isStream()) {
-                    activeCall.compareAndSet(call, null);
+                if (kind.isStream()
+                        && activeCall.compareAndSet(call, null)
+                        && kind == StreamKind.HTTP2) {
+                    // Frames of a request body that the call stopped reading may be queued in the
+                    // stream channel, which only closes once they are read: they are read and
+                    // released (#1824).
+                    call.getChannel().read();
                 }
                 helper.endCall();
                 Engine.clearThreadLocalVariables();
