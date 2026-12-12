@@ -98,6 +98,9 @@ Changes log
           the browser, which then keeps one cookie per embedding site, beside any older
           unpartitioned cookie of the same name. `setPartitioned(false)` in `rewrite(Response)`
           switches it off.
+        - The `Set-Cookie` writer logs a warning when it writes a `SameSite=None` cookie without
+          `Secure`, which browsers ignore. The header is written unchanged, so that a proxy relays
+          what a backend sent (#1830).
     - Bugs fixed
         - The MCP STDIO server sends a `notifications/cancelled` naming the request of a
           `subscriptions/listen` stream it ends itself, after its closing result, as MCP 2026-07-28
