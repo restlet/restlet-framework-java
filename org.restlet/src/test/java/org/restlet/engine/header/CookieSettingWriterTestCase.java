@@ -137,15 +137,19 @@ class CookieSettingWriterTestCase {
         Handler handler =
                 new Handler() {
                     @Override
-                    public void publish(LogRecord record) {
-                        records.add(record);
+                    public void publish(LogRecord logRecord) {
+                        records.add(logRecord);
                     }
 
                     @Override
-                    public void flush() {}
+                    public void flush() {
+                        // Nothing to flush: the records are kept in a list.
+                    }
 
                     @Override
-                    public void close() {}
+                    public void close() {
+                        // Nothing to release.
+                    }
                 };
         logger.addHandler(handler);
         try {
