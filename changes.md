@@ -100,7 +100,10 @@ Changes log
           switches it off.
         - The `Set-Cookie` writer logs a warning when it writes a `SameSite=None` cookie without
           `Secure`, which browsers ignore. The header is written unchanged, so that a proxy relays
-          what a backend sent (#1830).
+          what a backend sent (#1830). It does the same for a cookie whose name starts with
+          `__Secure-` or `__Host-` (ignoring the case, as browsers do) and breaks the rules of that
+          prefix: `Secure` for both, and for `__Host-` also a `Path` of `/` and no `Domain`
+          (#1832).
     - Bugs fixed
         - The MCP STDIO server sends a `notifications/cancelled` naming the request of a
           `subscriptions/listen` stream it ends itself, after its closing result, as MCP 2026-07-28

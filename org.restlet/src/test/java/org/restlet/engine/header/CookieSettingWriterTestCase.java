@@ -168,4 +168,62 @@ class CookieSettingWriterTestCase {
             logger.removeHandler(handler);
         }
     }
+
+    private static CookieSetting cookie(String name, boolean secure, String path, String domain) {
+        CookieSetting cookieSetting = new CookieSetting(name, "v");
+        cookieSetting.setSecure(secure);
+        cookieSetting.setPath(path);
+        cookieSetting.setDomain(domain);
+        return cookieSetting;
+    }
+
+    @Test
+    void problems_plainCookie_hasNone() {
+        assertTrue(CookieSettingWriter.problems(cookie("session", false, null, null)).isEmpty());
+        assertTrue(
+                CookieSettingWriter.problems(cookie("x__Host-a", false, "/a", "d.org")).isEmpty());
+    }
+
+    @Test
+    void problems_secureCookiePrefix_needsSecure() {
+        assertTrue(CookieSettingWriter.problems(cookie("__Secure-id", true, null, null)).isEmpty());
+        List<String> problems =
+                CookieSettingWriter.problems(cookie("__Secure-id", false, "/a", "d.org"));
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("__Secure-"), problems.get(0));
+    }
+
+    @Test
+    void problems_hostCookiePrefix_needsSecurePathSlashAndNoDomain() {
+        assertTrue(CookieSettingWriter.problems(cookie("__Host-id", true, "/", null)).isEmpty());
+        assertTrue(CookieSettingWriter.problems(cookie("__Host-id", true, "/", "")).isEmpty());
+        assertEquals(1, CookieSettingWriter.problems(cookie("__Host-id", false, "/", null)).size());
+        assertEquals(1, CookieSettingWriter.problems(cookie("__Host-id", true, "/a", null)).size());
+        assertEquals(1, CookieSettingWriter.problems(cookie("__Host-id", true, null, null)).size());
+        assertEquals(
+                1, CookieSettingWriter.problems(cookie("__Host-id", true, "/", "d.org")).size());
+        assertEquals(
+                3, CookieSettingWriter.problems(cookie("__Host-id", false, "/a", "d.org")).size());
+    }
+
+    @Test
+    void problems_prefixIsMatchedIgnoringCase() {
+        assertEquals(
+                1, CookieSettingWriter.problems(cookie("__SECURE-id", false, null, null)).size());
+        assertEquals(1, CookieSettingWriter.problems(cookie("__host-id", false, "/", null)).size());
+    }
+
+    @Test
+    void problems_partitionedOrSameSiteNoneWithoutSecure_areReported() {
+        CookieSetting cookieSetting = cookie("sid", false, null, null);
+        cookieSetting.setPartitioned(true);
+        cookieSetting.setSameSite(SameSite.NONE);
+        assertEquals(2, CookieSettingWriter.problems(cookieSetting).size());
+        cookieSetting.setSecure(true);
+        assertTrue(CookieSettingWriter.problems(cookieSetting).isEmpty());
+        cookieSetting.setSecure(false);
+        cookieSetting.setPartitioned(false);
+        cookieSetting.setSameSite(SameSite.LAX);
+        assertTrue(CookieSettingWriter.problems(cookieSetting).isEmpty());
+    }
 }
