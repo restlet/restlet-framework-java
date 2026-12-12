@@ -48,6 +48,8 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
 
     private static final String NAME_SET_SECURE = "secure";
 
+    private static final String NAME_SET_PARTITIONED = "partitioned";
+
     /**
      * Parses the given String to a CookieSetting
      *
@@ -196,6 +198,10 @@ public class CookieSettingReader extends HeaderReader<CookieSetting> {
                 }
             } else if (NAME_SET_SAME_SITE.equalsIgnoreCase(pair.getName())) {
                 result.setSameSite(SameSite.parse(pair.getValue()));
+            } else if (NAME_SET_PARTITIONED.equalsIgnoreCase(pair.getName())) {
+                if (StringUtils.isNullOrEmpty(pair.getValue())) {
+                    result.setPartitioned(true);
+                }
             } else {
                 // Silently ignore the parameter, such as the obsolete RFC 2965 ones, or as it may
                 // have been introduced by new specifications

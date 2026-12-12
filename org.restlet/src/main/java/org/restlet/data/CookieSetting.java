@@ -39,6 +39,9 @@ public final class CookieSetting extends Cookie {
     /** The SameSite attribute, or null if not set. */
     private volatile SameSite sameSite;
 
+    /** Indicates if the Partitioned attribute (CHIPS) is set. */
+    private volatile boolean partitioned;
+
     /** Default constructor. */
     public CookieSetting() {
         this(null, null);
@@ -125,7 +128,8 @@ public final class CookieSetting extends Cookie {
                 && this.maxAge == that.maxAge
                 && this.secure == that.secure
                 && accessRestricted == that.accessRestricted
-                && this.sameSite == that.sameSite;
+                && this.sameSite == that.sameSite
+                && this.partitioned == that.partitioned;
     }
 
     /**
@@ -151,7 +155,23 @@ public final class CookieSetting extends Cookie {
     @Override
     public int hashCode() {
         return SystemUtils.hashCode(
-                super.hashCode(), getMaxAge(), isSecure(), isAccessRestricted(), getSameSite());
+                super.hashCode(),
+                getMaxAge(),
+                isSecure(),
+                isAccessRestricted(),
+                getSameSite(),
+                isPartitioned());
+    }
+
+    /**
+     * Indicates if the Partitioned attribute (CHIPS) is set: the browser then keeps one copy of the
+     * cookie per top-level site that embeds the service.
+     *
+     * @return True if the Partitioned attribute is set.
+     * @see #setPartitioned(boolean)
+     */
+    public boolean isPartitioned() {
+        return this.partitioned;
     }
 
     /**
@@ -203,6 +223,20 @@ public final class CookieSetting extends Cookie {
     }
 
     /**
+     * Sets the Partitioned attribute (CHIPS). Browsers ignore a partitioned cookie that lacks the
+     * Secure attribute, and a cross-site one also needs {@link SameSite#NONE}. Restlet writes what
+     * is set and does not add them, so that a proxy relays what a backend sent; it logs a warning
+     * when it writes a partitioned cookie without Secure. A proxy that does not want to relay the
+     * attribute calls <code>setPartitioned(false)</code>, for example in <code>
+     * Redirector.rewrite(Response)</code>.
+     *
+     * @param partitioned True to send the Partitioned attribute.
+     */
+    public void setPartitioned(boolean partitioned) {
+        this.partitioned = partitioned;
+    }
+
+    /**
      * Sets the maximum age in seconds. Use 0 to immediately discard an existing cookie. Use -1 to
      * discard the cookie at the end of the session (default).
      *
@@ -231,6 +265,8 @@ public final class CookieSetting extends Cookie {
                 + secure
                 + ", sameSite="
                 + sameSite
+                + ", partitioned="
+                + partitioned
                 + ", domain="
                 + getDomain()
                 + ", name="
