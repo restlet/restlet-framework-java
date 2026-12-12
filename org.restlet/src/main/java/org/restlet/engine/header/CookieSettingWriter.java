@@ -133,6 +133,16 @@ public class CookieSettingWriter extends HeaderWriter<CookieSetting> {
             result.add("a SameSite=None cookie needs the Secure attribute");
         }
 
+        addPrefixProblems(cookieSetting, name, result);
+
+        return result;
+    }
+
+    /** Adds the broken rules of the __Secure- and __Host- name prefixes. */
+    private static void addPrefixProblems(
+            CookieSetting cookieSetting, String name, List<String> result) {
+        boolean secure = cookieSetting.isSecure();
+
         // Browsers match the prefixes ignoring the case (RFC 6265bis, section 5.4)
         if (name.regionMatches(true, 0, "__Secure-", 0, 9)) {
             if (!secure) {
@@ -153,7 +163,5 @@ public class CookieSettingWriter extends HeaderWriter<CookieSetting> {
                 result.add("the __Host- prefix forbids the Domain attribute");
             }
         }
-
-        return result;
     }
 }
