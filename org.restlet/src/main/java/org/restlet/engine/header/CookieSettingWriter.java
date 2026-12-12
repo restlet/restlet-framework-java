@@ -93,6 +93,14 @@ public class CookieSettingWriter extends HeaderWriter<CookieSetting> {
 
         if (sameSite != null) {
             append("; SameSite=").append(sameSite.getHeaderValue());
+
+            if (sameSite == SameSite.NONE && !cookieSetting.isSecure()) {
+                Context.getCurrentLogger()
+                        .log(
+                                Level.WARNING,
+                                "The cookie \"{0}\" is SameSite=None but not secure: browsers ignore a SameSite=None cookie that lacks the Secure attribute.",
+                                cookieSetting.getName());
+            }
         }
 
         if (cookieSetting.isPartitioned()) {
