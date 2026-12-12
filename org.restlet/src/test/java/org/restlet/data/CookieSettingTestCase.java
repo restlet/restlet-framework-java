@@ -117,6 +117,18 @@ class CookieSettingTestCase {
     }
 
     @Test
+    void partitioned_isOffByDefaultAndCountsInEqualsHashCodeAndToString() {
+        CookieSetting c1 = new CookieSetting("session", "abc123");
+        CookieSetting c2 = new CookieSetting("session", "abc123");
+        assertFalse(c1.isPartitioned());
+        c2.setPartitioned(true);
+        assertTrue(c2.isPartitioned());
+        assertNotEquals(c1, c2);
+        assertNotEquals(c1.hashCode(), c2.hashCode());
+        assertTrue(c2.toString().contains("partitioned=true"));
+    }
+
+    @Test
     void toString_containsFields() {
         CookieSetting cookie =
                 new CookieSetting("session", "abc123", "/app", "example.com", 3600, true, true);

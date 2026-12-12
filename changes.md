@@ -89,6 +89,15 @@ Changes log
         - The experimental `SmithyServerAdapter` answers the calls of operations with event
           streams with a 501 (Not Implemented) response, without running them, as the server
           protocols of smithy-java 1.9.1 have no event codec (#1559).
+        - `CookieSetting` supports the `Partitioned` attribute (CHIPS) with `isPartitioned()` and
+          `setPartitioned(boolean)`; the `Set-Cookie` writer and reader handle it (#1827). Browsers
+          ignore a partitioned cookie without `Secure`, and a cross-site one also needs
+          `SameSite=None`: Restlet adds nothing, so that a proxy relays what a backend sent, and
+          logs a warning when it writes a partitioned cookie without `Secure`. Note for proxies and
+          for a `Redirector` in server mode: a backend's `Partitioned`, dropped until now, reaches
+          the browser, which then keeps one cookie per embedding site, beside any older
+          unpartitioned cookie of the same name. `setPartitioned(false)` in `rewrite(Response)`
+          switches it off.
     - Bugs fixed
         - The MCP STDIO server sends a `notifications/cancelled` naming the request of a
           `subscriptions/listen` stream it ends itself, after its closing result, as MCP 2026-07-28

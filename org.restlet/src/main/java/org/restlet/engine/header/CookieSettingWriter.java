@@ -10,6 +10,8 @@ package org.restlet.engine.header;
 
 import java.util.Date;
 import java.util.List;
+import java.util.logging.Level;
+import org.restlet.Context;
 import org.restlet.data.CookieSetting;
 import org.restlet.data.SameSite;
 import org.restlet.engine.util.DateUtils;
@@ -91,6 +93,18 @@ public class CookieSettingWriter extends HeaderWriter<CookieSetting> {
 
         if (sameSite != null) {
             append("; SameSite=").append(sameSite.getHeaderValue());
+        }
+
+        if (cookieSetting.isPartitioned()) {
+            append("; Partitioned");
+
+            if (!cookieSetting.isSecure()) {
+                Context.getCurrentLogger()
+                        .log(
+                                Level.WARNING,
+                                "The cookie \"{0}\" is partitioned but not secure: browsers ignore a Partitioned cookie that lacks the Secure attribute.",
+                                cookieSetting.getName());
+            }
         }
 
         return this;

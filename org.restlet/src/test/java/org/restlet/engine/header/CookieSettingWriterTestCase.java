@@ -15,9 +15,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.restlet.data.CookieSetting;
 import org.restlet.data.SameSite;
+import org.restlet.engine.Engine;
 
 class CookieSettingWriterTestCase {
 
@@ -108,5 +113,55 @@ class CookieSettingWriterTestCase {
         String result = CookieSettingWriter.write(settings);
         assertTrue(result.contains("a=1"));
         assertTrue(result.contains("b=2"));
+    }
+
+    @Test
+    void write_partitioned_appendsPartitioned() {
+        CookieSetting cookieSetting = new CookieSetting("name", "value");
+        cookieSetting.setSecure(true);
+        cookieSetting.setPartitioned(true);
+        assertEquals("name=value; Secure; Partitioned", CookieSettingWriter.write(cookieSetting));
+    }
+
+    @Test
+    void write_notPartitionedByDefault_appendsNothing() {
+        assertFalse(
+                CookieSettingWriter.write(new CookieSetting("name", "value"))
+                        .contains("Partitioned"));
+    }
+
+    @Test
+    void write_partitionedWithoutSecure_isWrittenAsIsAndWarns() {
+        List<LogRecord> records = new java.util.ArrayList<>();
+        Logger logger = Engine.getLogger("org.restlet");
+        Handler handler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        records.add(record);
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(handler);
+        try {
+            CookieSetting cookieSetting = new CookieSetting("sid", "value");
+            cookieSetting.setPartitioned(true);
+            assertEquals("sid=value; Partitioned", CookieSettingWriter.write(cookieSetting));
+            assertEquals(1, records.size(), records.toString());
+            assertEquals(Level.WARNING, records.get(0).getLevel());
+            assertEquals("sid", records.get(0).getParameters()[0]);
+
+            records.clear();
+            cookieSetting.setSecure(true);
+            CookieSettingWriter.write(cookieSetting);
+            assertTrue(records.isEmpty(), records.toString());
+        } finally {
+            logger.removeHandler(handler);
+        }
     }
 }

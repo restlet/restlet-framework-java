@@ -9,6 +9,7 @@
 package org.restlet.engine.header;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -237,5 +238,30 @@ class CookieSettingReaderTestCase {
                         .getSeconds();
         int maxAge = read(date).getMaxAge();
         assertTrue(Math.abs(maxAge - expected) <= 5, date + " -> " + maxAge);
+    }
+
+    @Test
+    void read_partitioned_setsPartitionedInAnyCase() {
+        assertTrue(CookieSettingReader.read("name=value; Secure; Partitioned").isPartitioned());
+        assertTrue(CookieSettingReader.read("name=value; partitioned").isPartitioned());
+        assertFalse(CookieSettingReader.read("name=value").isPartitioned());
+    }
+
+    @Test
+    void roundTrip_partitioned_isReadBack() {
+        CookieSetting written = new CookieSetting("id", "123");
+        written.setSecure(true);
+        written.setSameSite(SameSite.NONE);
+        written.setPartitioned(true);
+        assertEquals(written, CookieSettingReader.read(CookieSettingWriter.write(written)));
+    }
+
+    @Test
+    void relay_partitionedFromABackend_isKeptUntilSwitchedOff() {
+        CookieSetting relayed =
+                CookieSettingReader.read("sid=1; Secure; SameSite=None; Partitioned");
+        assertTrue(CookieSettingWriter.write(relayed).endsWith("; Partitioned"));
+        relayed.setPartitioned(false);
+        assertFalse(CookieSettingWriter.write(relayed).contains("Partitioned"));
     }
 }
