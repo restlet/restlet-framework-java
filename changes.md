@@ -62,6 +62,21 @@ Changes log
           when it ended, however it ended. A notification published `forElement(x)` (experimental)
           only reaches the streams whose field was honoured with a list containing `x`, such as
           the streams that agreed to a task among the `taskIds` they asked for.
+        - `CookieSetting` supports the `Partitioned` attribute (CHIPS) with `isPartitioned()` and
+          `setPartitioned(boolean)`; the `Set-Cookie` writer and reader handle it (#1827). Browsers
+          ignore a partitioned cookie without `Secure`, and a cross-site one also needs
+          `SameSite=None`: Restlet adds nothing, so that a proxy relays what a backend sent, and
+          logs a warning when it writes a partitioned cookie without `Secure`. Note for proxies and
+          for a `Redirector` in server mode: a backend's `Partitioned`, dropped until now, reaches
+          the browser, which then keeps one cookie per embedding site, beside any older
+          unpartitioned cookie of the same name. `setPartitioned(false)` in `rewrite(Response)`
+          switches it off.
+        - The `Set-Cookie` writer logs a warning when it writes a `SameSite=None` cookie without
+          `Secure`, which browsers ignore. The header is written unchanged, so that a proxy relays
+          what a backend sent (#1830). It does the same for a cookie whose name starts with
+          `__Secure-` or `__Host-` (ignoring the case, as browsers do) and breaks the rules of that
+          prefix: `Secure` for both, and for `__Host-` also a `Path` of `/` and no `Domain`
+          (#1832).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
@@ -89,21 +104,6 @@ Changes log
         - The experimental `SmithyServerAdapter` answers the calls of operations with event
           streams with a 501 (Not Implemented) response, without running them, as the server
           protocols of smithy-java 1.9.1 have no event codec (#1559).
-        - `CookieSetting` supports the `Partitioned` attribute (CHIPS) with `isPartitioned()` and
-          `setPartitioned(boolean)`; the `Set-Cookie` writer and reader handle it (#1827). Browsers
-          ignore a partitioned cookie without `Secure`, and a cross-site one also needs
-          `SameSite=None`: Restlet adds nothing, so that a proxy relays what a backend sent, and
-          logs a warning when it writes a partitioned cookie without `Secure`. Note for proxies and
-          for a `Redirector` in server mode: a backend's `Partitioned`, dropped until now, reaches
-          the browser, which then keeps one cookie per embedding site, beside any older
-          unpartitioned cookie of the same name. `setPartitioned(false)` in `rewrite(Response)`
-          switches it off.
-        - The `Set-Cookie` writer logs a warning when it writes a `SameSite=None` cookie without
-          `Secure`, which browsers ignore. The header is written unchanged, so that a proxy relays
-          what a backend sent (#1830). It does the same for a cookie whose name starts with
-          `__Secure-` or `__Host-` (ignoring the case, as browsers do) and breaks the rules of that
-          prefix: `Secure` for both, and for `__Host-` also a `Path` of `/` and no `Domain`
-          (#1832).
     - Bugs fixed
         - The MCP STDIO server sends a `notifications/cancelled` naming the request of a
           `subscriptions/listen` stream it ends itself, after its closing result, as MCP 2026-07-28
