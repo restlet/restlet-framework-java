@@ -49,6 +49,10 @@ import org.restlet.security.ChallengeAuthenticator;
  * The default encryption algorithm is AES but can be changed with {@link
  * #setEncryptAlgorithm(String)}. It is also strongly recommended to serve the application over
  * HTTPS, as the cookie is otherwise exposed to eavesdroppers, and to keep the secret key private.
+ * <br>
+ * <br>
+ * By default, the redirection targets are taken from the request without any check, see {@link
+ * #attemptRedirect(Request, Response)}.
  *
  * @author Remi Dewitte
  * @author Jerome Louvel
@@ -132,7 +136,25 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
 
     /**
      * Attempts to redirect the user's browser to the URI provided in a query parameter named by
-     * {@link #getRedirectQueryName()}.
+     * {@link #getRedirectQueryName()}. <br>
+     * <br>
+     * The target is taken from the query without any check: a link can send the user to another
+     * site (open redirect, CWE-601). {@link #challenge(Response, boolean)} follows the same query
+     * parameter when {@link #getLoginFormPath()} is set, even before any login. An application
+     * exposed to such links should override both methods, for example to choose the targets itself:
+     *
+     * <pre>
+     * &#64;Override
+     * protected void attemptRedirect(Request request, Response response) {
+     *     response.redirectSeeOther("/home");
+     * }
+     *
+     * // Only if a login form path is set
+     * &#64;Override
+     * public void challenge(Response response, boolean stale) {
+     *     response.redirectSeeOther(getLoginFormPath());
+     * }
+     * </pre>
      *
      * @param request The current request.
      * @param response The current response.
@@ -199,7 +221,9 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
      * By default, it redirects the user's browser to the {@link #getLoginFormPath()} URI, adding
      * the URI of the target resource as a query parameter of name {@link #getRedirectQueryName()}.
      * <br>
-     * In case the getLoginFormPath() is not set, it calls the parent's method.
+     * In case the getLoginFormPath() is not set, it calls the parent's method. <br>
+     * The query parameter is followed without any check, see {@link #attemptRedirect(Request,
+     * Response)}.
      */
     @Override
     public void challenge(Response response, boolean stale) {
