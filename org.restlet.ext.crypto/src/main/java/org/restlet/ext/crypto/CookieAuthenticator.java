@@ -174,11 +174,16 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
      */
     @Override
     protected boolean authenticate(Request request, Response response) {
-        // Restore credentials from the cookie
+        // Restore credentials from the cookie, except on a login request: the ones of the form win
         Cookie credentialsCookie = request.getCookies().getFirst(getCookieName());
 
-        if (credentialsCookie != null) {
-            request.setChallengeResponse(parseCredentials(credentialsCookie.getValue()));
+        if (credentialsCookie != null && !isLoggingIn(request, response)) {
+            ChallengeResponse credentials = parseCredentials(credentialsCookie.getValue());
+
+            // An unreadable cookie doesn't erase the credentials of the request
+            if (credentials != null) {
+                request.setChallengeResponse(credentials);
+            }
         }
 
         return super.authenticate(request, response);
