@@ -2,6 +2,12 @@ Changes log
 ===========
 
 - 3.0 Milestone 5 (month-day-2026)
+    - Breaking changes
+        - The credentials cookie of `CookieAuthenticator` is now encrypted with
+          `AES/GCM/NoPadding`, which detects any alteration of it, instead of `AES`, which did not
+          (#1844). Each cookie has its own key, derived from the secret key of the application,
+          which must have at least 16 bytes. Cookies of the former format are rejected, unless
+          `setEncryptAlgorithm("AES")` selects the former algorithm.
     - Bugs fixed
         - `CookieAuthenticator` let the credentials cookie take precedence over the login form: with
           a cookie that could not be read, logging in with a right password was answered 401, and

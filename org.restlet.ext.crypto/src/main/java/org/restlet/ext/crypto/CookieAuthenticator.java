@@ -22,6 +22,7 @@ import org.restlet.data.Form;
 import org.restlet.data.Method;
 import org.restlet.data.Parameter;
 import org.restlet.data.Reference;
+import org.restlet.ext.crypto.internal.CredentialsCipher;
 import org.restlet.ext.crypto.internal.CryptoUtils;
 import org.restlet.security.ChallengeAuthenticator;
 
@@ -46,10 +47,11 @@ import org.restlet.security.ChallengeAuthenticator;
  * name {@link #getRedirectQueryName()}.<br>
  * <br>
  * Note that credentials, both identifier and secret, are stored in a cookie in an encrypted manner.
- * The default encryption algorithm is AES but can be changed with {@link
- * #setEncryptAlgorithm(String)}. It is also strongly recommended to serve the application over
- * HTTPS, as the cookie is otherwise exposed to eavesdroppers, and to keep the secret key private.
- * <br>
+ * By default, the cookie is encrypted with "AES/GCM/NoPadding", which detects any alteration of it:
+ * the secret key must have at least 16 bytes. {@link #setEncryptAlgorithm(String)} accepts another
+ * algorithm, such as "AES": the cookie then has no integrity protection. It is also strongly
+ * recommended to serve the application over HTTPS, as the cookie is otherwise exposed to
+ * eavesdroppers, and to keep the secret key private. <br>
  * <br>
  * By default, the redirection targets are taken from the request without any check, see {@link
  * #attemptRedirect(Request, Response)}.
@@ -117,7 +119,7 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
         this.loginPath = "/login";
         this.logoutPath = "/logout";
         this.secretFormName = "password";
-        this.encryptAlgorithm = "AES";
+        this.encryptAlgorithm = CredentialsCipher.ALGORITHM;
         this.encryptSecretKey = encryptSecretKey;
         this.maxCookieAge = -1;
         this.redirectQueryName = "targetUri";
@@ -283,10 +285,7 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
         sb.append('/');
         sb.append(isb);
 
-        return Base64.getEncoder()
-                .encodeToString(
-                        CryptoUtils.encrypt(
-                                getEncryptAlgorithm(), getEncryptSecretKey(), sb.toString()));
+        return Base64.getEncoder().encodeToString(encrypt(sb.toString()));
     }
 
     /**
@@ -331,7 +330,7 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
 
     /**
      * Returns the name of the algorithm used to encrypt the log info cookie value. By default, it
-     * returns "AES".
+     * returns "AES/GCM/NoPadding".
      *
      * @return The name of the algorithm used to encrypt the log info cookie value.
      */
@@ -520,8 +519,7 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
             byte[] encrypted = Base64.getDecoder().decode(cookieValue);
 
             // 2) Decrypt the credentials
-            String decrypted =
-                    CryptoUtils.decrypt(getEncryptAlgorithm(), getEncryptSecretKey(), encrypted);
+            String decrypted = decrypt(encrypted);
 
             // 3) Parse the decrypted cookie value
             int lastSlash = decrypted.lastIndexOf('/');
@@ -537,9 +535,30 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
             cr.setSecret(decrypted.substring(secretIndex + 1, lastSlash));
             return cr;
         } catch (Exception e) {
-            getLogger().log(Level.INFO, "Unable to decrypt cookie credentials", e);
+            // Not an error of the application: any client may send such a value
+            getLogger()
+                    .log(
+                            Level.FINE,
+                            "Unable to decrypt cookie credentials: {0}",
+                            e.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private byte[] encrypt(String content) throws GeneralSecurityException {
+        return isAuthenticatedEncryption()
+                ? CredentialsCipher.encrypt(getEncryptSecretKey(), content)
+                : CryptoUtils.encrypt(getEncryptAlgorithm(), getEncryptSecretKey(), content);
+    }
+
+    private String decrypt(byte[] encrypted) throws GeneralSecurityException {
+        return isAuthenticatedEncryption()
+                ? CredentialsCipher.decrypt(getEncryptSecretKey(), encrypted)
+                : CryptoUtils.decrypt(getEncryptAlgorithm(), getEncryptSecretKey(), encrypted);
+    }
+
+    private boolean isAuthenticatedEncryption() {
+        return CredentialsCipher.ALGORITHM.equalsIgnoreCase(getEncryptAlgorithm());
     }
 
     /**
