@@ -3,6 +3,11 @@ Changes log
 
 - 3.0 Milestone 5 (month-day-2026)
     - Bugs fixed
+        - `CookieAuthenticator` let the credentials cookie take precedence over the login form: with
+          a cookie that could not be read, logging in with a right password was answered 401, and
+          with the cookie of another user, that user stayed logged in and the password of the form
+          was not checked. The form now wins on a login request, and an unreadable cookie no longer
+          erases the credentials of the request (#1840).
         - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
           upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
           sends on each request of a cleartext connection, before its body was fully received, for
