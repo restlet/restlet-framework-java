@@ -11,6 +11,9 @@ package org.restlet.ext.crypto;
 
 import org.junit.jupiter.api.Test;
 import org.restlet.*;
+import org.restlet.data.Method;
+import org.restlet.data.ChallengeScheme;
+import org.restlet.data.ChallengeResponse;
 import org.restlet.data.CookieSetting;
 import org.restlet.data.Form;
 import org.restlet.data.MediaType;
@@ -93,5 +96,91 @@ public class CookieAuthenticatorTestCase {
         assertEquals(Status.SUCCESS_OK, logoutCr.getStatus());
         cs = logoutCr.getCookieSettings().getFirst("Credentials");
         assertEquals(0, cs.getMaxAge());
+    }
+
+    private static final String UNREADABLE_COOKIE = "bm90LWEtY29va2ll";
+
+    @Test
+    void login_withUnreadableCookie_usesTheFormCredentials() {
+        CookieAuthenticator guard = newGuard();
+        Request request = newLoginRequest("scott", "tiger");
+        request.getCookies().add(guard.getCookieName(), UNREADABLE_COOKIE);
+
+        Response response = handle(guard, request);
+
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals("scott", request.getClientInfo().getUser().getIdentifier());
+    }
+
+    @Test
+    void login_withTheCookieOfAnotherUser_switchesUser() throws Exception {
+        CookieAuthenticator guard = newGuard();
+        Request request = newLoginRequest("alice", "wonderland");
+        request.getCookies().add(guard.getCookieName(), newCookie(guard, "scott", "tiger"));
+
+        Response response = handle(guard, request);
+
+        assertEquals("alice", request.getClientInfo().getUser().getIdentifier());
+        String cookie = response.getCookieSettings().getFirstValue(guard.getCookieName());
+        assertEquals("alice", guard.parseCredentials(cookie).getIdentifier());
+    }
+
+    @Test
+    void login_withWrongPasswordAndValidCookie_isRefused() throws Exception {
+        CookieAuthenticator guard = newGuard();
+        Request request = newLoginRequest("scott", "wrong");
+        request.getCookies().add(guard.getCookieName(), newCookie(guard, "scott", "tiger"));
+
+        Response response = handle(guard, request);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertNull(response.getCookieSettings().getFirst(guard.getCookieName()));
+    }
+
+    @Test
+    void request_withUnreadableCookie_keepsTheOtherCredentials() {
+        CookieAuthenticator guard = newGuard();
+        Request request = new Request(Method.GET, "http://toto.com/private");
+        request.getResourceRef().setBaseRef("http://toto.com");
+        request.setChallengeResponse(
+                new ChallengeResponse(ChallengeScheme.HTTP_BASIC, "scott", "tiger"));
+        request.getCookies().add(guard.getCookieName(), UNREADABLE_COOKIE);
+
+        Response response = handle(guard, request);
+
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+    }
+
+    private static CookieAuthenticator newGuard() {
+        CookieAuthenticator guard =
+                new CookieAuthenticator(null, false, "realm", "MyExtraSecretKey".getBytes());
+        MapVerifier verifier = new MapVerifier();
+        verifier.getLocalSecrets().put("scott", "tiger".toCharArray());
+        verifier.getLocalSecrets().put("alice", "wonderland".toCharArray());
+        guard.setVerifier(verifier);
+        guard.setNext(new Restlet() {});
+        return guard;
+    }
+
+    private static Request newLoginRequest(String identifier, String secret) {
+        Request request = new Request(Method.POST, "http://toto.com/login");
+        request.getResourceRef().setBaseRef("http://toto.com");
+        Form form = new Form();
+        form.add("login", identifier);
+        form.add("password", secret);
+        request.setEntity(form.getWebRepresentation());
+        return request;
+    }
+
+    private static String newCookie(CookieAuthenticator guard, String identifier, String secret)
+            throws Exception {
+        return guard.formatCredentials(
+                new ChallengeResponse(ChallengeScheme.HTTP_COOKIE, identifier, secret));
+    }
+
+    private static Response handle(CookieAuthenticator guard, Request request) {
+        Response response = new Response(request);
+        guard.handle(request, response);
+        return response;
     }
 }
