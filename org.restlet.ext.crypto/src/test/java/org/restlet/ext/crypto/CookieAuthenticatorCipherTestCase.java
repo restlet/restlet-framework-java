@@ -139,8 +139,7 @@ class CookieAuthenticatorCipherTestCase {
     }
 
     private static CookieAuthenticator newGuard() {
-        CookieAuthenticator guard = new CookieAuthenticator(null, "realm", KEY);
-        return guard;
+        return new CookieAuthenticator(null, "realm", KEY);
     }
 
     private static String newCookie(CookieAuthenticator guard, String identifier, String secret)
