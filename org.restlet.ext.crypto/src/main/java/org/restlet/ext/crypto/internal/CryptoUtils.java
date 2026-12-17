@@ -24,6 +24,13 @@ import org.restlet.ext.crypto.DigestUtils;
 public final class CryptoUtils {
 
     /**
+     * The name of the authenticated encryption: AES/GCM, which detects any alteration of the
+     * encrypted value. It requires a secret key of at least 16 bytes. The other algorithms are
+     * passed as is to the JCA, which means that they have no integrity protection.
+     */
+    public static final String AES_GCM = "AES/GCM/NoPadding";
+
+    /**
      * Creates a cipher for a given algorithm and secret.
      *
      * @param algorithm The cryptographic algorithm.
@@ -51,6 +58,10 @@ public final class CryptoUtils {
      */
     public static String decrypt(String algo, byte[] secretKey, byte[] encrypted)
             throws GeneralSecurityException {
+        if (AES_GCM.equalsIgnoreCase(algo)) {
+            return CredentialsCipher.decrypt(secretKey, encrypted);
+        }
+
         byte[] original = doFinal(algo, secretKey, Cipher.DECRYPT_MODE, encrypted);
         return new String(original, StandardCharsets.UTF_8);
     }
@@ -96,6 +107,10 @@ public final class CryptoUtils {
      */
     public static byte[] encrypt(String algo, byte[] secretKey, String content)
             throws GeneralSecurityException {
+        if (AES_GCM.equalsIgnoreCase(algo)) {
+            return CredentialsCipher.encrypt(secretKey, content);
+        }
+
         return doFinal(
                 algo, secretKey, Cipher.ENCRYPT_MODE, content.getBytes(StandardCharsets.UTF_8));
     }

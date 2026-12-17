@@ -27,10 +27,7 @@ import javax.crypto.spec.SecretKeySpec;
  * value is made of a version (1 byte), the salt (16 bytes), the nonce (12 bytes), then the content
  * and its authentication tag.
  */
-public final class CredentialsCipher {
-
-    /** The name that selects this encryption. */
-    public static final String ALGORITHM = "AES/GCM/NoPadding";
+final class CredentialsCipher {
 
     private static final byte[] KEY_LABEL =
             "org.restlet.ext.crypto.CookieAuthenticator".getBytes(StandardCharsets.US_ASCII);
@@ -59,7 +56,7 @@ public final class CredentialsCipher {
      * @return The encrypted value.
      * @throws GeneralSecurityException
      */
-    public static byte[] encrypt(byte[] secretKey, String content) throws GeneralSecurityException {
+    static byte[] encrypt(byte[] secretKey, String content) throws GeneralSecurityException {
         byte[] salt = new byte[SALT_LENGTH];
         RANDOM.nextBytes(salt);
         byte[] nonce = new byte[NONCE_LENGTH];
@@ -86,10 +83,9 @@ public final class CredentialsCipher {
      * @throws GeneralSecurityException If the value was not encrypted with this key by {@link
      *     #encrypt(byte[], String)}, or has been altered.
      */
-    public static String decrypt(byte[] secretKey, byte[] encrypted)
-            throws GeneralSecurityException {
+    static String decrypt(byte[] secretKey, byte[] encrypted) throws GeneralSecurityException {
         if (encrypted.length < HEADER_LENGTH + TAG_LENGTH || encrypted[0] != VERSION) {
-            throw new GeneralSecurityException("Not a value encrypted with " + ALGORITHM);
+            throw new GeneralSecurityException("Not a value encrypted with " + CryptoUtils.AES_GCM);
         }
 
         byte[] salt = Arrays.copyOfRange(encrypted, 1, 1 + SALT_LENGTH);
@@ -105,7 +101,10 @@ public final class CredentialsCipher {
             throws GeneralSecurityException {
         if (secretKey == null || secretKey.length < MIN_KEY_LENGTH) {
             throw new InvalidKeyException(
-                    ALGORITHM + " requires a secret key of at least " + MIN_KEY_LENGTH + " bytes");
+                    CryptoUtils.AES_GCM
+                            + " requires a secret key of at least "
+                            + MIN_KEY_LENGTH
+                            + " bytes");
         }
 
         Mac derivation = Mac.getInstance(KEY_DERIVATION);
@@ -113,7 +112,7 @@ public final class CredentialsCipher {
         derivation.update(KEY_LABEL);
         byte[] valueKey = derivation.doFinal(salt);
 
-        Cipher cipher = Cipher.getInstance(ALGORITHM);
+        Cipher cipher = Cipher.getInstance(CryptoUtils.AES_GCM);
         cipher.init(
                 mode,
                 new SecretKeySpec(valueKey, "AES"),
