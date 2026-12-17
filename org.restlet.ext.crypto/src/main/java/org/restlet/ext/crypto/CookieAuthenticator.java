@@ -181,13 +181,28 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
         if (credentialsCookie != null && !isLoggingIn(request, response)) {
             ChallengeResponse credentials = parseCredentials(credentialsCookie.getValue());
 
-            // An unreadable cookie doesn't erase the credentials of the request
+            // An unreadable or expired cookie doesn't erase the credentials of the request
             if (credentials != null) {
-                request.setChallengeResponse(credentials);
+                if (isExpired(credentials)) {
+                    getLogger().log(Level.FINE, "Ignoring the credentials cookie: it is too old");
+                } else {
+                    request.setChallengeResponse(credentials);
+                }
             }
         }
 
         return super.authenticate(request, response);
+    }
+
+    /**
+     * Indicates if the credentials come from a cookie issued longer ago than the maximum age of the
+     * cookie. The time of issue is unknown (not positive) when parseCredentials() doesn't set it.
+     */
+    private boolean isExpired(ChallengeResponse credentials) {
+        long maxAge = getMaxCookieAge() * 1000L;
+        long timeIssued = credentials.getTimeIssued();
+
+        return maxAge > 0 && timeIssued > 0 && System.currentTimeMillis() - timeIssued > maxAge;
     }
 
     /** Sets or updates the credentials cookie. */
@@ -389,6 +404,10 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
     /**
      * Returns the maximum age of the log info cookie. By default, it uses -1 to make the cookie
      * only last until the end of the current browser session.
+     *
+     * <p>When it is greater than 0, the server also ignores a credentials cookie issued longer ago
+     * than that: as the cookie is issued again on each authenticated request, it is an idle
+     * timeout, like the one of the browser.
      *
      * @return The maximum age of the log info cookie.
      * @see CookieSetting#getMaxAge()
@@ -631,6 +650,8 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
 
     /**
      * Sets the maximum age of the log info cookie.
+     *
+     * <p>See {@link #getMaxCookieAge()} for the check done by the server.
      *
      * @param timeout The maximum age of the log info cookie.
      * @see CookieSetting#setMaxAge(int)
