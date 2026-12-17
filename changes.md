@@ -3,6 +3,7 @@ Changes log
 
 - 2.7.1 (??-??-2026)
   - Bugs fixed
+    - `CookieAuthenticator` can encrypt its credentials cookie with `AES/GCM/NoPadding`, which detects any alteration of it, unlike the default `AES`: select it with `setEncryptAlgorithm("AES/GCM/NoPadding")`. The default does not change. The secret key must have at least 16 bytes, the cookies issued before are then rejected, and all the servers sharing the cookie must run this version. Issue #1844.
     - `CookieAuthenticator` let the credentials cookie take precedence over the login form: with a cookie that could not be read, logging in with a right password was answered 401, and with the cookie of another user, that user stayed logged in and the password of the form was not checked. The form now wins on a login request, and an unreadable cookie no longer erases the credentials of the request. Issue #1840.
     - A `Set-Cookie` header with both `Max-Age` and `Expires` is now read with the value of `Max-Age`, whatever their order, as RFC 6265 section 5.3 requires: an `Expires` written after `Max-Age` replaced it. Issue #1800.
     - The `Expires` date of a `Set-Cookie` header is now read as RFC 6265 section 5.1.1 describes: a two digit year such as `37` is no longer read as a year of the antiquity (the cookie was seen as expired), a date without day of the week or time zone is no longer ignored, and an impossible date such as `32 Oct` is ignored instead of rolled over. The time zone is not read any more: a named zone or a numeric offset, not allowed in an HTTP date, is read as GMT. Issue #1793.

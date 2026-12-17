@@ -46,10 +46,11 @@ import org.restlet.security.ChallengeAuthenticator;
  * name {@link #getRedirectQueryName()}.<br>
  * <br>
  * Note that credentials, both identifier and secret, are stored in a cookie in an encrypted manner.
- * The default encryption algorithm is AES but can be changed with {@link
- * #setEncryptAlgorithm(String)}. It is also strongly recommended to serve the application over
- * HTTPS, as the cookie is otherwise exposed to eavesdroppers, and to keep the secret key private.
- * <br>
+ * The default encryption algorithm is "AES", which doesn't detect an altered cookie. Select
+ * "AES/GCM/NoPadding" with {@link #setEncryptAlgorithm(String)} to do so: the secret key must then
+ * have at least 16 bytes, and all the servers sharing the cookie must support it. It is also
+ * strongly recommended to serve the application over HTTPS, as the cookie is otherwise exposed to
+ * eavesdroppers, and to keep the secret key private. <br>
  * <br>
  * By default, the redirection targets are taken from the request without any check, see {@link
  * #attemptRedirect(Request, Response)}.
@@ -536,7 +537,12 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
             cr.setSecret(decrypted.substring(secretIndex + 1, lastSlash));
             return cr;
         } catch (Exception e) {
-            getLogger().log(Level.INFO, "Unable to decrypt cookie credentials", e);
+            // Not an error of the application: any client may send such a value
+            getLogger()
+                    .log(
+                            Level.FINE,
+                            "Unable to decrypt cookie credentials: {0}",
+                            e.getClass().getSimpleName());
             return null;
         }
     }

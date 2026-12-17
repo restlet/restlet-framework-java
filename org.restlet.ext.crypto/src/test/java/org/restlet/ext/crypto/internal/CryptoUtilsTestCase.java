@@ -65,6 +65,45 @@ class CryptoUtilsTestCase {
     }
 
     @Test
+    void encryptThenDecrypt_aesGcm_roundTripsContent() throws GeneralSecurityException {
+        byte[] encrypted =
+                CryptoUtils.encrypt(CryptoUtils.AES_GCM, SECRET_KEY_BYTES, "hello, world");
+
+        assertEquals(
+                "hello, world",
+                CryptoUtils.decrypt(CryptoUtils.AES_GCM, SECRET_KEY_BYTES, encrypted));
+    }
+
+    @Test
+    void encryptThenDecrypt_aesGcmBase64Key_roundTripsContent() throws GeneralSecurityException {
+        String base64Secret = Base64.getEncoder().encodeToString(SECRET_KEY_BYTES);
+
+        byte[] encrypted = CryptoUtils.encrypt(CryptoUtils.AES_GCM, base64Secret, "hello, world");
+
+        assertEquals(
+                "hello, world", CryptoUtils.decrypt(CryptoUtils.AES_GCM, base64Secret, encrypted));
+    }
+
+    @Test
+    void decrypt_aesGcmAlteredValue_throwsGeneralSecurityException()
+            throws GeneralSecurityException {
+        byte[] encrypted =
+                CryptoUtils.encrypt(CryptoUtils.AES_GCM, SECRET_KEY_BYTES, "hello, world");
+        encrypted[encrypted.length - 1] ^= 1;
+
+        assertThrows(
+                GeneralSecurityException.class,
+                () -> CryptoUtils.decrypt(CryptoUtils.AES_GCM, SECRET_KEY_BYTES, encrypted));
+    }
+
+    @Test
+    void encrypt_aesGcmShortKey_throwsGeneralSecurityException() {
+        assertThrows(
+                GeneralSecurityException.class,
+                () -> CryptoUtils.encrypt(CryptoUtils.AES_GCM, new byte[8], "content"));
+    }
+
+    @Test
     void makeNonce_returnsBase64EncodedTimestampAndDigest() {
         String nonce = CryptoUtils.makeNonce("mySecretKey");
 
