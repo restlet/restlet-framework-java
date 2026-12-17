@@ -53,7 +53,10 @@ import org.restlet.security.ChallengeAuthenticator;
  * eavesdroppers, and to keep the secret key private. <br>
  * <br>
  * By default, the redirection targets are taken from the request without any check, see {@link
- * #attemptRedirect(Request, Response)}.
+ * #attemptRedirect(Request, Response)}.<br>
+ * <br>
+ * The credentials cookie is HttpOnly. It is not Secure, which is recommended when the application
+ * is served over HTTPS: {@link #getCredentialsCookie(Request, Response)} shows how to add it.
  *
  * @author Remi Dewitte
  * @author Jerome Louvel
@@ -325,6 +328,22 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
     /**
      * Returns the credentials cookie setting. It first try to find an existing cookie. If
      * necessary, it creates a new one.
+     *
+     * <p>A new setting is HttpOnly, and not Secure. To add the Secure attribute when the request is
+     * confidential, which is recommended with HTTPS, override this method. Behind a proxy that ends
+     * the TLS connection the request is not confidential: use setSecure(true) there.
+     *
+     * <pre>
+     * &#64;Override
+     * protected CookieSetting getCredentialsCookie(Request request, Response response) {
+     *     CookieSetting cookie = super.getCredentialsCookie(request, response);
+     *     cookie.setSecure(request.isConfidential());
+     *     return cookie;
+     * }
+     * </pre>
+     *
+     * The same setting is used to delete the cookie at logout, so the attributes set here apply to
+     * both.
      *
      * @param request The current request.
      * @param response The current response.

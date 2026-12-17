@@ -35,6 +35,7 @@ Changes log
     - `If-Range` with a date never matched when the modification date of the entity had milliseconds, as `FileRepresentation` has, so clients could not resume a download. The dates are now compared with a precision of one second.
 
   - Enhancements
+    - Documented how to add the `Secure` attribute to the credentials cookie of `CookieAuthenticator`, by overriding `getCredentialsCookie()`: the cookie is `HttpOnly` only, and nothing changes by default. Issue #1853.
     - `CookieAuthenticator` can encrypt its credentials cookie with `AES/GCM/NoPadding`, which detects any alteration of it, unlike the default `AES`: select it with `setEncryptAlgorithm("AES/GCM/NoPadding")`. The default does not change. The secret key must have at least 16 bytes, the cookies issued before are then rejected, and all the servers sharing the cookie must run this version. Issue #1844.
     - `CookieAuthenticator` can ignore a credentials cookie issued longer ago than `maxCookieAge`, where only the browser knew the age: enable it with `setCookieAgeChecked(true)`. It is an idle timeout, as the cookie is issued again on each authenticated request, and it is only reliable with `AES/GCM/NoPadding`. The default does not change. Issue #1848.
     - Documented that `new Tag()` and `new Tag(String)` create a weak entity tag, which is written as `W/"value"` and never matches an `If-Match` or `If-Range` condition: use `new Tag(value, false)` for a strong tag. The behaviour is unchanged. Issue #1694.
