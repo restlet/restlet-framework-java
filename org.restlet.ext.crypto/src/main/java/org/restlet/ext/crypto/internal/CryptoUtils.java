@@ -18,10 +18,25 @@ import org.restlet.ext.crypto.DigestUtils;
 /**
  * Simple usage of standard cipher features from JRE.
  *
+ * <p>Every algorithm name is passed as is to the JCA, with the secret key as the key: the encrypted
+ * bytes then have no integrity protection. The exception is {@link #AES_GCM}, which selects an
+ * authenticated encryption in a format specific to Restlet.
+ *
  * @author Remi Dewitte &lt;remi@gide.net&gt;
  * @author Jerome Louvel
  */
 public final class CryptoUtils {
+
+    /**
+     * The name of the authenticated encryption: AES/GCM, which detects any alteration of the
+     * encrypted value. Unlike the other algorithms, which are passed as is to the JCA, it selects
+     * an encryption specific to Restlet, implemented by {@code CredentialsCipher}: the result is
+     * made of a version, a random salt, a random nonce, then the content and its authentication
+     * tag, and each value is encrypted with its own key, derived from the secret key. It can
+     * therefore not be read with a plain JCA AES/GCM cipher and the secret key. The secret key must
+     * have at least 16 bytes.
+     */
+    public static final String AES_GCM = "AES/GCM/NoPadding";
 
     /**
      * Creates a cipher for a given algorithm and secret.
@@ -43,7 +58,7 @@ public final class CryptoUtils {
     /**
      * Decrypts a bytes array.
      *
-     * @param algo The cryptographic algorithm.
+     * @param algo The cryptographic algorithm, passed as is to the JCA except {@link #AES_GCM}.
      * @param secretKey The cryptographic secret key.
      * @param encrypted The encrypted bytes.
      * @return The decrypted content string.
@@ -51,6 +66,10 @@ public final class CryptoUtils {
      */
     public static String decrypt(String algo, byte[] secretKey, byte[] encrypted)
             throws GeneralSecurityException {
+        if (AES_GCM.equalsIgnoreCase(algo)) {
+            return CredentialsCipher.decrypt(secretKey, encrypted);
+        }
+
         byte[] original = doFinal(algo, secretKey, Cipher.DECRYPT_MODE, encrypted);
         return new String(original, StandardCharsets.UTF_8);
     }
@@ -58,7 +77,7 @@ public final class CryptoUtils {
     /**
      * Decrypts a bytes array.
      *
-     * @param algo The cryptographic algorithm.
+     * @param algo The cryptographic algorithm, passed as is to the JCA except {@link #AES_GCM}.
      * @param base64Secret The cryptographic secret key, encoded as a Base64 string.
      * @param encrypted The encrypted bytes.
      * @return The decrypted content string.
@@ -88,7 +107,7 @@ public final class CryptoUtils {
     /**
      * Encrypts a content string.
      *
-     * @param algo The cryptographic algorithm.
+     * @param algo The cryptographic algorithm, passed as is to the JCA except {@link #AES_GCM}.
      * @param secretKey The cryptographic secret key.
      * @param content The content string to encrypt.
      * @return The encrypted bytes.
@@ -96,6 +115,10 @@ public final class CryptoUtils {
      */
     public static byte[] encrypt(String algo, byte[] secretKey, String content)
             throws GeneralSecurityException {
+        if (AES_GCM.equalsIgnoreCase(algo)) {
+            return CredentialsCipher.encrypt(secretKey, content);
+        }
+
         return doFinal(
                 algo, secretKey, Cipher.ENCRYPT_MODE, content.getBytes(StandardCharsets.UTF_8));
     }
@@ -103,7 +126,7 @@ public final class CryptoUtils {
     /**
      * Encrypts a content string.
      *
-     * @param algo The cryptographic algorithm.
+     * @param algo The cryptographic algorithm, passed as is to the JCA except {@link #AES_GCM}.
      * @param base64Secret The cryptographic secret, encoded as a Base64 string.
      * @param content The content string to encrypt.
      * @return The encrypted bytes.
