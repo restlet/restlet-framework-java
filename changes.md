@@ -35,6 +35,9 @@ Changes log
           `capabilities.resources` of `server/discover`, where its documentation says the field is
           left out. It is now left out (#1806).
     - Enhancements
+        - `CookieAuthenticator` ignores a credentials cookie issued longer ago than `maxCookieAge`
+          (when it is greater than 0), where only the browser knew the age. As the cookie is issued
+          again on each authenticated request, it is an idle timeout (#1848).
         - The Netty HTTPS server chooses its certificate by the host name that the client requests
           with the TLS "server name indication" extension (SNI), so several virtual hosts can
           share one HTTPS port with their own certificates (#1816). The new
