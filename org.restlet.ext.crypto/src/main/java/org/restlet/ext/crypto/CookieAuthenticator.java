@@ -22,6 +22,7 @@ import org.restlet.data.Form;
 import org.restlet.data.Method;
 import org.restlet.data.Parameter;
 import org.restlet.data.Reference;
+import org.restlet.data.SameSite;
 import org.restlet.ext.crypto.internal.CryptoUtils;
 import org.restlet.security.ChallengeAuthenticator;
 
@@ -53,7 +54,11 @@ import org.restlet.security.ChallengeAuthenticator;
  * eavesdroppers, and to keep the secret key private. <br>
  * <br>
  * By default, the redirection targets are taken from the request without any check, see {@link
- * #attemptRedirect(Request, Response)}.
+ * #attemptRedirect(Request, Response)}.<br>
+ * <br>
+ * The credentials cookie is HttpOnly and has the attribute SameSite=Lax. It is also Secure when the
+ * request is confidential, which is not the case behind a proxy that ends the TLS connection. To
+ * change an attribute, override {@link #getCredentialsCookie(Request, Response)}.
  *
  * @author Remi Dewitte
  * @author Jerome Louvel
@@ -323,6 +328,24 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
      * so the cookie is re-issued, on each authenticated request. This renews its expiration date
      * (sliding expiration).
      *
+     * <p>A new setting is HttpOnly and has the attribute SameSite=Lax. It is also Secure when
+     * {@link Request#isConfidential()} is true: behind a proxy that ends the TLS connection the
+     * request is not confidential, so the attribute is missing. Override this method to change an
+     * attribute, for instance:
+     *
+     * <pre>
+     * &#64;Override
+     * protected CookieSetting getCredentialsCookie(Request request, Response response) {
+     *     CookieSetting cookie = super.getCredentialsCookie(request, response);
+     *     cookie.setSecure(true);
+     *     cookie.setSameSite(SameSite.STRICT);
+     *     return cookie;
+     * }
+     * </pre>
+     *
+     * The same setting is used to delete the cookie at logout, so the attributes set here apply to
+     * both.
+     *
      * @param request The current request.
      * @param response The current response.
      * @return The credentials cookie setting.
@@ -333,6 +356,8 @@ public class CookieAuthenticator extends ChallengeAuthenticator {
         if (credentialsCookie == null) {
             credentialsCookie = new CookieSetting(getCookieName(), null);
             credentialsCookie.setAccessRestricted(true);
+            credentialsCookie.setSecure(request.isConfidential());
+            credentialsCookie.setSameSite(SameSite.LAX);
 
             if (request.getRootRef() != null) {
                 String p = request.getRootRef().getPath();

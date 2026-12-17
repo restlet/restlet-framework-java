@@ -35,6 +35,9 @@ Changes log
           `capabilities.resources` of `server/discover`, where its documentation says the field is
           left out. It is now left out (#1806).
     - Enhancements
+        - The credentials cookie of `CookieAuthenticator` is now `Secure` when the request is
+          confidential, and has the attribute `SameSite=Lax`. The Javadoc of `getCredentialsCookie()`
+          shows how to change an attribute (#1853).
         - `CookieAuthenticator` ignores a credentials cookie issued longer ago than `maxCookieAge`
           (when it is greater than 0), where only the browser knew the age. As the cookie is issued
           again on each authenticated request, it is an idle timeout (#1848).
