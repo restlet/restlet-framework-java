@@ -14,6 +14,11 @@ Changes log
           with the cookie of another user, that user stayed logged in and the password of the form
           was not checked. The form now wins on a login request, and an unreadable cookie no longer
           erases the credentials of the request (#1840).
+        - The Netty HTTP/2 server leaked the request body frames that arrived after a
+          call stopped reading its body and before the call ended, such as the frame that ends a
+          gRPC client stream: the stream channel waits for its queued frames to be read before it
+          closes, so neither was ever released. The server now reads and releases the rest of the
+          body once the call ends (#1824).
         - The Netty HTTP/1.1 server stopped reading a keep-alive connection when it answered an
           upgrade request, such as one carrying the `Upgrade: h2c` header that Java's `HttpClient`
           sends on each request of a cleartext connection, before its body was fully received, for
