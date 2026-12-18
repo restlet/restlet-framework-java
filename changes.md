@@ -14,6 +14,12 @@ Changes log
           with the cookie of another user, that user stayed logged in and the password of the form
           was not checked. The form now wins on a login request, and an unreadable cookie no longer
           erases the credentials of the request (#1840).
+        - The experimental Netty HTTP/3 server left a request stream open when it answered before
+          reading the whole request body, for example when the call stopped reading it: the stream
+          kept one of the 100 streams that a client may open on a connection, so a connection that
+          served 100 such requests could open no more. The server now asks the client to stop
+          sending the rest of the body (`STOP_SENDING` with `H3_NO_ERROR`, RFC 9114, section
+          4.1.2) once the response is complete, as it resets such an HTTP/2 stream (#1824).
         - The Netty HTTP/2 server leaked the request body frames that arrived after a
           call stopped reading its body and before the call ended, such as the frame that ends a
           gRPC client stream: the stream channel waits for its queued frames to be read before it
