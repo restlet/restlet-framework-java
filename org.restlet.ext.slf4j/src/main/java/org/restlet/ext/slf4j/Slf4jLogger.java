@@ -8,6 +8,8 @@
  */
 package org.restlet.ext.slf4j;
 
+import java.text.MessageFormat;
+import java.util.Arrays;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -16,6 +18,12 @@ import org.slf4j.spi.LocationAwareLogger;
 /**
  * JULI logger that efficiently wraps a SLF4J logger. It prevents the creation of intermediary
  * {@link LogRecord} objects in favor of direct calls to the SLF4J API.
+ *
+ * <p>A message logged with parameters is formatted the way {@link
+ * java.util.logging.Formatter#formatMessage(LogRecord)} does: when its pattern holds a {@code
+ * {0}}-style placeholder, {@link MessageFormat} fills it in before the message reaches SLF4J. A
+ * pattern without such a placeholder, for example one with SLF4J {@code {}} placeholders, is passed
+ * to SLF4J with its parameters unchanged.
  *
  * @author Jerome Louvel
  */
@@ -186,10 +194,33 @@ public class Slf4jLogger extends Logger {
             return;
         }
 
+        if (hasMessageFormatPlaceholder(msg, params)) {
+            if (!isLoggable(level)) {
+                return;
+            }
+
+            msg = formatMessage(msg, params);
+            params = null;
+        } else if (params != null && params.length == 0) {
+            params = null;
+        }
+
         org.slf4j.Logger slf4j = getSlf4jLogger();
 
         if (slf4j instanceof LocationAwareLogger locationAware) {
             locationAware.log(null, getCallerBoundary(), slf4jLevel, msg, params, thrown);
+        } else if (thrown != null && params != null) {
+            // SLF4J takes a throwable given as the last argument as the one to log
+            Object[] args = Arrays.copyOf(params, params.length + 1);
+            args[params.length] = thrown;
+
+            switch (slf4jLevel) {
+                case LocationAwareLogger.TRACE_INT -> slf4j.trace(msg, args);
+                case LocationAwareLogger.DEBUG_INT -> slf4j.debug(msg, args);
+                case LocationAwareLogger.INFO_INT -> slf4j.info(msg, args);
+                case LocationAwareLogger.WARN_INT -> slf4j.warn(msg, args);
+                default -> slf4j.error(msg, args);
+            }
         } else if (thrown != null) {
             switch (slf4jLevel) {
                 case LocationAwareLogger.TRACE_INT -> slf4j.trace(msg, thrown);
@@ -218,6 +249,52 @@ public class Slf4jLogger extends Logger {
     }
 
     /**
+     * Indicates if a message must be formatted with {@link MessageFormat}: it has parameters and
+     * its pattern holds a <code>{</code> followed by a digit, as tested by {@link
+     * java.util.logging.Formatter#formatMessage(LogRecord)}.
+     *
+     * @param msg The message pattern.
+     * @param params The optional message parameters.
+     * @return True if the message must be formatted with {@link MessageFormat}.
+     */
+    private static boolean hasMessageFormatPlaceholder(String msg, Object[] params) {
+        if (msg == null || params == null || params.length == 0) {
+            return false;
+        }
+
+        int fence = msg.length() - 1;
+
+        for (int index = msg.indexOf('{');
+                index >= 0 && index < fence;
+                index = msg.indexOf('{', index + 1)) {
+            char next = msg.charAt(index + 1);
+
+            if (next >= '0' && next <= '9') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Formats a message pattern with its parameters using {@link MessageFormat}. A pattern that
+     * {@link MessageFormat} rejects is returned unchanged, as {@link
+     * java.util.logging.Formatter#formatMessage(LogRecord)} does.
+     *
+     * @param msg The message pattern.
+     * @param params The message parameters.
+     * @return The formatted message.
+     */
+    private static String formatMessage(String msg, Object[] params) {
+        try {
+            return MessageFormat.format(msg, params);
+        } catch (IllegalArgumentException e) {
+            return msg;
+        }
+    }
+
+    /**
      * Returns the fully qualified name of the class after which the caller is searched in the stack
      * trace. Subclasses that add their own logging methods should override it.
      *
@@ -234,13 +311,7 @@ public class Slf4jLogger extends Logger {
         Object[] params = logRecord.getParameters();
         Throwable thrown = logRecord.getThrown();
 
-        if (thrown != null) {
-            log(level, msg, thrown);
-        } else if (params != null) {
-            log(level, msg, params);
-        } else {
-            log(level, msg);
-        }
+        doLog(level, msg, params, thrown);
     }
 
     /**

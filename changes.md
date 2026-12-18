@@ -34,6 +34,13 @@ Changes log
           `McpServerAdapter.setResourceSubscriptions(false)` advertised `"subscribe": false` in
           `capabilities.resources` of `server/discover`, where its documentation says the field is
           left out. It is now left out (#1806).
+        - The SLF4J extension logged a `java.util.logging` message with parameters, such as
+          `logger.log(Level.FINE, "Value {0}", value)`, with its `{0}` placeholders left as written,
+          because SLF4J only fills in `{}` placeholders. `Slf4jLogger` now formats such a message
+          with `MessageFormat`, as `java.util.logging.Formatter` does, before it reaches SLF4J. A
+          message without a `{0}`-style placeholder is passed to SLF4J with its parameters, as
+          before. A `LogRecord` with both parameters and a throwable no longer loses its parameters
+          (#1822).
     - Enhancements
         - The credentials cookie of `CookieAuthenticator` is now `Secure` when the request is
           confidential, and has the attribute `SameSite=Lax`. The Javadoc of `getCredentialsCookie()`
