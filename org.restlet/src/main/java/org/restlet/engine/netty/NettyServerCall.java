@@ -990,16 +990,26 @@ class NettyServerCall {
      * requests could not send their bodies. The reset waits for the terminal write, so that it
      * can't cut off response data still held by flow control.
      *
+     * <p>An HTTP/3 stream stops reading the request instead, which asks the client to stop sending
+     * it with H3_NO_ERROR (RFC 9114, section 4.1.2): a stream whose request is never read to its
+     * end would never close, and would hold one of the streams that the client may open on the
+     * connection (#1824).
+     *
      * @param end The terminal write of the response.
      */
     private void resetIfRequestUnfinished(ChannelFuture end) {
-        if (kind != StreamKind.HTTP2 || requestBody.isFullyReceived()) {
+        if ((kind != StreamKind.HTTP2 && kind != StreamKind.HTTP3)
+                || requestBody.isFullyReceived()) {
             return;
         }
         end.addListener(
                 f -> {
                     if (f.isSuccess() && !requestBody.isFullyReceived() && channel.isActive()) {
-                        channel.writeAndFlush(new DefaultHttp2ResetFrame(Http2Error.NO_ERROR));
+                        if (kind == StreamKind.HTTP2) {
+                            channel.writeAndFlush(new DefaultHttp2ResetFrame(Http2Error.NO_ERROR));
+                        } else {
+                            Http3Support.stopReading(channel);
+                        }
                     }
                 });
     }

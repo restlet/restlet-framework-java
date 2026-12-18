@@ -19,6 +19,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.nio.NioDatagramChannel;
 import io.netty.handler.codec.http3.Http3;
 import io.netty.handler.codec.http3.Http3ClientConnectionHandler;
+import io.netty.handler.codec.http3.Http3ErrorCode;
 import io.netty.handler.codec.http3.Http3FrameToHttpObjectCodec;
 import io.netty.handler.codec.http3.Http3RequestStreamInitializer;
 import io.netty.handler.codec.http3.Http3ServerConnectionHandler;
@@ -370,6 +371,19 @@ final class Http3Support {
             } else {
                 ctx.fireExceptionCaught(cause);
             }
+        }
+    }
+
+    /**
+     * Stops reading a request stream whose response is complete, which asks the client to stop
+     * sending the request with H3_NO_ERROR (RFC 9114, section 4.1.2), and discards what is left of
+     * it.
+     *
+     * @param stream The request stream.
+     */
+    static void stopReading(Channel stream) {
+        if (stream instanceof QuicStreamChannel quicStream) {
+            quicStream.shutdownInput(Http3ErrorCode.H3_NO_ERROR.code());
         }
     }
 
