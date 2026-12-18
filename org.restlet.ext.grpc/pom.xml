@@ -83,4 +83,19 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <!-- Keeps the whole path of a leaked buffer in the leak reports, which
+                             Netty reads once, when its leak detector loads. -->
+                        <io.netty.leakDetection.targetRecords>64</io.netty.leakDetection.targetRecords>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
