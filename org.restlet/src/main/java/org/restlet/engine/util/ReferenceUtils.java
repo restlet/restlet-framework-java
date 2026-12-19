@@ -82,12 +82,12 @@ public class ReferenceUtils {
             return originalRef;
         }
 
-        String value = headers.getFirstValue(HeaderConstants.HEADER_X_FORWARDED_PORT);
+        String value = headers.getFirstValue(HeaderConstants.HEADER_X_FORWARDED_PORT, true);
         if (value != null) {
             originalRef.setHostPort(Integer.parseInt(value));
         }
 
-        value = headers.getFirstValue(HeaderConstants.HEADER_X_FORWARDED_PROTO);
+        value = headers.getFirstValue(HeaderConstants.HEADER_X_FORWARDED_PROTO, true);
         if (value != null) {
             originalRef.setScheme(value);
         }
