@@ -528,15 +528,15 @@ public class HeaderUtils {
             for (Header param : additionalHeaders) {
                 String name = param.getName();
 
-                if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
+                if (STANDARD_HEADERS.contains(name)) {
+                    replaceStandardHeader(existingHeaders, param, replaced);
+                } else if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
                     Context.getCurrentLogger()
                             .log(
                                     WARNING,
                                     "Addition of the standard header \"{0}\" is discouraged as a future version of the Restlet API will directly support it.",
                                     name);
                     existingHeaders.add(param);
-                } else if (STANDARD_HEADERS.contains(name)) {
-                    replaceStandardHeader(existingHeaders, param, replaced);
                 } else {
                     existingHeaders.add(param);
                 }
