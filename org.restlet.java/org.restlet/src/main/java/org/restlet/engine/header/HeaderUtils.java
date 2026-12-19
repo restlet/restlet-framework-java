@@ -133,27 +133,61 @@ public class HeaderUtils {
 	}
 
 	/**
-	 * Adds extension headers if they are non-standard headers.
+	 * Adds the headers set through {@link Message#getHeaders()}. A header whose
+	 * name is mapped by the Restlet API replaces the values already written for
+	 * that name, whatever the name, when the system property
+	 * {@value #RAW_HEADERS_PRECEDENCE_PROPERTY} is true. Otherwise, such a
+	 * header is ignored with a warning.
 	 * 
 	 * @param existingHeaders   The headers to update.
 	 * @param additionalHeaders The headers to add.
 	 */
 	public static void addExtensionHeaders(Series<Header> existingHeaders, Series<Header> additionalHeaders) {
 		if (additionalHeaders != null) {
+			boolean precedence = isRawHeadersPrecedence();
+			Set<String> replaced = new HashSet<String>();
+
 			for (Header param : additionalHeaders) {
-				if (STANDARD_HEADERS.contains(param.getName())) {
-					// Standard headers that can't be overridden
-					Context.getCurrentLogger().warning("Addition of the standard header \"" + param.getName()
-							+ "\" is not allowed. Please use the equivalent property in the Restlet API.");
-				} else if (UNSUPPORTED_STANDARD_HEADERS.contains(param.getName())) {
+				if (UNSUPPORTED_STANDARD_HEADERS.contains(param.getName())) {
 					Context.getCurrentLogger().warning("Addition of the standard header \"" + param.getName()
 							+ "\" is discouraged as a future version of the Restlet API will directly support it.");
 					existingHeaders.add(param);
+				} else if (STANDARD_HEADERS.contains(param.getName())) {
+					if (precedence) {
+						// The header set by the user wins over the one of the Restlet API
+						if (replaced.add(param.getName().toLowerCase(Locale.ROOT))
+								&& existingHeaders.removeAll(param.getName(), true)) {
+							Context.getCurrentLogger().log(Level.FINE,
+									"The header \"{0}\" set with getHeaders() replaces the one of the Restlet API.",
+									param.getName());
+						}
+
+						existingHeaders.add(param);
+					} else {
+						Context.getCurrentLogger().warning("Addition of the standard header \"" + param.getName()
+								+ "\" is not allowed. Please use the equivalent property in the Restlet API.");
+					}
 				} else {
 					existingHeaders.add(param);
 				}
 			}
 		}
+	}
+
+	/**
+	 * Name of the system property that makes the headers set through
+	 * {@link Message#getHeaders()} take precedence over the ones of the Restlet
+	 * API. Off by default in this version.
+	 */
+	public static final String RAW_HEADERS_PRECEDENCE_PROPERTY = "org.restlet.engine.header.rawHeadersPrecedence";
+
+	private static boolean isRawHeadersPrecedence() {
+		return Boolean.getBoolean(RAW_HEADERS_PRECEDENCE_PROPERTY);
+	}
+
+	/** Indicates if a header was set through getHeaders(), whatever the case of its name. */
+	private static boolean hasUserHeader(Message message, String name) {
+		return isRawHeadersPrecedence() && message.getHeaders().getFirst(name, true) != null;
 	}
 
 	/**
@@ -351,7 +385,7 @@ public class HeaderUtils {
 		// the AWS challenge scheme requires access to all HTTP headers
 		ChallengeResponse challengeResponse = request.getChallengeResponse();
 
-		if (challengeResponse != null) {
+		if (challengeResponse != null && !hasUserHeader(request, HEADER_AUTHORIZATION)) {
 			String authHeader = org.restlet.engine.security.AuthenticatorUtils.formatResponse(challengeResponse,
 					request, headers);
 
@@ -362,7 +396,7 @@ public class HeaderUtils {
 
 		ChallengeResponse proxyChallengeResponse = request.getProxyChallengeResponse();
 
-		if (proxyChallengeResponse != null) {
+		if (proxyChallengeResponse != null && !hasUserHeader(request, HEADER_PROXY_AUTHORIZATION)) {
 			String authHeader = org.restlet.engine.security.AuthenticatorUtils.formatResponse(proxyChallengeResponse,
 					request, headers);
 

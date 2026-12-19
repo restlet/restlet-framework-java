@@ -228,10 +228,23 @@ public abstract class Message {
 	}
 
 	/**
-	 * Returns the series of lower-level HTTP headers. Please not that this method
-	 * should rarely be used as most HTTP headers are already surfaced by the
-	 * Restlet API. The result series can be used to deal with HTTP extension
-	 * headers.
+	 * Returns the series of lower-level HTTP headers. Please note that this
+	 * method should rarely be used as most HTTP headers are already surfaced by
+	 * the Restlet API, which is typed and preferable. The result series can be
+	 * used to deal with HTTP extension headers.
+	 * <p>
+	 * When the system property
+	 * {@code org.restlet.engine.header.rawHeadersPrecedence} is {@code true}, a
+	 * header added to this series takes precedence, when the message is sent,
+	 * over the one that the Restlet API would write for the same name, whatever
+	 * the name: the value of the Restlet API is replaced, with a FINE log. It is
+	 * up to you to keep it consistent with the rest of the message, and the
+	 * connector remains in charge of what its transport requires. By default,
+	 * such a header is ignored with a warning.
+	 * <p>
+	 * Use {@link Series#getFirstValue(String, boolean)} to read a header of a
+	 * received message, as {@link Series#getFirstValue(String)} is
+	 * case-sensitive.
 	 * 
 	 * @return The HTTP headers.
 	 */
