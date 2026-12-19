@@ -15,6 +15,9 @@ Changes log
           which must have at least 16 bytes. Cookies of the former format are rejected, unless
           `setEncryptAlgorithm("AES")` selects the former algorithm.
     - Bugs fixed
+        - `Request.getOriginalRef()` now honours the `X-Forwarded-Proto` and `X-Forwarded-Port`
+          headers whatever the case of their names (for example `x-forwarded-proto`, as sent over
+          HTTP/2), as the other headers already are (#1261).
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
           (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
           the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list
