@@ -275,9 +275,7 @@ public class Request extends Message {
 
 		this.setOnSent(request.getOnSent());
 
-		for (Warning o : request.getWarnings()) {
-			getWarnings().add(o);
-		}
+		copyWarnings(request);
 
 		this.setDate(request.getDate());
 	}
@@ -912,4 +910,13 @@ public class Request extends Message {
 								+ ((getProtocol().getVersion() == null) ? "" : "/" + getProtocol().getVersion())));
 	}
 
+	/**
+	 * Copies the obsolete warnings (RFC 9111, section 5.5), still supported.
+	 */
+	@SuppressWarnings("deprecation")
+	private void copyWarnings(Request request) {
+		for (Warning o : request.getWarnings()) {
+			getWarnings().add(o);
+		}
+	}
 }

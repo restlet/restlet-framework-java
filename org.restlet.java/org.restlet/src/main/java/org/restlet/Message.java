@@ -57,6 +57,7 @@ public abstract class Message {
 	private volatile List<RecipientInfo> recipientsInfo;
 
 	/** The additional warnings information. */
+	@SuppressWarnings("deprecation")
 	private volatile List<Warning> warnings;
 
 	/**
@@ -305,7 +306,13 @@ public abstract class Message {
 	 * headers.
 	 * 
 	 * @return The additional warnings information.
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated
 	public List<Warning> getWarnings() {
 		// Lazy initialization with double-check.
 		List<Warning> r = this.warnings;
@@ -458,7 +465,13 @@ public abstract class Message {
 	 * the current list and adds all entries in the parameter list.
 	 * 
 	 * @param warnings The warnings.
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated
 	public void setWarnings(List<Warning> warnings) {
 		synchronized (getWarnings()) {
 			if (warnings != getWarnings()) {

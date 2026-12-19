@@ -18,7 +18,12 @@ import java.util.List;
  * Warning header writer.
  * 
  * @author Thierry Boileau
+ * 
+ * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It
+ *     is still read and written for compatibility, but it is not supposed to be
+ *     generated any more: use "Age" and "Cache-Control" instead.
  */
+@Deprecated
 public class WarningWriter extends HeaderWriter<Warning> {
 
 	/**
