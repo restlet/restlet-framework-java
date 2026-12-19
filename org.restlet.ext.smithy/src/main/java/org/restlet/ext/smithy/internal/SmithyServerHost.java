@@ -34,10 +34,8 @@ import org.restlet.Response;
 import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
-import org.restlet.util.Series;
 import software.amazon.smithy.java.core.schema.ApiOperation;
 import software.amazon.smithy.java.framework.model.UnknownOperationException;
 import software.amazon.smithy.java.http.api.HttpHeaders;
@@ -59,6 +57,10 @@ import software.amazon.smithy.java.server.core.ServiceProtocolResolutionResult;
  * orchestrator, and writes the SDK response, within the adapter's limits.
  */
 public final class SmithyServerHost implements AutoCloseable {
+
+    private static final String CONTENT_TYPE = "content-type";
+
+    private static final String CONTENT_ENCODING = "content-encoding";
     private final String preparedKey = SmithyServerHost.class.getName() + "@" + hashCode();
     private final ProtocolResolver resolver;
     private final List<Handler> handlers;
@@ -121,8 +123,8 @@ public final class SmithyServerHost implements AutoCloseable {
             headers.addHeader(header.getName(), header.getValue());
         }
         Representation entity = request.getEntity();
-        if (entity != null && entity.getMediaType() != null && !headers.hasHeader("content-type")) {
-            headers.addHeader("content-type", entity.getMediaType().toString());
+        if (entity != null && entity.getMediaType() != null && !headers.hasHeader(CONTENT_TYPE)) {
+            headers.addHeader(CONTENT_TYPE, entity.getMediaType().toString());
         }
         Prepared prepared;
         try {
@@ -332,9 +334,23 @@ public final class SmithyServerHost implements AutoCloseable {
     private static void write(HttpJob job, Response response, Exchange exchange) {
         var smithyResponse = job.response();
         response.setStatus(Status.valueOf(smithyResponse.getStatusCode()));
-        var raw = new Series<Header>(Header.class);
-        smithyResponse.headers().forEachEntry(raw::add);
-        response.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS, raw);
+        // The body decides of the type and of the encoding of the entity, the connector of the
+        // framing: the other headers are written as serialized.
+        smithyResponse
+                .headers()
+                .forEachEntry(
+                        (name, value) -> {
+                            if (CONTENT_TYPE.equalsIgnoreCase(name)
+                                    || CONTENT_ENCODING.equalsIgnoreCase(name)) {
+                                org.restlet.Context.getCurrentLogger()
+                                        .log(
+                                                java.util.logging.Level.FINE,
+                                                "The header \"{0}\" of the Smithy response is not written: the body decides of it.",
+                                                name);
+                            } else {
+                                response.getHeaders().add(name, value);
+                            }
+                        });
         DataStream body = smithyResponse.getSerializedValue();
         if (body == null || body.contentLength() == 0) {
             close(body);

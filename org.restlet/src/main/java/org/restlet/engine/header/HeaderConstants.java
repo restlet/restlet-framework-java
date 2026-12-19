@@ -209,27 +209,6 @@ public final class HeaderConstants {
     public static final String ATTRIBUTE_VERSION = "org.restlet.http.version";
 
     /**
-     * Response attribute holding a {@code Series<Header>} that server connectors supporting it
-     * write as-is, each name replacing the values produced from the Restlet API. Headers defining
-     * the message framing, such as Content-Type, Content-Length or Connection, are ignored. Unlike
-     * {@link org.restlet.Message#getHeaders()}, it may carry standard headers, for protocols
-     * relaying headers they don't interpret.
-     */
-    public static final String ATTRIBUTE_RAW_RESPONSE_HEADERS =
-            "org.restlet.http.rawResponseHeaders";
-
-    /**
-     * Request attribute holding a {@code Series<Header>} that client connectors supporting it write
-     * as-is, each name replacing the values produced from the Restlet API or the connector
-     * configuration, such as its {@code userAgentField} parameter. A Host header is written as-is,
-     * explicit default port included, while the connection still goes to the resource reference.
-     * Headers defining the connection or the message length, such as Content-Length or Connection,
-     * are ignored. Unlike {@link org.restlet.Message#getHeaders()}, it may carry standard headers,
-     * for SDKs that serialize and sign their own requests.
-     */
-    public static final String ATTRIBUTE_RAW_REQUEST_HEADERS = "org.restlet.http.rawRequestHeaders";
-
-    /**
      * Boolean request attribute. When true, client connectors supporting it return the response as
      * soon as its head is received, without first reading ahead to tell whether its body is empty:
      * the response entity may then be an empty stream rather than null. HTTP/2 and HTTP/3 responses
