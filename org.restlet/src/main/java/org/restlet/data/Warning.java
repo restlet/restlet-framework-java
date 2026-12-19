@@ -18,7 +18,11 @@ import java.util.Date;
  * Note that when used with HTTP connectors, this class maps to the "Warning" header.
  *
  * @author Jerome Louvel
+ * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+ *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+ *     "Cache-Control" instead.
  */
+@Deprecated(since = "2.7.1")
 public class Warning {
 
     /** The agent. Typically, a caching agent. */
