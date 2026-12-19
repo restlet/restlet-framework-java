@@ -530,10 +530,10 @@ public class HeaderUtils {
 
                 if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
                     Context.getCurrentLogger()
-                            .warning(
-                                    "Addition of the standard header \""
-                                            + name
-                                            + "\" is discouraged as a future version of the Restlet API will directly support it.");
+                            .log(
+                                    WARNING,
+                                    "Addition of the standard header \"{0}\" is discouraged as a future version of the Restlet API will directly support it.",
+                                    name);
                     existingHeaders.add(param);
                 } else if (STANDARD_HEADERS.contains(name)) {
                     replaceStandardHeader(existingHeaders, param, replaced);
