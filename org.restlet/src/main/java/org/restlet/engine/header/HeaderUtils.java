@@ -550,14 +550,7 @@ public class HeaderUtils {
             for (Header param : additionalHeaders) {
                 String name = param.getName();
 
-                if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
-                    Context.getCurrentLogger()
-                            .log(
-                                    WARNING,
-                                    "Addition of the standard header \"{0}\" is discouraged as a future version of the Restlet API will directly support it.",
-                                    name);
-                    existingHeaders.add(param);
-                } else if (STANDARD_HEADERS.contains(name)) {
+                if (STANDARD_HEADERS.contains(name)) {
                     if (precedence) {
                         replaceStandardHeader(existingHeaders, param, replaced);
                     } else {
@@ -568,6 +561,13 @@ public class HeaderUtils {
                                         "Addition of the standard header \"{0}\" is not allowed. Please use the equivalent property in the Restlet API.",
                                         name);
                     }
+                } else if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
+                    Context.getCurrentLogger()
+                            .log(
+                                    WARNING,
+                                    "Addition of the standard header \"{0}\" is discouraged as a future version of the Restlet API will directly support it.",
+                                    name);
+                    existingHeaders.add(param);
                 } else {
                     existingHeaders.add(param);
                 }
