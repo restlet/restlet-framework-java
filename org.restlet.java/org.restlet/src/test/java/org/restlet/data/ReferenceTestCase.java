@@ -210,6 +210,26 @@ public class ReferenceTestCase {
         assertEquals(originalRef.getHostPort(), 123);
     }
 
+    /** Header names are case-insensitive: HTTP/2 sends them in lower case. */
+    @Test
+    public void testOriginalRefWithForwardedHeadersInAnyCase() {
+        String[][] names = { { "x-forwarded-proto", "x-forwarded-port" },
+                { "X-FORWARDED-PROTO", "X-FORWARDED-PORT" },
+                { "X-forwarded-Proto", "X-forwarded-Port" } };
+
+        for (String[] pair : names) {
+            Reference ref = new Reference("http://localhost/test");
+            Series<Header> headers = new Series<>(Header.class);
+            headers.add(pair[0], "https");
+            headers.add(pair[1], "8443");
+
+            Reference originalRef = ReferenceUtils.getOriginalRef(ref, headers);
+            assertEquals(Protocol.HTTPS, originalRef.getSchemeProtocol(),
+                    pair[0]);
+            assertEquals(8443, originalRef.getHostPort(), pair[1]);
+        }
+    }
+
     /**
      * Test the computation of parent references, for absolute and relative
      * URIs.
