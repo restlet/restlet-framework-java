@@ -9,6 +9,7 @@
 package org.restlet.engine.header;
 
 import static java.lang.Boolean.parseBoolean;
+import static java.util.logging.Level.FINE;
 import static java.util.logging.Level.WARNING;
 import static org.restlet.data.Digest.ALGORITHM_MD5;
 import static org.restlet.data.Disposition.TYPE_NONE;
@@ -86,6 +87,8 @@ import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
@@ -511,7 +514,8 @@ public class HeaderUtils {
     }
 
     /**
-     * Adds extension headers if they are non-standard headers.
+     * Adds the headers set through {@link Message#getHeaders()}. A header whose name is mapped by
+     * the Restlet API replaces the values already written for that name, whatever the name.
      *
      * @param existingHeaders The headers to update.
      * @param additionalHeaders The headers to add.
@@ -519,26 +523,48 @@ public class HeaderUtils {
     public static void addUserExtensionHeaders(
             Series<Header> existingHeaders, Series<Header> additionalHeaders) {
         if (additionalHeaders != null) {
+            Set<String> replaced = new HashSet<>();
+
             for (Header param : additionalHeaders) {
-                if (STANDARD_HEADERS.contains(param.getName())) {
-                    // Standard headers that can't be overridden
+                String name = param.getName();
+
+                if (STANDARD_HEADERS.contains(name)) {
+                    replaceStandardHeader(existingHeaders, param, replaced);
+                } else if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
                     Context.getCurrentLogger()
-                            .warning(
-                                    "Addition of the standard header \""
-                                            + param.getName()
-                                            + "\" is not allowed. Please use the equivalent property in the Restlet API.");
-                } else if (UNSUPPORTED_STANDARD_HEADERS.contains(param.getName())) {
-                    Context.getCurrentLogger()
-                            .warning(
-                                    "Addition of the standard header \""
-                                            + param.getName()
-                                            + "\" is discouraged as a future version of the Restlet API will directly support it.");
+                            .log(
+                                    WARNING,
+                                    "Addition of the standard header \"{0}\" is discouraged as a future version of the Restlet API will directly support it.",
+                                    name);
                     existingHeaders.add(param);
                 } else {
                     existingHeaders.add(param);
                 }
             }
         }
+    }
+
+    /** The first value of a name replaces the values already written for it. */
+    private static void replaceStandardHeader(
+            Series<Header> existingHeaders, Header header, Set<String> replaced) {
+        if (replaced.add(header.getName().toLowerCase(Locale.ROOT))
+                && existingHeaders.removeAll(header.getName(), true)) {
+            Context.getCurrentLogger()
+                    .log(
+                            FINE,
+                            "The header \"{0}\" set with getHeaders() replaces the one of the Restlet API.",
+                            header.getName());
+        }
+
+        existingHeaders.add(header);
+    }
+
+    /**
+     * Indicates if a header was set through {@link Message#getHeaders()}, whatever the case of its
+     * name.
+     */
+    private static boolean hasUserHeader(Message message, String name) {
+        return message.getHeaders().getFirst(name, true) != null;
     }
 
     /**
@@ -684,7 +710,7 @@ public class HeaderUtils {
             final Request request, final Series<Header> headers) {
         ChallengeResponse challengeResponse = request.getChallengeResponse();
 
-        if (challengeResponse != null) {
+        if (challengeResponse != null && !hasUserHeader(request, HEADER_AUTHORIZATION)) {
             String authHeader =
                     AuthenticatorUtils.formatResponse(challengeResponse, request, headers);
 
@@ -695,7 +721,7 @@ public class HeaderUtils {
 
         ChallengeResponse proxyChallengeResponse = request.getProxyChallengeResponse();
 
-        if (proxyChallengeResponse != null) {
+        if (proxyChallengeResponse != null && !hasUserHeader(request, HEADER_PROXY_AUTHORIZATION)) {
             String authHeader =
                     AuthenticatorUtils.formatResponse(proxyChallengeResponse, request, headers);
 
