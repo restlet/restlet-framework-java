@@ -586,6 +586,7 @@ public class HttpRequest extends Request {
     }
 
     @Override
+    @Deprecated
     public List<Warning> getWarnings() {
         List<Warning> result = super.getWarnings();
         if (!warningsAdded) {
@@ -637,6 +638,7 @@ public class HttpRequest extends Request {
     }
 
     @Override
+    @Deprecated
     public void setWarnings(List<Warning> warnings) {
         super.setWarnings(warnings);
         this.warningsAdded = true;

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.restlet.data.Status;
 import org.restlet.data.Warning;
 
+@SuppressWarnings("deprecation")
 class WarningWriterTestCase {
 
     private static Warning newWarning() {

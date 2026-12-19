@@ -285,8 +285,11 @@ public final class Status {
      *
      * @see <a href= "https://www.rfc-editor.org/rfc/rfc9110.html#name-status-codes">HTTP RFC -
      *     Warning</a>
+     * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+     *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+     *     "Cache-Control" instead.
      */
-    public static final Status INFO_DISCONNECTED_OPERATION = new Status(112);
+    @Deprecated public static final Status INFO_DISCONNECTED_OPERATION = new Status(112);
 
     /**
      * Warning status code, typically returned by a cache, indicating that it heuristically chose a
@@ -294,8 +297,11 @@ public final class Status {
      *
      * @see <a href= "https://www.rfc-editor.org/rfc/rfc9110.html#name-status-codes">HTTP RFC -
      *     Warning</a>
+     * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+     *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+     *     "Cache-Control" instead.
      */
-    public static final Status INFO_HEURISTIC_EXPIRATION = new Status(113);
+    @Deprecated public static final Status INFO_HEURISTIC_EXPIRATION = new Status(113);
 
     /**
      * Warning status code, optionally including arbitrary information to be presented to a human
@@ -303,8 +309,11 @@ public final class Status {
      *
      * @see <a href= "https://www.rfc-editor.org/rfc/rfc9110.html#name-status-codes">HTTP RFC -
      *     Warning</a>
+     * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+     *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+     *     "Cache-Control" instead.
      */
-    public static final Status INFO_MISC_WARNING = new Status(199);
+    @Deprecated public static final Status INFO_MISC_WARNING = new Status(199);
 
     /**
      * Warning status code, typically returned by a cache, indicating that the response is stale
@@ -313,16 +322,22 @@ public final class Status {
      *
      * @see <a href= "https://www.rfc-editor.org/rfc/rfc9110.html#name-status-codes">HTTP RFC -
      *     Warning</a>
+     * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+     *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+     *     "Cache-Control" instead.
      */
-    public static final Status INFO_REVALIDATION_FAILED = new Status(111);
+    @Deprecated public static final Status INFO_REVALIDATION_FAILED = new Status(111);
 
     /**
      * Warning status code, typically returned by a cache, indicating that the response is stale.
      *
      * @see <a href= "https://www.rfc-editor.org/rfc/rfc9110.html#name-status-codes">HTTP RFC -
      *     Warning</a>
+     * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+     *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+     *     "Cache-Control" instead.
      */
-    public static final Status INFO_STALE_RESPONSE = new Status(110);
+    @Deprecated public static final Status INFO_STALE_RESPONSE = new Status(110);
 
     /**
      * The server understands and is willing to comply with the client's request, via the Upgrade
