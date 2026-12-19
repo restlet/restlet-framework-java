@@ -67,6 +67,10 @@ public final class SmithyServerHost implements AutoCloseable {
     /** The index of the operation handler in the SDK's handler chain. */
     private static final int OPERATION_HANDLER = 2;
 
+    private static final String CONTENT_TYPE = "content-type";
+
+    private static final String CONTENT_ENCODING = "content-encoding";
+
     private final String preparedKey = SmithyServerHost.class.getName() + "@" + hashCode();
     private final ProtocolResolver resolver;
     private final List<Handler> handlers;
@@ -133,8 +137,8 @@ public final class SmithyServerHost implements AutoCloseable {
             headers.addHeader(header.getName(), header.getValue());
         }
         Representation entity = request.getEntity();
-        if (entity != null && entity.getMediaType() != null && !headers.hasHeader("content-type")) {
-            headers.addHeader("content-type", entity.getMediaType().toString());
+        if (entity != null && entity.getMediaType() != null && !headers.hasHeader(CONTENT_TYPE)) {
+            headers.addHeader(CONTENT_TYPE, entity.getMediaType().toString());
         }
         Prepared prepared;
         try {
@@ -401,8 +405,8 @@ public final class SmithyServerHost implements AutoCloseable {
                 .headers()
                 .forEachEntry(
                         (name, value) -> {
-                            if ("content-type".equalsIgnoreCase(name)
-                                    || "content-encoding".equalsIgnoreCase(name)) {
+                            if (CONTENT_TYPE.equalsIgnoreCase(name)
+                                    || CONTENT_ENCODING.equalsIgnoreCase(name)) {
                                 org.restlet.Context.getCurrentLogger()
                                         .log(
                                                 java.util.logging.Level.FINE,
