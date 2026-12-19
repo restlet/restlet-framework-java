@@ -450,6 +450,7 @@ class NettyRequest extends Request {
     }
 
     @Override
+    @Deprecated(since = "3.0")
     public List<Warning> getWarnings() {
         List<Warning> result = super.getWarnings();
         if (!warningsAdded) {
@@ -498,6 +499,7 @@ class NettyRequest extends Request {
     }
 
     @Override
+    @Deprecated(since = "3.0")
     public void setWarnings(List<Warning> warnings) {
         super.setWarnings(warnings);
         warningsAdded = true;

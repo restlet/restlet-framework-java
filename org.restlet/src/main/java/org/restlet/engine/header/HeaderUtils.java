@@ -310,9 +310,7 @@ public class HeaderUtils {
                                 HEADER_VIA.toLowerCase(),
                                 (h, r, all) ->
                                         RecipientInfoReader.addValues(h, r.getRecipientsInfo())),
-                        Map.entry(
-                                HEADER_WARNING.toLowerCase(),
-                                (h, r, all) -> WarningReader.addValues(h, r.getWarnings())),
+                        Map.entry(HEADER_WARNING.toLowerCase(), (h, r, all) -> readWarnings(h, r)),
                         Map.entry(
                                 HEADER_CACHE_CONTROL.toLowerCase(),
                                 (h, r, all) ->
@@ -587,6 +585,18 @@ public class HeaderUtils {
 
         addHeader(HEADER_VIA, RecipientInfoWriter.write(message.getRecipientsInfo()), headers);
 
+        addWarningHeader(message, headers);
+    }
+
+    /** Reads the obsolete "Warning" header (RFC 9111, section 5.5), still supported. */
+    @SuppressWarnings("deprecation")
+    private static void readWarnings(Header header, Response response) {
+        WarningReader.addValues(header, response.getWarnings());
+    }
+
+    /** Writes the obsolete "Warning" header (RFC 9111, section 5.5), still supported. */
+    @SuppressWarnings("deprecation")
+    private static void addWarningHeader(Message message, Series<Header> headers) {
         addHeader(HEADER_WARNING, WarningWriter.write(message.getWarnings()), headers);
     }
 
