@@ -44,7 +44,6 @@ import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.engine.connector.StreamResetException;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.util.Series;
@@ -413,7 +412,7 @@ final class RestletClientStream extends AbstractClientStream {
         // Sent as is, so that standard header names such as "authorization" are kept too, except
         // the ones that would change the routing (the authority, the proxy credentials) or the
         // entity.
-        Series<Header> raw = new Series<>(Header.class);
+        Series<Header> raw = call.getHeaders();
         for (int i = 0; i < metadata.length; i += 2) {
             String key = new String(metadata[i], StandardCharsets.US_ASCII);
             if (!key.startsWith(":") && !EXCLUDED_METADATA.contains(key)) {
@@ -424,7 +423,6 @@ final class RestletClientStream extends AbstractClientStream {
         // connector resolves or routes by its host name), and the host header the authority as
         // is, with a default port too, like native clients send it.
         raw.add("host", authority);
-        call.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
         call.getClientInfo().setAgent("restlet-grpc/1.85.1");
         return call;
     }

@@ -66,8 +66,8 @@ import org.restlet.util.Series;
  *
  * <p>Every request header present when the {@code Authorization} header is written is signed,
  * except the hop-by-hop headers, {@code Content-Length} and {@code User-Agent}, which a transport
- * or a proxy may change. A header replaced afterwards, for example through the {@link
- * HeaderConstants#ATTRIBUTE_RAW_REQUEST_HEADERS} attribute, invalidates the signature.
+ * or a proxy may change. The headers set through {@link org.restlet.Message#getHeaders()} are
+ * present, hence signed. A header added or replaced afterwards invalidates the signature.
  *
  * <p>The signed path and query are those the client connector sends: a relative reference is
  * resolved against its base. S3 signs the path as is, decoded (an encoded slash included) then each

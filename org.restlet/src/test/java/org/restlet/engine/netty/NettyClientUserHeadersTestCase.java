@@ -31,11 +31,12 @@ import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
 import org.restlet.engine.connector.HttpClientHelper;
 import org.restlet.engine.connector.HttpServerHelper;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.util.Series;
 
-/** Tests the raw request headers that the Netty client writes as-is. */
-class NettyClientRawRequestHeadersTestCase {
+/**
+ * Tests the request headers set through {@code getHeaders()} that the Netty client writes as-is.
+ */
+class NettyClientUserHeadersTestCase {
     private final AtomicReference<com.sun.net.httpserver.Headers> received =
             new AtomicReference<>();
     private HttpServer peer;
@@ -67,7 +68,7 @@ class NettyClientRawRequestHeadersTestCase {
     }
 
     @Test
-    void rawHeadersReplaceTheRestletOnesExceptFramingHeaders() {
+    void userHeadersReplaceTheRestletOnesExceptFramingHeaders() {
         Request request =
                 new Request(Method.POST, "http://localhost:" + peer.getAddress().getPort() + "/");
         request.setEntity("{}", MediaType.APPLICATION_JSON);
@@ -81,7 +82,7 @@ class NettyClientRawRequestHeadersTestCase {
         raw.add("Content-Length", "999");
         // Signed with its explicit default port, which the Restlet API would drop.
         raw.add("Host", "elsewhere.example:80");
-        request.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
+        request.getHeaders().addAll(raw);
 
         Response response = client.handle(request);
 
@@ -96,9 +97,9 @@ class NettyClientRawRequestHeadersTestCase {
         assertEquals(List.of("elsewhere.example:80"), headers.get("Host"));
     }
 
-    /** Over HTTP/2, a raw Host header gives the request authority. */
+    /** Over HTTP/2, a Host header set through getHeaders() gives the request authority. */
     @Test
-    void rawHostIsTheHttp2Authority() throws Exception {
+    void userHostIsTheHttp2Authority() throws Exception {
         Engine.getInstance().getRegisteredServers().add(new HttpServerHelper(null));
         AtomicReference<String> authority = new AtomicReference<>();
         Context serverContext = new Context();
@@ -124,7 +125,7 @@ class NettyClientRawRequestHeadersTestCase {
                     new Request(Method.GET, "http://localhost:" + server.getActualPort() + "/");
             var raw = new Series<Header>(Header.class);
             raw.add("Host", "elsewhere.example:80");
-            request.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
+            request.getHeaders().addAll(raw);
             assertTrue(http2.handle(request).getStatus().isSuccess());
             assertEquals("elsewhere.example:80", authority.get());
         } finally {
@@ -133,9 +134,12 @@ class NettyClientRawRequestHeadersTestCase {
         }
     }
 
-    /** A raw User-Agent also replaces the one set by the client's userAgentField parameter. */
+    /**
+     * A User-Agent set through getHeaders() also replaces the one set by the client's
+     * userAgentField parameter.
+     */
     @Test
-    void rawUserAgentReplacesTheConfiguredOne() throws Exception {
+    void userUserAgentReplacesTheConfiguredOne() throws Exception {
         Context context = new Context();
         context.getParameters().set("userAgentField", "configured/1.0");
         Client configured = new Client(context, Protocol.HTTP);
@@ -147,7 +151,7 @@ class NettyClientRawRequestHeadersTestCase {
             Request request = new Request(Method.GET, uri);
             var raw = new Series<Header>(Header.class);
             raw.add("User-Agent", "sdk/1.0");
-            request.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
+            request.getHeaders().addAll(raw);
             configured.handle(request);
             assertEquals(List.of("sdk/1.0"), received.get().get("User-Agent"));
         } finally {

@@ -43,11 +43,9 @@ import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.routing.Router;
-import org.restlet.util.Series;
 import software.amazon.smithy.java.aws.client.restjson.RestJsonClientProtocol;
 import software.amazon.smithy.java.client.http.JavaHttpClientTransport;
 import software.amazon.smithy.java.client.rpcv2.RpcV2CborProtocol;
@@ -498,9 +496,16 @@ class SmithyServerSpikeTestCase {
         private static void write(HttpJob job, Response response) {
             var smithyResponse = job.response();
             response.setStatus(org.restlet.data.Status.valueOf(smithyResponse.getStatusCode()));
-            var raw = new Series<Header>(Header.class);
-            smithyResponse.headers().forEachEntry(raw::add);
-            response.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS, raw);
+            // The entity decides of its type and encoding: the connector manages the framing.
+            smithyResponse
+                    .headers()
+                    .forEachEntry(
+                            (name, value) -> {
+                                if (!"content-type".equalsIgnoreCase(name)
+                                        && !"content-encoding".equalsIgnoreCase(name)) {
+                                    response.getHeaders().add(name, value);
+                                }
+                            });
             DataStream body = smithyResponse.getSerializedValue();
             if (body != null && body.contentLength() != 0) {
                 var entity =
