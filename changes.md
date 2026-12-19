@@ -3,6 +3,14 @@ Changes log
 
 - 3.0 Milestone 5 (month-day-2026)
     - Breaking changes
+        - The lookups by name of a `Series<Header>`, in particular `Message.getHeaders()`, now
+          ignore the case of the names by default, as HTTP requires: `getFirstValue("Content-Type")`
+          finds a header received as `content-type` (HTTP/2 sends lower-case names), `set`,
+          `removeAll` and `removeFirst` act on the header whatever its case, and `getNames()` and
+          `getValuesMap()` list a name once. The new `CaseInsensitiveNamedValue` interface, which
+          `Header` implements, tells a `Series` so; the series of other entries, such as `Form`,
+          keep comparing the names exactly, and the lookups with an explicit `ignoreCase` argument
+          keep their meaning. New constructor `Series(Class, boolean ignoreCase)` (#1261).
         - A header set through `Message.getHeaders()` now takes precedence over the one that the
           Restlet API writes for the same name, whatever the name (`Authorization`, `Accept`,
           `Cache-Control`...), where it was ignored with a warning; the replacement is logged at
