@@ -310,7 +310,7 @@ public abstract class Message {
      *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
      *     "Cache-Control" instead.
      */
-    @Deprecated
+    @Deprecated(since = "3.0")
     public List<Warning> getWarnings() {
         // Lazy initialization with double-check.
         List<Warning> r = this.warnings;
@@ -466,7 +466,7 @@ public abstract class Message {
      *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
      *     "Cache-Control" instead.
      */
-    @Deprecated
+    @Deprecated(since = "3.0")
     public void setWarnings(List<Warning> warnings) {
         synchronized (getWarnings()) {
             if (warnings != getWarnings()) {

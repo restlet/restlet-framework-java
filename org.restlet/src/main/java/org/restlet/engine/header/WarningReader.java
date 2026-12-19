@@ -23,7 +23,7 @@ import org.restlet.engine.util.DateUtils;
  *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
  *     "Cache-Control" instead.
  */
-@Deprecated
+@Deprecated(since = "3.0")
 public class WarningReader extends HeaderReader<Warning> {
 
     /**
