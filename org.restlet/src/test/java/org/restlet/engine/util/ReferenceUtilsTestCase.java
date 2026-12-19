@@ -11,6 +11,8 @@ package org.restlet.engine.util;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.restlet.Request;
 import org.restlet.data.Header;
 import org.restlet.data.Method;
@@ -83,5 +85,24 @@ class ReferenceUtilsTestCase {
         Reference result = ReferenceUtils.getOriginalRef(resourceRef, headers);
 
         assertEquals("https", result.getScheme());
+    }
+
+    @ParameterizedTest(name = "{0} / {1}")
+    @CsvSource({
+        "x-forwarded-proto, x-forwarded-port",
+        "X-FORWARDED-PROTO, X-FORWARDED-PORT",
+        "X-forwarded-Proto, X-forwarded-Port"
+    })
+    void getOriginalRef_withForwardedHeadersInAnyCase_updatesPortAndScheme(
+            String protoName, String portName) {
+        Reference resourceRef = new Reference("http://example.com/path");
+        Series<Header> headers = new Series<>(Header.class);
+        headers.add(protoName, "https");
+        headers.add(portName, "8443");
+
+        Reference result = ReferenceUtils.getOriginalRef(resourceRef, headers);
+
+        assertEquals("https", result.getScheme());
+        assertEquals(8443, result.getHostPort());
     }
 }
