@@ -15,6 +15,11 @@ Changes log
           which must have at least 16 bytes. Cookies of the former format are rejected, unless
           `setEncryptAlgorithm("AES")` selects the former algorithm.
     - Bugs fixed
+        - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
+          (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
+          the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list
+          of warnings, reads a missing warn-agent as `-`, and ignores a non-numeric warn-code instead
+          of throwing a `NumberFormatException` (#1184).
         - `CookieAuthenticator` let the credentials cookie take precedence over the login form: with
           a cookie that could not be read, logging in with a right password was answered 401, and
           with the cookie of another user, that user stayed logged in and the password of the form

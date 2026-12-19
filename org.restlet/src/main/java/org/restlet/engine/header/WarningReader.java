@@ -19,7 +19,11 @@ import org.restlet.engine.util.DateUtils;
  * Warning header reader.
  *
  * @author Thierry Boileau
+ * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5). It is still read and
+ *     written for compatibility, but it is not supposed to be generated any more: use "Age" and
+ *     "Cache-Control" instead.
  */
+@Deprecated
 public class WarningReader extends HeaderReader<Warning> {
 
     /**
@@ -47,13 +51,14 @@ public class WarningReader extends HeaderReader<Warning> {
 
         String code = readToken();
         skipSpaces();
-        String agent = readRawText();
+        // Some servers omit the mandatory warn-agent: "-" is the pseudonym for "unknown"
+        String agent = (peek() == '"') ? "-" : readRawText();
         skipSpaces();
         String text = readQuotedString();
-        // The date is not mandatory
+        // The date is not mandatory, and what follows may be the next warning
         skipSpaces();
         String date = null;
-        if (peek() != -1) {
+        if (peek() == '"') {
             date = readQuotedString();
         }
 
@@ -61,7 +66,13 @@ public class WarningReader extends HeaderReader<Warning> {
             throw new IOException("Warning header malformed.");
         }
 
-        result.setStatus(Status.valueOf(Integer.parseInt(code)));
+        try {
+            result.setStatus(Status.valueOf(Integer.parseInt(code)));
+        } catch (NumberFormatException nfe) {
+            throw new IOException(
+                    "Warning header malformed: invalid warn-code \"" + code + "\".", nfe);
+        }
+
         result.setAgent(agent);
         result.setText(text);
         if (date != null) {
