@@ -78,8 +78,13 @@ class NettyHeaderNamesCaseTestCase {
             socket.setSoTimeout(5000);
             socket.getOutputStream()
                     .write(
-                            ("GET / HTTP/1.1\r\nHost: localhost\r\nx-custom-header: value\r\n"
-                                            + "Connection: close\r\n\r\n")
+                            """
+                            GET / HTTP/1.1\r
+                            Host: localhost\r
+                            x-custom-header: value\r
+                            Connection: close\r
+                            \r
+                            """
                                     .getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
             String received =
