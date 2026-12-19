@@ -948,7 +948,10 @@ class NettyClientCall {
         }
 
         String userAgent = helper.getUserAgentField();
-        if (userAgent != null && !rawHeaderNames.contains("user-agent")) {
+        // A User-Agent set through getHeaders() wins over the one of the connector parameter
+        if (userAgent != null
+                && !rawHeaderNames.contains("user-agent")
+                && !hasUserHeader(HeaderConstants.HEADER_USER_AGENT)) {
             headers.set(HttpHeaderNames.USER_AGENT, userAgent);
         }
 
@@ -989,6 +992,12 @@ class NettyClientCall {
             HttpUtil.setTransferEncodingChunked(request, true);
         }
         return true;
+    }
+
+    /** Indicates if the request has a header set through getHeaders(), whatever the case. */
+    private boolean hasUserHeader(String name) {
+        org.restlet.Request request = currentRequest;
+        return request != null && request.getHeaders().getFirst(name, true) != null;
     }
 
     private static boolean requiresContentLength(String method) {

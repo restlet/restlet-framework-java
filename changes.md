@@ -3,6 +3,12 @@ Changes log
 
 - 3.0 Milestone 5 (month-day-2026)
     - Breaking changes
+        - A header set through `Message.getHeaders()` now takes precedence over the one that the
+          Restlet API writes for the same name, whatever the name (`Authorization`, `Accept`,
+          `Cache-Control`...), where it was ignored with a warning; the replacement is logged at
+          FINE. A `User-Agent` set that way also wins over the `userAgentField` parameter of the
+          Netty client. The connector remains in charge of what its transport requires, such as
+          the length of the body (#1198).
         - The credentials cookie of `CookieAuthenticator` is now encrypted with
           `AES/GCM/NoPadding`, which detects any alteration of it, instead of `AES`, which did not
           (#1844). Each cookie has its own key, derived from the secret key of the application,
