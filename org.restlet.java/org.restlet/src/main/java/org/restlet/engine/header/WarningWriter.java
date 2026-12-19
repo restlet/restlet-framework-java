@@ -23,7 +23,7 @@ import java.util.List;
  *     is still read and written for compatibility, but it is not supposed to be
  *     generated any more: use "Age" and "Cache-Control" instead.
  */
-@Deprecated
+@Deprecated(since = "2.6.2")
 public class WarningWriter extends HeaderWriter<Warning> {
 
 	/**

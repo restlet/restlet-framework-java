@@ -314,7 +314,7 @@ public final class Status {
 	 *     supposed to be generated any more: use "Age" and "Cache-Control"
 	 *     instead.
 	 */
-	@Deprecated
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_DISCONNECTED_OPERATION = new Status(112);
 
 	/**
@@ -331,7 +331,7 @@ public final class Status {
 	 *     supposed to be generated any more: use "Age" and "Cache-Control"
 	 *     instead.
 	 */
-	@Deprecated
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_HEURISTIC_EXPIRATION = new Status(113);
 
 	/**
@@ -347,7 +347,7 @@ public final class Status {
 	 *     supposed to be generated any more: use "Age" and "Cache-Control"
 	 *     instead.
 	 */
-	@Deprecated
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_MISC_WARNING = new Status(199);
 
 	/**
@@ -364,7 +364,7 @@ public final class Status {
 	 *     supposed to be generated any more: use "Age" and "Cache-Control"
 	 *     instead.
 	 */
-	@Deprecated
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_REVALIDATION_FAILED = new Status(111);
 
 	/**
@@ -380,7 +380,7 @@ public final class Status {
 	 *     supposed to be generated any more: use "Age" and "Cache-Control"
 	 *     instead.
 	 */
-	@Deprecated
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_STALE_RESPONSE = new Status(110);
 
 	/**
