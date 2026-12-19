@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.logging.Level;
 import org.restlet.Context;
 
@@ -21,6 +22,11 @@ import org.restlet.Context;
  * Modifiable list of entries with many helper methods. Note that this class uses the Parameter
  * class as the template type. This allows you to use an instance of this class as any other
  * java.util.List, in particular all the helper methods in java.util.Collections.
+ *
+ * <p>The lookups by name that do not take an {@code ignoreCase} argument compare the names exactly,
+ * except for a series of {@link CaseInsensitiveNamedValue} entries, such as the HTTP headers of a
+ * message ({@link org.restlet.data.Header}), which ignore the case as HTTP requires. The series
+ * created with a given entry class decide of it: use {@link #Series(Class, boolean)} to choose.
  *
  * @author Jerome Louvel
  * @param <T> The contained type
@@ -43,16 +49,48 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     public static Series<? extends NamedValue> unmodifiableSeries(
             final Series<? extends NamedValue> series) {
         return new Series(
-                series.entryClass, java.util.Collections.unmodifiableList(series.getDelegate()));
+                series.entryClass,
+                java.util.Collections.unmodifiableList(series.getDelegate()),
+                series.ignoreCase);
     }
 
     /** The entry class. */
     private final Class<T> entryClass;
 
-    /** Constructor. */
+    /** Indicates if the lookups by name that do not say otherwise ignore the case. */
+    private final boolean ignoreCase;
+
+    /**
+     * Returns the default case policy of the series of an entry class: the names of {@link
+     * CaseInsensitiveNamedValue} entries ignore the case, the others are compared exactly.
+     *
+     * @param entryClass The entry class.
+     * @return True if the names ignore the case by default.
+     */
+    private static boolean ignoreCaseByDefault(Class<?> entryClass) {
+        return entryClass != null && CaseInsensitiveNamedValue.class.isAssignableFrom(entryClass);
+    }
+
+    /**
+     * Constructor. The names ignore the case by default if the entries are {@link
+     * CaseInsensitiveNamedValue}, such as headers.
+     *
+     * @param entryClass The entry class.
+     */
     public Series(Class<T> entryClass) {
+        this(entryClass, ignoreCaseByDefault(entryClass));
+    }
+
+    /**
+     * Constructor.
+     *
+     * @param entryClass The entry class.
+     * @param ignoreCase Indicates if the lookups by name that do not say otherwise ignore the case.
+     */
+    public Series(Class<T> entryClass, boolean ignoreCase) {
         super();
         this.entryClass = entryClass;
+        this.ignoreCase = ignoreCase;
     }
 
     /**
@@ -63,6 +101,7 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     public Series(Class<T> entryClass, int initialCapacity) {
         super(initialCapacity);
         this.entryClass = entryClass;
+        this.ignoreCase = ignoreCaseByDefault(entryClass);
     }
 
     /**
@@ -71,8 +110,20 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
      * @param delegate The delegate list.
      */
     public Series(Class<T> entryClass, List<T> delegate) {
+        this(entryClass, delegate, ignoreCaseByDefault(entryClass));
+    }
+
+    /**
+     * Constructor.
+     *
+     * @param entryClass The entry class.
+     * @param delegate The delegate list.
+     * @param ignoreCase Indicates if the lookups by name that do not say otherwise ignore the case.
+     */
+    public Series(Class<T> entryClass, List<T> delegate, boolean ignoreCase) {
         super(delegate);
         this.entryClass = entryClass;
+        this.ignoreCase = ignoreCase;
     }
 
     /**
@@ -143,11 +194,12 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     /**
      * Returns the first parameter found with the given name.
      *
-     * @param name The parameter name (case-sensitive).
+     * @param name The parameter name (case-sensitive, except for a series of case-insensitive
+     *     entries such as headers).
      * @return The first parameter found with the given name.
      */
     public T getFirst(String name) {
-        return getFirst(name, false);
+        return getFirst(name, ignoreCase);
     }
 
     /**
@@ -170,11 +222,12 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     /**
      * Returns the value of the first parameter found with the given name.
      *
-     * @param name The parameter name (case-sensitive).
+     * @param name The parameter name (case-sensitive, except for a series of case-insensitive
+     *     entries such as headers).
      * @return The value of the first parameter found with the given name.
      */
     public String getFirstValue(String name) {
-        return getFirstValue(name, false);
+        return getFirstValue(name, ignoreCase);
     }
 
     /**
@@ -211,22 +264,25 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     /**
      * Returns the value of the first parameter found with the given name.
      *
-     * @param name The parameter name (case-sensitive).
+     * @param name The parameter name (case-sensitive, except for a series of case-insensitive
+     *     entries such as headers).
      * @param defaultValue The default value to return if no matching parameter found or if the
      *     parameter has a null value.
      * @return The value of the first parameter found with the given name or the default value.
      */
     public String getFirstValue(String name, String defaultValue) {
-        return getFirstValue(name, false, defaultValue);
+        return getFirstValue(name, ignoreCase, defaultValue);
     }
 
     /**
-     * Returns the set of parameter names (case-sensitive).
+     * Returns the set of parameter names (case-sensitive, except for a series of case-insensitive
+     * entries such as headers, where a name appears once, with the case of its first entry).
      *
      * @return The set of parameter names.
      */
     public Set<String> getNames() {
-        Set<String> result = new HashSet<>();
+        Set<String> result =
+                ignoreCase ? new TreeSet<>(String.CASE_INSENSITIVE_ORDER) : new HashSet<>();
 
         for (NamedValue<String> param : this) {
             result.add(param.getName());
@@ -286,11 +342,12 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     /**
      * Returns an array of all the values associated with the given parameter name.
      *
-     * @param name The parameter name to match (case-sensitive).
+     * @param name The parameter name to match (case-sensitive, except for a series of
+     *     case-insensitive entries such as headers).
      * @return The array of values.
      */
     public String[] getValuesArray(String name) {
-        return getValuesArray(name, false);
+        return getValuesArray(name, ignoreCase);
     }
 
     /**
@@ -334,26 +391,31 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     /**
      * Returns an array of all the values associated with the given parameter name.
      *
-     * @param name The parameter name to match.
+     * @param name The parameter name to match (case-sensitive, except for a series of
+     *     case-insensitive entries such as headers).
      * @param defaultValue The default value to return if no matching parameter found or if the
      *     parameter has a null value.
      * @return The array of values.
      */
     public String[] getValuesArray(String name, String defaultValue) {
-        return getValuesArray(name, false, defaultValue);
+        return getValuesArray(name, ignoreCase, defaultValue);
     }
 
     /**
      * Returns a map of name, value pairs. The order of the map keys is respected based on the
-     * series order. When a name has multiple values, only the first one is returned.
+     * series order. When a name has multiple values, only the first one is returned (names that
+     * differ only by case are the same name in a series of case-insensitive entries such as
+     * headers).
      *
      * @return The map of name, value pairs.
      */
     public Map<String, String> getValuesMap() {
         Map<String, String> result = new LinkedHashMap<>();
+        Set<String> seen =
+                ignoreCase ? new TreeSet<>(String.CASE_INSENSITIVE_ORDER) : new HashSet<>();
 
         for (NamedValue<String> param : this) {
-            if (!result.containsKey(param.getName())) {
+            if (seen.add(param.getName())) {
                 result.put(param.getName(), param.getValue());
             }
         }
@@ -364,11 +426,12 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     /**
      * Removes all the parameters with a given name.
      *
-     * @param name The parameter name (case-sensitive).
+     * @param name The parameter name (case-sensitive, except for a series of case-insensitive
+     *     entries such as headers).
      * @return True if the list changed.
      */
     public boolean removeAll(String name) {
-        return removeAll(name, false);
+        return removeAll(name, ignoreCase);
     }
 
     /**
@@ -395,14 +458,14 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
     }
 
     /**
-     * Removes from this list the first entry whose name equals the specified name ignoring the
-     * case.
+     * Removes from this list the first entry whose name equals the specified name.
      *
-     * @param name The name of the entries to be removed (case-sensitive).
+     * @param name The name of the entries to be removed (case-sensitive, except for a series of
+     *     case-insensitive entries such as headers).
      * @return false if no entry has been removed, true otherwise.
      */
     public boolean removeFirst(String name) {
-        return removeFirst(name, false);
+        return removeFirst(name, ignoreCase);
     }
 
     /**
@@ -430,14 +493,15 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
 
     /**
      * Replaces the value of the first parameter with the given name and removes all other
-     * parameters with the same name. The name matching is case-sensitive.
+     * parameters with the same name. The name matching is case-sensitive, except for a series of
+     * case-insensitive entries such as headers.
      *
      * @param name The parameter name.
      * @param value The value to set.
      * @return The parameter set or added.
      */
     public T set(String name, String value) {
-        return set(name, value, false);
+        return set(name, value, ignoreCase);
     }
 
     /**
@@ -487,17 +551,19 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
      */
     @Override
     public Series<T> subList(int fromIndex, int toIndex) {
-        return new Series<>(this.entryClass, getDelegate().subList(fromIndex, toIndex));
+        return new Series<>(
+                this.entryClass, getDelegate().subList(fromIndex, toIndex), this.ignoreCase);
     }
 
     /**
      * Returns a list of all the values associated with the parameter name.
      *
-     * @param name The parameter name (case-sensitive).
+     * @param name The parameter name (case-sensitive, except for a series of case-insensitive
+     *     entries such as headers).
      * @return The list of values.
      */
     public Series<T> subList(String name) {
-        return subList(name, false);
+        return subList(name, ignoreCase);
     }
 
     /**
@@ -508,7 +574,7 @@ public class Series<T extends NamedValue<String>> extends WrapperList<T> {
      * @return The list of values.
      */
     public Series<T> subList(String name, boolean ignoreCase) {
-        Series<T> result = new Series<>(this.entryClass);
+        Series<T> result = new Series<>(this.entryClass, this.ignoreCase);
 
         for (T param : this) {
             if (equals(param.getName(), name, ignoreCase)) {
