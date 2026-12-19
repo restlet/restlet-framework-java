@@ -34,10 +34,8 @@ import org.restlet.Response;
 import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
-import org.restlet.util.Series;
 import software.amazon.smithy.java.core.schema.ApiOperation;
 import software.amazon.smithy.java.core.serde.event.EventStreamingException;
 import software.amazon.smithy.java.framework.model.UnknownOperationException;
@@ -397,9 +395,23 @@ public final class SmithyServerHost implements AutoCloseable {
     private static void write(HttpJob job, Response response, Exchange exchange) {
         var smithyResponse = job.response();
         response.setStatus(Status.valueOf(smithyResponse.getStatusCode()));
-        var raw = new Series<Header>(Header.class);
-        smithyResponse.headers().forEachEntry(raw::add);
-        response.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS, raw);
+        // The body decides of the type and of the encoding of the entity, the connector of the
+        // framing: the other headers are written as serialized.
+        smithyResponse
+                .headers()
+                .forEachEntry(
+                        (name, value) -> {
+                            if ("content-type".equalsIgnoreCase(name)
+                                    || "content-encoding".equalsIgnoreCase(name)) {
+                                org.restlet.Context.getCurrentLogger()
+                                        .log(
+                                                java.util.logging.Level.FINE,
+                                                "The header \"{0}\" of the Smithy response is not written: the body decides of it.",
+                                                name);
+                            } else {
+                                response.getHeaders().add(name, value);
+                            }
+                        });
         DataStream body = smithyResponse.getSerializedValue();
         if (body == null || body.contentLength() == 0) {
             close(body);
