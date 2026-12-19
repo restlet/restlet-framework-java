@@ -39,7 +39,7 @@ class NettyHeaderNamesCaseTestCase {
     private Server server;
 
     @BeforeEach
-    void start() throws Exception {
+    void start() {
         Engine.clearThreadLocalVariables();
         Engine.register(false);
         Engine.getInstance().getRegisteredClients().add(new HttpClientHelper(null));
