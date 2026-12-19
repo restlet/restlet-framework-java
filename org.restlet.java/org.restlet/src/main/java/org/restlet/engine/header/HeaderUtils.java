@@ -148,11 +148,7 @@ public class HeaderUtils {
 			Set<String> replaced = new HashSet<String>();
 
 			for (Header param : additionalHeaders) {
-				if (UNSUPPORTED_STANDARD_HEADERS.contains(param.getName())) {
-					Context.getCurrentLogger().warning("Addition of the standard header \"" + param.getName()
-							+ "\" is discouraged as a future version of the Restlet API will directly support it.");
-					existingHeaders.add(param);
-				} else if (STANDARD_HEADERS.contains(param.getName())) {
+				if (STANDARD_HEADERS.contains(param.getName())) {
 					if (precedence) {
 						// The header set by the user wins over the one of the Restlet API
 						if (replaced.add(param.getName().toLowerCase(Locale.ROOT))
@@ -167,6 +163,10 @@ public class HeaderUtils {
 						Context.getCurrentLogger().warning("Addition of the standard header \"" + param.getName()
 								+ "\" is not allowed. Please use the equivalent property in the Restlet API.");
 					}
+				} else if (UNSUPPORTED_STANDARD_HEADERS.contains(param.getName())) {
+					Context.getCurrentLogger().warning("Addition of the standard header \"" + param.getName()
+							+ "\" is discouraged as a future version of the Restlet API will directly support it.");
+					existingHeaders.add(param);
 				} else {
 					existingHeaders.add(param);
 				}
