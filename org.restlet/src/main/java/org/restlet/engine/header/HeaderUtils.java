@@ -552,10 +552,10 @@ public class HeaderUtils {
 
                 if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
                     Context.getCurrentLogger()
-                            .warning(
-                                    "Addition of the standard header \""
-                                            + name
-                                            + "\" is discouraged as a future version of the Restlet API will directly support it.");
+                            .log(
+                                    WARNING,
+                                    "Addition of the standard header \"{0}\" is discouraged as a future version of the Restlet API will directly support it.",
+                                    name);
                     existingHeaders.add(param);
                 } else if (STANDARD_HEADERS.contains(name)) {
                     if (precedence) {
@@ -563,10 +563,10 @@ public class HeaderUtils {
                     } else {
                         // Standard headers that can't be overridden
                         Context.getCurrentLogger()
-                                .warning(
-                                        "Addition of the standard header \""
-                                                + name
-                                                + "\" is not allowed. Please use the equivalent property in the Restlet API.");
+                                .log(
+                                        WARNING,
+                                        "Addition of the standard header \"{0}\" is not allowed. Please use the equivalent property in the Restlet API.",
+                                        name);
                     }
                 } else {
                     existingHeaders.add(param);
