@@ -128,6 +128,8 @@ class ZitiSocketChannelTestCase {
         assertTrue(channel.isActive());
         // The SDK maps it to the service, with the dial data and options of its intercept.
         assertSame(SERVICE, socket.dialed);
+        // Netty fires channelActive after completing the connect future.
+        assertTrue(recorder.activated.await(5, TimeUnit.SECONDS));
         assertTrue(recorder.active.get());
     }
 
@@ -339,6 +341,8 @@ class ZitiSocketChannelTestCase {
 
         final AtomicBoolean active = new AtomicBoolean();
 
+        final CountDownLatch activated = new CountDownLatch(1);
+
         final CountDownLatch inactive = new CountDownLatch(1);
 
         final AtomicBoolean allOnEventLoop = new AtomicBoolean(true);
@@ -365,6 +369,7 @@ class ZitiSocketChannelTestCase {
         @Override
         public void channelActive(ChannelHandlerContext ctx) {
             active.set(true);
+            activated.countDown();
         }
 
         @Override
