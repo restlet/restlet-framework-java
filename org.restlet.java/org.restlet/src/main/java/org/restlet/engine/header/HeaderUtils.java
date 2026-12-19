@@ -207,7 +207,25 @@ public class HeaderUtils {
 
 		addHeader(HEADER_VIA, RecipientInfoWriter.write(message.getRecipientsInfo()), headers);
 
+		addWarningHeader(message, headers);
+	}
+
+	/**
+	 * Writes the obsolete "Warning" header (RFC 9111, section 5.5), still
+	 * supported.
+	 */
+	@SuppressWarnings("deprecation")
+	private static void addWarningHeader(Message message, Series<Header> headers) {
 		addHeader(HEADER_WARNING, WarningWriter.write(message.getWarnings()), headers);
+	}
+
+	/**
+	 * Reads the obsolete "Warning" header (RFC 9111, section 5.5), still
+	 * supported.
+	 */
+	@SuppressWarnings("deprecation")
+	private static void readWarnings(Header header, Response response) {
+		WarningReader.addValues(header, response.getWarnings());
 	}
 
 	/**
@@ -640,7 +658,7 @@ public class HeaderUtils {
 				} else if (HEADER_VIA.equalsIgnoreCase(header.getName())) {
 					RecipientInfoReader.addValues(header, response.getRecipientsInfo());
 				} else if (HEADER_WARNING.equalsIgnoreCase(header.getName())) {
-					WarningReader.addValues(header, response.getWarnings());
+					readWarnings(header, response);
 				} else if (HEADER_CACHE_CONTROL.equalsIgnoreCase(header.getName())) {
 					CacheDirectiveReader.addValues(header, response.getCacheDirectives());
 				} else if (HEADER_ACCEPT_RANGES.equalsIgnoreCase(header.getName())) {

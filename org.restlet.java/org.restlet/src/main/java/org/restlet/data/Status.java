@@ -308,7 +308,13 @@ public final class Status {
 	 * @see <a href=
 	 *      "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.46">HTTP
 	 *      RFC - 14.46 Warning</a>
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_DISCONNECTED_OPERATION = new Status(112);
 
 	/**
@@ -319,7 +325,13 @@ public final class Status {
 	 * @see <a href=
 	 *      "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.46">HTTP
 	 *      RFC - 14.46 Warning</a>
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_HEURISTIC_EXPIRATION = new Status(113);
 
 	/**
@@ -329,7 +341,13 @@ public final class Status {
 	 * @see <a href=
 	 *      "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.46">HTTP
 	 *      RFC - 14.46 Warning</a>
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_MISC_WARNING = new Status(199);
 
 	/**
@@ -340,7 +358,13 @@ public final class Status {
 	 * @see <a href=
 	 *      "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.46">HTTP
 	 *      RFC - 14.46 Warning</a>
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_REVALIDATION_FAILED = new Status(111);
 
 	/**
@@ -350,7 +374,13 @@ public final class Status {
 	 * @see <a href=
 	 *      "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.46">HTTP
 	 *      RFC - 14.46 Warning</a>
+	 * 
+	 * @deprecated The "Warning" header is obsoleted by RFC 9111 (section 5.5).
+	 *     It is still read and written for compatibility, but it is not
+	 *     supposed to be generated any more: use "Age" and "Cache-Control"
+	 *     instead.
 	 */
+	@Deprecated(since = "2.6.2")
 	public static final Status INFO_STALE_RESPONSE = new Status(110);
 
 	/**
