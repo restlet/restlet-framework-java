@@ -384,7 +384,7 @@ public abstract class NettyClientHelper extends ClientHelper {
     private final Map<String, Long> connectUdpRefused = new ConcurrentHashMap<>();
 
     /** The locks serializing the opening of the QUIC connections, per key of the connection. */
-    private final Map<String, Object> http3Locks = new ConcurrentHashMap<>();
+    private final Map<String, ReentrantLock> http3Locks = new ConcurrentHashMap<>();
 
     /** The connection pools, per origin, and per proxy credentials for tunnels. */
     private final Map<PoolKey, OriginPool> pools = new ConcurrentHashMap<>();
@@ -747,46 +747,9 @@ public abstract class NettyClientHelper extends ClientHelper {
             if (isConnectUdpRefused(proxyKey, originKey)) {
                 return null;
             }
-            // A connection being opened only holds up the calls to the same destination.
-            Object lock = http3Locks.computeIfAbsent(key, k -> new Object());
-            synchronized (lock) {
-                try {
-                    connection = http3Connections.get(key);
-                    if (connection == null || !connection.isActive()) {
-                        if (isConnectUdpRefused(proxyKey, originKey)) {
-                            // Refused while this call waited for the lock.
-                            return null;
-                        }
-                        if (proxy == null) {
-                            connection =
-                                    client.connect(
-                                            call.getTargetHost(),
-                                            call.getTargetPort(),
-                                            getConnectTimeout());
-                        } else {
-                            connection =
-                                    connectThroughProxy(client, call, proxy, proxyKey, originKey);
-                            if (connection == null) {
-                                return null;
-                            }
-                        }
-                        connections.add(connection);
-                        http3Connections.put(key, connection);
-                        // Forgotten once closed, so that the maps don't keep every key used.
-                        final Channel opened = connection;
-                        opened.closeFuture()
-                                .addListener(
-                                        f -> {
-                                            if (http3Connections.remove(key, opened)) {
-                                                http3Locks.remove(key, lock);
-                                            }
-                                        });
-                    }
-                } finally {
-                    if (!http3Connections.containsKey(key)) {
-                        http3Locks.remove(key, lock);
-                    }
-                }
+            connection = openHttp3(client, call, proxy, proxyKey, originKey, key);
+            if (connection == null) {
+                return null;
             }
         }
 
@@ -795,6 +758,94 @@ public abstract class NettyClientHelper extends ClientHelper {
         call.setStreamKind(StreamKind.HTTP3);
         return client.openStream(
                 connection, handler, new HttpContentDecompressor(false, 0), getConnectTimeout());
+    }
+
+    /**
+     * Returns the active QUIC connection of a key, opening it if needed. A connection being opened
+     * only holds up the calls to the same destination. The lock of a key is forgotten when its
+     * connection closes or fails to open, so that the locks don't pile up: a call that took a
+     * forgotten lock tries again with the current one, so only one call opens a key at once.
+     *
+     * @param client The HTTP/3 client.
+     * @param call The call.
+     * @param proxy The unresolved address of the HTTP proxy to tunnel through, or null.
+     * @param proxyKey The key of the proxy, or null.
+     * @param originKey The key of the origin through the proxy, with the proxy credentials.
+     * @param key The key of the connection.
+     * @return The connection, or null if the proxy can't or won't tunnel to the origin.
+     * @throws IOException If no connection could be established.
+     */
+    private Channel openHttp3(
+            Http3Support.Client client,
+            NettyClientCall call,
+            InetSocketAddress proxy,
+            String proxyKey,
+            String originKey,
+            String key)
+            throws IOException {
+        while (true) {
+            ReentrantLock lock = http3Locks.computeIfAbsent(key, k -> new ReentrantLock());
+            lock.lock();
+            try {
+                if (http3Locks.get(key) != lock) {
+                    // Forgotten while this call waited for it.
+                    continue;
+                }
+                try {
+                    Channel connection = http3Connections.get(key);
+                    if (connection != null && connection.isActive()) {
+                        return connection;
+                    }
+                    if (isConnectUdpRefused(proxyKey, originKey)) {
+                        // Refused while this call waited for the lock.
+                        return null;
+                    }
+                    if (proxy == null) {
+                        connection =
+                                client.connect(
+                                        call.getTargetHost(),
+                                        call.getTargetPort(),
+                                        getConnectTimeout());
+                    } else {
+                        connection = connectThroughProxy(client, call, proxy, proxyKey, originKey);
+                        if (connection == null) {
+                            return null;
+                        }
+                    }
+                    connections.add(connection);
+                    http3Connections.put(key, connection);
+                    final Channel opened = connection;
+                    opened.closeFuture().addListener(f -> forgetHttp3(key, opened, lock));
+                    return connection;
+                } finally {
+                    if (!http3Connections.containsKey(key)) {
+                        http3Locks.remove(key, lock);
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    /**
+     * Forgets a closed QUIC connection, and the lock of its key unless a call holds it to open
+     * another connection, which then forgets it if that fails.
+     *
+     * @param key The key of the connection.
+     * @param connection The closed connection.
+     * @param lock The lock of the key.
+     */
+    private void forgetHttp3(String key, Channel connection, ReentrantLock lock) {
+        if (http3Connections.remove(key, connection) && lock.tryLock()) {
+            try {
+                if (!http3Connections.containsKey(key)) {
+                    http3Locks.remove(key, lock);
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
     }
 
     /**
