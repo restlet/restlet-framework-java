@@ -770,6 +770,7 @@ public abstract class NettyServerHelper extends ServerHelper {
                     return;
                 }
                 ChannelPipeline p = ch.pipeline();
+                p.addLast(LingeringClose.NAME, new LingeringClose());
                 if (idleTimeout > 0) {
                     p.addLast(
                             "idle", new IdleStateHandler(0, 0, idleTimeout, TimeUnit.MILLISECONDS));

@@ -3,6 +3,10 @@ Changes log
 
 - 3.0 Milestone 5 (month-day-2026)
     - Breaking changes
+        - `ByteArrayRepresentation` now reports the number of wrapped bytes as its size, unless an
+          expected size is given, where it reported an unknown size (-1). The Netty client then
+          sends such a request body with a `Content-Length` header instead of
+          `Transfer-Encoding: chunked` (#1882).
         - A header set through `Message.getHeaders()` now takes precedence over the one that the
           Restlet API writes for the same name, whatever the name (`Authorization`, `Accept`,
           `Cache-Control`...), where it was ignored with a warning; the replacement is logged at
@@ -15,6 +19,13 @@ Changes log
           which must have at least 16 bytes. Cookies of the former format are rejected, unless
           `setEncryptAlgorithm("AES")` selects the former algorithm.
     - Bugs fixed
+        - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
+          was still arriving when the server closed the connection, such as an error answered
+          without reading a chunked body: the client got a connection reset instead of the
+          response. The server now shuts down its output and discards the rest of the request for
+          at most 2 seconds and 1 MiB before closing the connection, as Apache httpd and Jetty do.
+          This also fixes the flaky `EventStreamTestCase.serverRejectsEventStreams` test of the
+          Smithy extension (#1882).
         - `Request.getOriginalRef()` now honours the `X-Forwarded-Proto` and `X-Forwarded-Port`
           headers whatever the case of their names (for example `x-forwarded-proto`, as sent over
           HTTP/2), as the other headers already are (#1261).

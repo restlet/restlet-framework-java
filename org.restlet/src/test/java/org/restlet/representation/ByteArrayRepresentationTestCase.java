@@ -20,18 +20,23 @@ class ByteArrayRepresentationTestCase {
 
     @Test
     void constructor_byteArray() throws Exception {
-        assertEquals("hello world", new ByteArrayRepresentation(DATA).getText());
+        ByteArrayRepresentation representation = new ByteArrayRepresentation(DATA);
+        assertEquals(DATA.length, representation.getSize());
+        assertEquals("hello world", representation.getText());
     }
 
     @Test
     void constructor_byteArrayWithOffsetAndLength() throws Exception {
-        assertEquals("hello", new ByteArrayRepresentation(DATA, 0, 5).getText());
+        ByteArrayRepresentation representation = new ByteArrayRepresentation(DATA, 0, 5);
+        assertEquals(5, representation.getSize());
+        assertEquals("hello", representation.getText());
     }
 
     @Test
     void constructor_byteArrayWithOffsetLengthAndMediaType() throws Exception {
         ByteArrayRepresentation representation =
                 new ByteArrayRepresentation(DATA, 6, 5, MediaType.TEXT_PLAIN);
+        assertEquals(5, representation.getSize());
         assertEquals("world", representation.getText());
         assertEquals(MediaType.TEXT_PLAIN, representation.getMediaType());
     }
@@ -48,6 +53,7 @@ class ByteArrayRepresentationTestCase {
     void constructor_byteArrayWithMediaType() throws Exception {
         ByteArrayRepresentation representation =
                 new ByteArrayRepresentation(DATA, MediaType.TEXT_PLAIN);
+        assertEquals(DATA.length, representation.getSize());
         assertEquals("hello world", representation.getText());
         assertEquals(MediaType.TEXT_PLAIN, representation.getMediaType());
     }

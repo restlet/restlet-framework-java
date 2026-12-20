@@ -177,6 +177,62 @@ class Http1UnreadBodyKeepAliveTestCase {
         }
     }
 
+    /**
+     * The rest of the body arrives after the server ended the response and closed its side. The
+     * server must keep reading it: a closed socket would answer it with a reset, which can make the
+     * client drop the response before reading it (#1882).
+     */
+    @Test
+    void keepsTheResponseWhenTheUnreadChunkedBodyArrivesAfterTheClose() throws Exception {
+        try (Socket socket = connect()) {
+            send(socket, post("/reject", "Transfer-Encoding: chunked") + "5\r\nhello\r\n");
+            assertTrue(handled.await(5, TimeUnit.SECONDS));
+            // Lets the server end the response and close its side before more of the body comes.
+            Thread.sleep(300);
+            send(socket, "5\r\nworld\r\n");
+            // Lets a reset, if any, reach the client before it reads the response.
+            Thread.sleep(300);
+            HttpMessage rejected = HttpMessage.read(socket.getInputStream());
+            assertEquals(403, rejected.status);
+            assertEquals("forbidden", rejected.body);
+            assertEquals("close", rejected.headers.get("connection"));
+            // The server shut down its output, and closes once the client closes its side.
+            assertEquals(-1, socket.getInputStream().read());
+            socket.shutdownOutput();
+        }
+    }
+
+    /** A closing connection discards at most {@link LingeringClose#MAX_BYTES} bytes (#1882). */
+    @Test
+    void closesAfterDiscardingTooMuchOfAnUnreadChunkedBody() throws Exception {
+        try (Socket socket = connect()) {
+            send(socket, post("/reject", "Transfer-Encoding: chunked") + "5\r\nhello\r\n");
+            HttpMessage rejected = HttpMessage.read(socket.getInputStream());
+            assertEquals(403, rejected.status);
+            assertEquals("close", rejected.headers.get("connection"));
+            assertEquals(-1, socket.getInputStream().read());
+
+            byte[] chunk = new byte[64 * 1024];
+            String head = Integer.toHexString(chunk.length) + "\r\n";
+            OutputStream out = socket.getOutputStream();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            long sent = 0;
+            try {
+                while (System.nanoTime() < deadline) {
+                    out.write(head.getBytes(StandardCharsets.US_ASCII));
+                    out.write(chunk);
+                    out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    sent += chunk.length;
+                }
+                throw new AssertionError("The connection was not closed after " + sent + " bytes");
+            } catch (IOException _) {
+                // The server closed the connection.
+                assertTrue(sent > LingeringClose.MAX_BYTES / 2, "Closed after " + sent + " bytes");
+            }
+        }
+    }
+
     @Test
     void discardsAReceivedUnreadChunkedBodyAndKeepsTheConnection() throws Exception {
         try (Socket socket = connect()) {
