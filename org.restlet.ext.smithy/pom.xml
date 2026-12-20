@@ -33,6 +33,34 @@
             <version>${lib-smithy-java-version}</version>
             <optional>true</optional>
         </dependency>
+        <!-- Optional, for the server's event streams, on the class path too: the AWS event
+             stream framing that smithy-java clients use, and the binding and payload codecs of
+             the server protocols whose event streams the server reads and writes, which these
+             protocol modules bring. -->
+        <dependency>
+            <groupId>software.amazon.smithy.java</groupId>
+            <artifactId>aws-event-streams</artifactId>
+            <version>${lib-smithy-java-version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.smithy.java</groupId>
+            <artifactId>http-binding</artifactId>
+            <version>${lib-smithy-java-version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.smithy.java</groupId>
+            <artifactId>json-codec</artifactId>
+            <version>${lib-smithy-java-version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.smithy.java</groupId>
+            <artifactId>cbor-codec</artifactId>
+            <version>${lib-smithy-java-version}</version>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>software.amazon.smithy.java</groupId>
             <artifactId>dynamic-client</artifactId>
@@ -60,6 +88,18 @@
         <dependency>
             <groupId>software.amazon.smithy.java</groupId>
             <artifactId>server-rpcv2-cbor</artifactId>
+            <version>${lib-smithy-java-version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.smithy.java</groupId>
+            <artifactId>server-rpcv2-json</artifactId>
+            <version>${lib-smithy-java-version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.smithy.java</groupId>
+            <artifactId>client-rpcv2-json</artifactId>
             <version>${lib-smithy-java-version}</version>
             <scope>test</scope>
         </dependency>
@@ -186,6 +226,7 @@
                                 <source>${smithy.output}/notes/java-codegen/java</source>
                                 <source>${smithy.output}/counter/java-codegen/java</source>
                                 <source>${smithy.output}/streamer/java-codegen/java</source>
+                                <source>${smithy.output}/relay/java-codegen/java</source>
                             </sources>
                         </configuration>
                     </execution>

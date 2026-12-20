@@ -67,6 +67,20 @@ Changes log
           before. A `LogRecord` with both parameters and a throwable no longer loses its parameters
           (#1822).
     - Enhancements
+        - The experimental `SmithyServerAdapter` of the Smithy extension serves operations with
+          event streams, which it answered with a 501 (Not Implemented) response, for the
+          restJson1, RPCv2 CBOR and RPCv2 JSON protocols (#1559). As the server protocols of
+          smithy-java 1.9.1 have no event codec, the adapter frames the events itself, with the
+          AWS event stream codec of the SDK's clients (the `aws-event-streams` module, to add to the
+          class path) and the payload codec of the protocol. Input events are read as they arrive,
+          each one bounded by `setMaxRequestBytes`, and those signed by the client are unwrapped
+          without being verified. Output events are flushed one by one as the operation writes
+          them. An error member of the event union, written or closing the writer, is sent as a
+          modeled error event, another error as an error message, and so is the stop of the
+          adapter. Both ways are bounded by the reader, a client closing its reader fails the
+          operation's next write, and streaming both ways at once needs HTTP/2. Tested against
+          the generated clients over `SmithyClientAdapter` and over the SDK's own `java.net.http`
+          transport.
         - The credentials cookie of `CookieAuthenticator` is now `Secure` when the request is
           confidential, and has the attribute `SameSite=Lax`. The Javadoc of `getCredentialsCookie()`
           shows how to change an attribute (#1853).

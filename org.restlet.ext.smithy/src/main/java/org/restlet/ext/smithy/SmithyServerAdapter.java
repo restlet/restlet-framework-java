@@ -49,9 +49,29 @@ import software.amazon.smithy.java.server.Service;
  * reads it too, with {@code --add-reads your.module=ALL-UNNAMED} (its own name), when compiled and
  * run.
  *
- * <p>Event streams are not supported: the server protocols of smithy-java 1.9.1 have no event
- * codec, so the calls of operations with an input or output event stream get a 501 (Not
- * Implemented) response, without running.
+ * <p>Event streams are supported, for the restJson1, RPCv2 CBOR and RPCv2 JSON protocols, as the
+ * server protocols of smithy-java 1.9.1 have no event codec: the adapter frames the events as AWS
+ * event stream messages with the SDK's {@code aws-event-streams} module, which must then be on the
+ * class path too, and the payload codec of the protocol. The calls of such operations of another
+ * protocol, or without that module, get a 501 (Not Implemented) response, without running.
+ *
+ * <ul>
+ *   <li>An operation reads its input events as they arrive, from the thread it runs on or another
+ *       one. Each event, rather than the whole body, is bounded by {@link #setMaxRequestBytes}.
+ *       Events signed by the client, such as with SigV4, are unwrapped, but their signatures are
+ *       not verified: like smithy-java's server, the adapter doesn't authenticate.
+ *   <li>Its output events are written and flushed one by one as the operation writes them, after it
+ *       returns, the stream holding the call's slot until it ends. Writing an error member of the
+ *       event union, or closing the writer with such an error, sends a modeled error event; closing
+ *       it with another error sends an error message; stopping the adapter ends the stream with an
+ *       error message too.
+ *   <li>Both ways are bounded: a client reading slowly holds the operation's writes back, and an
+ *       operation reading slowly holds the client's. A client closing its reader or leaving fails
+ *       the operation's next write, and a client closing its writer with an error fails the
+ *       operation's reader.
+ *   <li>Streaming both ways at once needs HTTP/2: over HTTP/1.1, a client only reads the output
+ *       once it sent the whole input.
+ * </ul>
  */
 public final class SmithyServerAdapter extends Restlet {
     private final List<Service> services = new CopyOnWriteArrayList<>();
