@@ -174,7 +174,7 @@ abstract class EventStreams {
         try {
             body.writeTo(sink);
         } catch (IOException e) {
-            if (sink.failed || e.getCause() instanceof InterruptedException) {
+            if (sink.failed || Thread.currentThread().isInterrupted()) {
                 // The client left, or the connector stops: nothing more can be sent.
                 throw e;
             }

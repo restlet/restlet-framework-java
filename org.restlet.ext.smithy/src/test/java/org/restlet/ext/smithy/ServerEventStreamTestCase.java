@@ -337,6 +337,8 @@ class ServerEventStreamTestCase {
                 writer.closeWithError(modeledError.get());
             } else if ("error".equals(end)) {
                 writer.closeWithError(new IllegalStateException("broken"));
+            } else if ("interrupted".equals(end)) {
+                writer.closeWithError(new InterruptedException("interrupted"));
             } else {
                 writer.close();
             }
@@ -494,6 +496,28 @@ class ServerEventStreamTestCase {
                                         .topic("news")
                                         .count(1)
                                         .end("error")
+                                        .build());
+        try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
+            assertEquals("0=e0", text(reader.read()));
+            var error = assertThrows(EventStreamingException.class, reader::read);
+            assertEquals("InternalServerException", error.getErrorCode());
+        }
+    }
+
+    /**
+     * An operation closing its writer with an interruption sends an error message too, rather than
+     * breaking the connection as a stopping connector does.
+     */
+    @Test
+    void interruptedWriterSendsAnErrorMessage() throws Exception {
+        start(false);
+        var output =
+                streamerClient()
+                        .subscribe(
+                                SubscribeInput.builder()
+                                        .topic("news")
+                                        .count(1)
+                                        .end("interrupted")
                                         .build());
         try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
             assertEquals("0=e0", text(reader.read()));

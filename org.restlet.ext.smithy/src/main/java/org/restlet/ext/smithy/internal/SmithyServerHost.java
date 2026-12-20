@@ -565,6 +565,9 @@ public final class SmithyServerHost implements AutoCloseable {
 
         private volatile boolean exceeded;
 
+        /** The byte read by {@link #read()}, counted as the bytes of the other reads. */
+        private final byte[] single = new byte[1];
+
         LimitedInputStream(InputStream in, long limit, boolean perEvent) {
             super(in);
             this.limit = limit;
@@ -575,7 +578,8 @@ public final class SmithyServerHost implements AutoCloseable {
         public int read() throws IOException {
             int result = super.read();
             if (result >= 0) {
-                count(new byte[] {(byte) result}, 0, 1);
+                single[0] = (byte) result;
+                count(single, 0, 1);
             }
             return result;
         }
@@ -592,10 +596,12 @@ public final class SmithyServerHost implements AutoCloseable {
         @Override
         public long skip(long n) throws IOException {
             if (perEvent) {
+                if (n <= 0) {
+                    return 0;
+                }
                 // Reads the skipped bytes, whose event lengths are needed.
                 byte[] buffer = new byte[(int) Math.min(n, 8192)];
-                int result = n <= 0 ? 0 : read(buffer, 0, buffer.length);
-                return Math.max(result, 0);
+                return Math.max(read(buffer, 0, buffer.length), 0);
             }
             // At most one byte beyond the limit, so that an oversized body fails as it is consumed.
             long result = super.skip(Math.min(n, limit - count + 1));
