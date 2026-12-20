@@ -58,6 +58,7 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * Experimental HTTP/3 through an HTTP/3 proxy, with the CONNECT-UDP method of MASQUE (RFC 9298).
@@ -162,7 +163,8 @@ final class Http3ConnectUdp {
      *     DATAGRAM frames.
      * @param proxyAddress The resolved address of the proxy.
      * @param target The tunnel to open.
-     * @param innerCodec The QUIC client codec of the connection to the origin server.
+     * @param innerCodec Creates the QUIC client codec of the connection to the origin server, once
+     *     the tunnel is accepted: a codec holds native memory until added to a channel.
      * @param peer The attribute giving the TLS peer of a QUIC connection.
      * @param timeoutMs The timeout of the whole opening, 0 for none.
      * @return The QUIC connection to the origin server, with an HTTP/3 connection handler.
@@ -174,7 +176,7 @@ final class Http3ConnectUdp {
             Channel proxyUdp,
             InetSocketAddress proxyAddress,
             Target target,
-            ChannelHandler innerCodec,
+            Supplier<ChannelHandler> innerCodec,
             AttributeKey<InetSocketAddress> peer,
             long timeoutMs)
             throws IOException {
@@ -274,7 +276,16 @@ final class Http3ConnectUdp {
                         "The proxy " + proxy + " requires authentication for CONNECT-UDP",
                         toHttpHeaders(response));
             }
-            if (status < 200 || status > 299) {
+            if (status >= 200 && status <= 299 && !connectStream.isEstablished()) {
+                throw new RefusedException(
+                        "The proxy "
+                                + proxy
+                                + " answered CONNECT-UDP with a message body framing that the"
+                                + " capsule protocol forbids",
+                        true,
+                        null);
+            }
+            if (!connectStream.isEstablished()) {
                 throw new RefusedException(
                         "The proxy "
                                 + proxy
@@ -294,7 +305,7 @@ final class Http3ConnectUdp {
                             connectStream,
                             (InetSocketAddress) outer.localSocketAddress(),
                             (InetSocketAddress) outer.remoteSocketAddress());
-            tunnel.pipeline().addLast(innerCodec);
+            tunnel.pipeline().addLast(innerCodec.get());
             NettyFutures.await(
                     outer.eventLoop().register(tunnel),
                     remaining(deadline),
@@ -386,6 +397,23 @@ final class Http3ConnectUdp {
         }
     }
 
+    /**
+     * Indicates whether a response of the proxy accepts the tunnel (RFC 9298, section 3.5): a 2xx
+     * status, and no Content-Length, Content-Type or Transfer-Encoding header, which the capsule
+     * protocol forbids (RFC 9297, section 3.2).
+     *
+     * @param headers The response headers.
+     * @return True if the tunnel is accepted.
+     */
+    static boolean accepts(Http3Headers headers) {
+        int status = status(headers);
+        return status >= 200
+                && status <= 299
+                && !headers.contains("content-length")
+                && !headers.contains("content-type")
+                && !headers.contains("transfer-encoding");
+    }
+
     /** Copies the headers of an HTTP/3 response, without its pseudo-headers. */
     private static HttpHeaders toHttpHeaders(Http3Headers headers) {
         HttpHeaders result = new DefaultHttpHeaders();
@@ -400,19 +428,76 @@ final class Http3ConnectUdp {
     // ------------------------------------------------------------------ URI template
 
     /**
-     * Expands the "target_host" and "target_port" variables of a URI template path, as a simple
-     * string expansion of RFC 6570 does: the characters outside the unreserved set are
-     * percent-encoded, such as the colons of an IPv6 literal, given without its brackets.
+     * Expands the "target_host" and "target_port" variables of a URI template path (RFC 9298,
+     * section 2), with the expressions of RFC 6570 that such templates use: a simple string
+     * expansion ("{target_host}"), a form-style query ("{?target_host,target_port}") or its
+     * continuation ("{&amp;target_port}"). The values are percent-encoded outside the unreserved
+     * set, such as the colons of an IPv6 literal, given without its brackets.
      *
      * @param template The URI template path.
      * @param host The host name of the origin server, an IPv6 literal being bracketed or not.
      * @param port The port of the origin server.
      * @return The path.
+     * @throws IllegalArgumentException If the template doesn't use both variables, uses another
+     *     variable or another kind of expression, or is malformed: RFC 9298 asks the client to
+     *     reject such a configuration.
      */
     static String expand(String template, String host, int port) {
-        String bare = NettyClientHelper.peerHost(host);
-        return template.replace("{target_host}", encode(bare))
-                .replace("{target_port}", Integer.toString(port));
+        String bareHost = encode(NettyClientHelper.peerHost(host));
+        String portValue = Integer.toString(port);
+        StringBuilder result = new StringBuilder();
+        boolean hostUsed = false;
+        boolean portUsed = false;
+        int index = 0;
+        while (index < template.length()) {
+            int open = template.indexOf('{', index);
+            int close = (open < 0) ? -1 : template.indexOf('}', open);
+            if (open < 0) {
+                result.append(template, index, template.length());
+                break;
+            }
+            int stray = template.indexOf('}', index);
+            if (close < 0 || (stray >= 0 && stray < open)) {
+                throw invalidTemplate(template);
+            }
+            result.append(template, index, open);
+            String expression = template.substring(open + 1, close);
+            char operator = expression.isEmpty() ? 0 : expression.charAt(0);
+            boolean query = operator == '?' || operator == '&';
+            String[] names = (query ? expression.substring(1) : expression).split(",", -1);
+            if (!query && names.length != 1) {
+                throw invalidTemplate(template);
+            }
+            for (int i = 0; i < names.length; i++) {
+                String value;
+                if ("target_host".equals(names[i])) {
+                    value = bareHost;
+                    hostUsed = true;
+                } else if ("target_port".equals(names[i])) {
+                    value = portValue;
+                    portUsed = true;
+                } else {
+                    throw invalidTemplate(template);
+                }
+                if (query) {
+                    result.append((i == 0) ? operator : '&').append(names[i]).append('=');
+                }
+                result.append(value);
+            }
+            index = close + 1;
+        }
+        if (!hostUsed || !portUsed || result.indexOf("}") >= 0) {
+            throw invalidTemplate(template);
+        }
+        return result.toString();
+    }
+
+    private static IllegalArgumentException invalidTemplate(String template) {
+        return new IllegalArgumentException(
+                "Invalid CONNECT-UDP URI template path \""
+                        + template
+                        + "\": it must use the target_host and target_port variables, and only"
+                        + " them, in {var}, {?var,...} or {&var,...} expressions");
     }
 
     private static String encode(String value) {
@@ -535,31 +620,47 @@ final class Http3ConnectUdp {
     }
 
     /**
-     * Reads the complete capsules of a buffer, giving the UDP payloads of the DATAGRAM capsules of
-     * context 0 to a sink, and skipping the other capsules.
-     *
-     * @param in The buffer, whose incomplete last capsule is left unread.
-     * @param sink The sink of the UDP payloads.
-     * @throws IOException If a capsule is too large.
+     * Reads the capsules of a request stream (RFC 9297, section 3.2), giving the UDP payloads of
+     * the DATAGRAM capsules of context 0 to a sink. The other capsules, those of unknown types and
+     * the DATAGRAM capsules larger than {@link #MAX_CAPSULE}, are skipped as they arrive, without
+     * being buffered.
      */
-    static void readCapsules(ByteBuf in, CapsuleSink sink) throws IOException {
-        while (in.isReadable()) {
-            int start = in.readerIndex();
-            long type = readVarInt(in);
-            long length = (type < 0) ? -1 : readVarInt(in);
-            if (length < 0) {
-                in.readerIndex(start);
-                return;
-            }
-            if (length > MAX_CAPSULE) {
-                throw new IOException("Capsule too large: " + length + " bytes");
-            }
-            if (in.readableBytes() < length) {
-                in.readerIndex(start);
-                return;
-            }
-            ByteBuf value = in.readSlice((int) length);
-            if (type == DATAGRAM_CAPSULE) {
+    static final class CapsuleReader {
+
+        /** The bytes of the current capsule still to skip. */
+        private long skipping;
+
+        /**
+         * Reads the capsules of a buffer.
+         *
+         * @param in The buffer, whose incomplete last DATAGRAM capsule is left unread, to be
+         *     completed by the next bytes of the stream.
+         * @param sink The sink of the UDP payloads.
+         */
+        void read(ByteBuf in, CapsuleSink sink) {
+            while (in.isReadable()) {
+                if (skipping > 0) {
+                    int skipped = (int) Math.min(skipping, in.readableBytes());
+                    in.skipBytes(skipped);
+                    skipping -= skipped;
+                    continue;
+                }
+                int start = in.readerIndex();
+                long type = readVarInt(in);
+                long length = (type < 0) ? -1 : readVarInt(in);
+                if (length < 0) {
+                    in.readerIndex(start);
+                    return;
+                }
+                if (type != DATAGRAM_CAPSULE || length > MAX_CAPSULE) {
+                    skipping = length;
+                    continue;
+                }
+                if (in.readableBytes() < length) {
+                    in.readerIndex(start);
+                    return;
+                }
+                ByteBuf value = in.readSlice((int) length);
                 long context = readVarInt(value);
                 if (context == UDP_CONTEXT) {
                     // A copy, as the buffer is compacted once read.
@@ -681,6 +782,17 @@ final class Http3ConnectUdp {
 
         /** The capsule bytes read but not complete yet. */
         private ByteBuf pending;
+
+        /** The reader of the capsules of the tunnel. */
+        private final CapsuleReader capsules = new CapsuleReader();
+
+        /** Indicates whether the proxy accepted the tunnel. Read and set on the event loop. */
+        private volatile boolean established;
+
+        /** Indicates whether the proxy accepted the tunnel, once the response is received. */
+        boolean isEstablished() {
+            return established;
+        }
 
         ConnectStream(QuicChannel connection, ProxyConnection proxyConnection) {
             this.connection = connection;
@@ -810,6 +922,7 @@ final class Http3ConnectUdp {
                     if (!response.isDone()) {
                         // Interim responses are skipped.
                         if (status == null || status.length() == 0 || status.charAt(0) != '1') {
+                            established = accepts(headers.headers());
                             response.trySuccess(headers.headers());
                         }
                     } else {
@@ -825,7 +938,7 @@ final class Http3ConnectUdp {
         }
 
         private void readData(ChannelHandlerContext ctx, ByteBuf content) {
-            if (!response.isSuccess()) {
+            if (!established) {
                 // The body of a refusal is discarded.
                 return;
             }
@@ -833,12 +946,7 @@ final class Http3ConnectUdp {
                 pending = ctx.alloc().buffer(content.readableBytes());
             }
             pending.writeBytes(content);
-            try {
-                readCapsules(pending, this::deliver);
-            } catch (IOException e) {
-                ctx.fireExceptionCaught(e);
-                return;
-            }
+            capsules.read(pending, this::deliver);
             if (!pending.isReadable()) {
                 pending.release();
                 pending = null;

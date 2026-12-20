@@ -90,7 +90,8 @@ Changes log
           inside the tunnel, its packets carried by HTTP Datagrams (RFC 9297) in QUIC DATAGRAM
           frames, or in DATAGRAM capsules when they don't fit. The new `proxyConnectUdpPath`
           parameter sets the URI template path of the proxy,
-          `/.well-known/masque/udp/{target_host}/{target_port}/` by default. A proxy that can't be
+          `/.well-known/masque/udp/{target_host}/{target_port}/` by default, such as
+          `/masque{?target_host,target_port}`; an invalid one fails the start. A proxy that can't be
           reached over HTTP/3, doesn't advertise the extended CONNECT method and HTTP Datagrams,
           or refuses the tunnel is used as before, with HTTP/1.1 in a TCP tunnel; a 407 refusal is
           returned with its challenges, as for a TCP tunnel. Netty has no API for HTTP Datagrams

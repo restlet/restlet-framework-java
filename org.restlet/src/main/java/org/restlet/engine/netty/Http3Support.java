@@ -618,7 +618,7 @@ final class Http3Support {
                     proxyDatagramChannel(),
                     proxy,
                     target,
-                    newCodec(Http3ConnectUdp.INNER_UDP_PAYLOAD, false),
+                    () -> newCodec(Http3ConnectUdp.INNER_UDP_PAYLOAD, false),
                     PEER,
                     timeoutMs);
         }

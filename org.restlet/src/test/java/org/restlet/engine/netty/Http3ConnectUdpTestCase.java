@@ -17,7 +17,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.quic.Quic;
-import java.io.IOException;
 import java.io.InputStream;
 import java.net.BindException;
 import java.nio.charset.StandardCharsets;
@@ -238,6 +237,8 @@ class Http3ConnectUdpTestCase {
     void usesCapsulesWithoutQuicDatagrams() throws Exception {
         try (LeakWatch leaks = new LeakWatch()) {
             proxy.quicDatagrams = false;
+            // Preceded by a capsule of an unknown type, too large to be buffered.
+            proxy.largeUnknownCapsule = true;
             start("proxyConnectUdp", "true");
 
             Response get = get("/a");
@@ -345,6 +346,51 @@ class Http3ConnectUdpTestCase {
         assertEquals(
                 "/masque?h=caf%C3%A9.test&p=80",
                 Http3ConnectUdp.expand("/masque?h={target_host}&p={target_port}", "café.test", 80));
+        // The example of RFC 9298, section 2, and a query continuation.
+        assertEquals(
+                "/masque?target_host=192.0.2.6&target_port=443",
+                Http3ConnectUdp.expand("/masque{?target_host,target_port}", "192.0.2.6", 443));
+        assertEquals(
+                "/m?v=1&target_host=h&target_port=1",
+                Http3ConnectUdp.expand("/m?v=1{&target_host,target_port}", "h", 1));
+    }
+
+    @Test
+    void refusesAnInvalidUriTemplate() {
+        for (String template :
+                List.of(
+                        "/masque/{target_host}/",
+                        "/masque/{target_port}/",
+                        "/masque/{target_host}/{target_port}/{other}/",
+                        "/masque/{+target_host}/{target_port}/",
+                        "/masque/{target_host,target_port}/",
+                        "/masque/{target_host/{target_port}/",
+                        "/masque/target_host}/{target_host}/{target_port}/",
+                        "/masque/{target_host}/{target_port}/{")) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> Http3ConnectUdp.expand(template, "h", 1),
+                    template);
+        }
+    }
+
+    @Test
+    void anInvalidUriTemplateFailsTheStart() throws Exception {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> start("proxyConnectUdp", "true", "proxyConnectUdpPath", "/masque/{h}/"));
+        client = null;
+    }
+
+    @Test
+    void fallsBackToTcpWhenTheAcceptanceIsMalformed() throws Exception {
+        proxy.malformedAcceptance = true;
+        start("proxyConnectUdp", "true");
+
+        assertFallback("/a");
+        assertFallback("/b");
+        // A proxy that breaks the capsule protocol is not tried again.
+        assertEquals(1, proxy.requests.get());
     }
 
     @Test
@@ -370,10 +416,11 @@ class Http3ConnectUdpTestCase {
     }
 
     @Test
-    void readsTheDatagramCapsulesAcrossFrames() throws IOException {
+    void readsTheDatagramCapsulesAcrossFrames() {
         ByteBuf stream = Unpooled.buffer();
         ByteBuf first = Unpooled.copiedBuffer("first", StandardCharsets.US_ASCII);
         ByteBuf second = Unpooled.copiedBuffer("second", StandardCharsets.US_ASCII);
+        ByteBuf third = Unpooled.copiedBuffer("third", StandardCharsets.US_ASCII);
         Http3ConnectUdp.writeDatagramCapsule(stream, first);
         // An unknown capsule, skipped.
         Http3ConnectUdp.writeVarInt(stream, 0x2A);
@@ -385,8 +432,17 @@ class Http3ConnectUdpTestCase {
         Http3ConnectUdp.writeVarInt(stream, 2);
         stream.writeByte(9);
         Http3ConnectUdp.writeDatagramCapsule(stream, second);
+        // Datagram and unknown capsules too large to be buffered, skipped.
+        Http3ConnectUdp.writeVarInt(stream, Http3ConnectUdp.DATAGRAM_CAPSULE);
+        Http3ConnectUdp.writeVarInt(stream, Http3ConnectUdp.MAX_CAPSULE + 1L);
+        stream.writeZero(Http3ConnectUdp.MAX_CAPSULE + 1);
+        Http3ConnectUdp.writeVarInt(stream, 0x2A);
+        Http3ConnectUdp.writeVarInt(stream, 2L * Http3ConnectUdp.MAX_CAPSULE);
+        stream.writeZero(2 * Http3ConnectUdp.MAX_CAPSULE);
+        Http3ConnectUdp.writeDatagramCapsule(stream, third);
         first.release();
         second.release();
+        third.release();
 
         List<String> payloads = new ArrayList<>();
         Http3ConnectUdp.CapsuleSink sink =
@@ -394,20 +450,20 @@ class Http3ConnectUdpTestCase {
                     payloads.add(payload.toString(StandardCharsets.US_ASCII));
                     payload.release();
                 };
+        Http3ConnectUdp.CapsuleReader reader = new Http3ConnectUdp.CapsuleReader();
         ByteBuf pending = Unpooled.buffer();
         try {
-            // Fed one byte at a time, as if each came in its own DATA frame.
+            // Fed in small pieces, as if each came in its own DATA frame.
+            int largest = 0;
             while (stream.isReadable()) {
-                pending.writeByte(stream.readByte());
-                Http3ConnectUdp.readCapsules(pending, sink);
+                pending.writeBytes(stream, Math.min(7, stream.readableBytes()));
+                reader.read(pending, sink);
                 pending.discardReadBytes();
+                largest = Math.max(largest, pending.readableBytes());
             }
-            assertEquals(List.of("first", "second"), payloads);
+            assertEquals(List.of("first", "second", "third"), payloads);
             assertEquals(0, pending.readableBytes());
-
-            Http3ConnectUdp.writeVarInt(pending, Http3ConnectUdp.DATAGRAM_CAPSULE);
-            Http3ConnectUdp.writeVarInt(pending, Http3ConnectUdp.MAX_CAPSULE + 1L);
-            assertThrows(IOException.class, () -> Http3ConnectUdp.readCapsules(pending, sink));
+            assertTrue(largest < 16, "The skipped capsules should not be buffered");
         } finally {
             stream.release();
             pending.release();

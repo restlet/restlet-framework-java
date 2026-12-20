@@ -81,6 +81,12 @@ final class ConnectUdpProxy {
     /** Whether the QUIC DATAGRAM frames are supported, otherwise capsules are used. */
     volatile boolean quicDatagrams = true;
 
+    /** Whether the acceptance has a Content-Type, which the capsule protocol forbids. */
+    volatile boolean malformedAcceptance;
+
+    /** Whether an unknown capsule, larger than a DATAGRAM capsule may be, precedes the others. */
+    volatile boolean largeUnknownCapsule;
+
     /** The status refusing CONNECT-UDP requests, or 0 to accept them. */
     volatile int refusal;
 
@@ -276,6 +282,8 @@ final class ConnectUdpProxy {
 
         private ByteBuf pending;
 
+        private final Http3ConnectUdp.CapsuleReader capsules = new Http3ConnectUdp.CapsuleReader();
+
         ProxyStream(ConnectionState state) {
             this.state = state;
         }
@@ -290,7 +298,7 @@ final class ConnectUdpProxy {
                         pending = ctx.alloc().buffer();
                     }
                     pending.writeBytes(data.content());
-                    Http3ConnectUdp.readCapsules(
+                    capsules.read(
                             pending,
                             payload -> {
                                 capsulesIn.incrementAndGet();
@@ -367,7 +375,24 @@ final class ConnectUdpProxy {
                         tunnels.incrementAndGet();
                         DefaultHttp3HeadersFrame ok = new DefaultHttp3HeadersFrame();
                         ok.headers().status("200").set("capsule-protocol", "?1");
-                        ctx.writeAndFlush(ok);
+                        if (malformedAcceptance) {
+                            ok.headers().set("content-type", "application/octet-stream");
+                        }
+                        ctx.write(ok);
+                        if (largeUnknownCapsule) {
+                            // Skipped by the client, as RFC 9297 asks, in several DATA frames.
+                            int length = Http3ConnectUdp.MAX_CAPSULE + 4096;
+                            ByteBuf header = ctx.alloc().buffer(16);
+                            Http3ConnectUdp.writeVarInt(header, 0x2A);
+                            Http3ConnectUdp.writeVarInt(header, length);
+                            ctx.write(new DefaultHttp3DataFrame(header));
+                            for (int sent = 0; sent < length; sent += 16_384) {
+                                ByteBuf chunk = ctx.alloc().buffer(16_384);
+                                chunk.writeZero(Math.min(16_384, length - sent));
+                                ctx.write(new DefaultHttp3DataFrame(chunk));
+                            }
+                        }
+                        ctx.flush();
                     });
         }
 

@@ -203,8 +203,10 @@ import org.restlet.representation.Representation;
  * <td>proxyConnectUdpPath</td>
  * <td>String</td>
  * <td>/.well-known/masque/udp/{target_host}/{target_port}/</td>
- * <td>The path of the URI template of the CONNECT-UDP proxy, with the "target_host" and
- * "target_port" variables (RFC 9298, section 2).</td>
+ * <td>The path of the URI template of the CONNECT-UDP proxy, which must use the "target_host" and
+ * "target_port" variables (RFC 9298, section 2), and only them, in "{var}", "{?var,...}" or
+ * "{&amp;var,...}" expressions, such as "/masque{?target_host,target_port}". An invalid template
+ * fails the start of the client.</td>
  * </tr>
  * <tr>
  * <td>proxyPort</td>
@@ -372,6 +374,9 @@ public abstract class NettyClientHelper extends ClientHelper {
      * ("host:port host:port"), whose requests go through the TCP tunnel.
      */
     private final Set<String> connectUdpRefused = ConcurrentHashMap.newKeySet();
+
+    /** The locks serializing the opening of the QUIC connections, per key of the connection. */
+    private final Map<String, Object> http3Locks = new ConcurrentHashMap<>();
 
     /** The connection pools, per origin, and per proxy credentials for tunnels. */
     private final Map<PoolKey, OriginPool> pools = new ConcurrentHashMap<>();
@@ -724,9 +729,7 @@ public abstract class NettyClientHelper extends ClientHelper {
         Http3Support.Client client = getHttp3Client();
         String origin = call.getTargetHost() + ":" + call.getTargetPort();
         String proxyKey = (proxy == null) ? null : proxy.getHostString() + ":" + proxy.getPort();
-        if (proxyKey != null
-                && (connectUdpRefused.contains(proxyKey)
-                        || connectUdpRefused.contains(proxyKey + " " + origin))) {
+        if (isConnectUdpRefused(proxyKey, origin)) {
             return null;
         }
         // Tunnels opened with different proxy credentials are not shared.
@@ -736,9 +739,14 @@ public abstract class NettyClientHelper extends ClientHelper {
                         : origin + " via " + proxyKey + " as " + call.getTunnelProxyIdentity();
         Channel connection = http3Connections.get(key);
         if (connection == null || !connection.isActive()) {
-            synchronized (http3Connections) {
+            // A connection being opened only holds up the calls to the same destination.
+            synchronized (http3Locks.computeIfAbsent(key, k -> new Object())) {
                 connection = http3Connections.get(key);
                 if (connection == null || !connection.isActive()) {
+                    if (isConnectUdpRefused(proxyKey, origin)) {
+                        // Refused while this call waited for the lock.
+                        return null;
+                    }
                     if (proxy == null) {
                         connection =
                                 client.connect(
@@ -762,6 +770,19 @@ public abstract class NettyClientHelper extends ClientHelper {
         call.setStreamKind(StreamKind.HTTP3);
         return client.openStream(
                 connection, handler, new HttpContentDecompressor(false, 0), getConnectTimeout());
+    }
+
+    /**
+     * Indicates whether a proxy can't tunnel to an origin with CONNECT-UDP, as found earlier.
+     *
+     * @param proxyKey The key of the proxy, or null without proxy.
+     * @param origin The key of the origin.
+     * @return True if the proxy can't tunnel to the origin.
+     */
+    private boolean isConnectUdpRefused(String proxyKey, String origin) {
+        return proxyKey != null
+                && (connectUdpRefused.contains(proxyKey)
+                        || connectUdpRefused.contains(proxyKey + " " + origin));
     }
 
     /**
@@ -1433,6 +1454,10 @@ public abstract class NettyClientHelper extends ClientHelper {
         if (getTransportMode() == TransportMode.HTTP3) {
             Http3Availability.ensureAvailable();
             getLogger().warning("HTTP/3 support is experimental");
+            if (isProxyConnectUdp()) {
+                // An invalid URI template is a configuration error, refused at once (RFC 9298).
+                Http3ConnectUdp.expand(getProxyConnectUdpPath(), "example.org", 443);
+            }
             boolean httpsProxy = getHttpsProxyHost() != null;
             if ((httpsProxy && !isProxyConnectUdp())
                     || (!httpsProxy && getSocksProxyHost() != null)) {
@@ -1465,6 +1490,7 @@ public abstract class NettyClientHelper extends ClientHelper {
         permits.clear();
         http3Connections.clear();
         connectUdpRefused.clear();
+        http3Locks.clear();
         http3Client = null;
         if (g != null) {
             g.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
