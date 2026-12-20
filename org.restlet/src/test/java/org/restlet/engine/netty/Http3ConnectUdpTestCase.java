@@ -329,9 +329,25 @@ class Http3ConnectUdpTestCase {
     }
 
     @Test
+    void keepsTheOpenTunnelsAfterAProxyWideRefusal() throws Exception {
+        start("proxyConnectUdp", "true", "connectTimeout", "4000");
+
+        Response before = client.handle(withProxyCredentials("/a", "user"));
+        assertEquals("3.0", before.getProtocol().getVersion());
+        // Other proxy credentials need another tunnel, which the proxy no longer answers.
+        proxy.silent = true;
+        assertFallback(withProxyCredentials("/b", "other"));
+        Response after = client.handle(withProxyCredentials("/c", "user"));
+        assertEquals(Status.SUCCESS_OK, after.getStatus());
+        assertEquals("3.0", after.getProtocol().getVersion());
+        assertEquals(1, proxy.tunnels.get());
+    }
+
+    @Test
     void fallsBackToTcpWhenTheProxyDoesntAnswerConnectUdp() throws Exception {
         proxy.silent = true;
-        start("proxyConnectUdp", "true", "connectTimeout", "1500");
+        // Long enough for the handshake and the SETTINGS of the proxy on a slow machine.
+        start("proxyConnectUdp", "true", "connectTimeout", "4000");
 
         assertFallback("/a");
         assertFallback("/b");

@@ -740,12 +740,13 @@ public abstract class NettyClientHelper extends ClientHelper {
         // Tunnels opened with different proxy credentials are not shared.
         String identity = String.valueOf(call.getTunnelProxyIdentity());
         String originKey = proxyKey + " " + origin + " as " + identity;
-        if (isConnectUdpRefused(proxyKey, originKey)) {
-            return null;
-        }
         String key = (proxyKey == null) ? origin : origin + " via " + proxyKey + " as " + identity;
         Channel connection = http3Connections.get(key);
         if (connection == null || !connection.isActive()) {
+            // A refusal only prevents opening new tunnels: the open ones stay in use.
+            if (isConnectUdpRefused(proxyKey, originKey)) {
+                return null;
+            }
             // A connection being opened only holds up the calls to the same destination.
             synchronized (http3Locks.computeIfAbsent(key, k -> new Object())) {
                 connection = http3Connections.get(key);
