@@ -93,9 +93,9 @@ Changes log
           `/.well-known/masque/udp/{target_host}/{target_port}/` by default, such as
           `/masque{?target_host,target_port}`; an invalid one fails the start. A proxy that can't be
           reached over HTTP/3, doesn't advertise the extended CONNECT method and HTTP Datagrams,
-          or refuses the tunnel is used as before, with HTTP/1.1 in a TCP tunnel; a 407 refusal is
-          returned with its challenges, as for a TCP tunnel. Netty has no API for HTTP Datagrams
-          yet, so Restlet frames them itself.
+          or refuses the tunnel is used as before, with HTTP/1.1 in a TCP tunnel, and CONNECT-UDP
+          is tried again after 5 minutes; a 407 refusal is returned with its challenges, as for a
+          TCP tunnel. Netty has no API for HTTP Datagrams yet, so Restlet frames them itself.
         - The credentials cookie of `CookieAuthenticator` is now `Secure` when the request is
           confidential, and has the attribute `SameSite=Lax`. The Javadoc of `getCredentialsCookie()`
           shows how to change an attribute (#1853).

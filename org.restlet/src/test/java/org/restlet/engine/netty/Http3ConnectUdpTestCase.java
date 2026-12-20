@@ -305,6 +305,29 @@ class Http3ConnectUdpTestCase {
     }
 
     @Test
+    void remembersARefusalPerProxyCredentials() throws Exception {
+        proxy.refusal = 403;
+        start("proxyConnectUdp", "true");
+
+        assertFallback(withProxyCredentials("/a", "user"));
+        assertFallback(withProxyCredentials("/b", "user"));
+        assertEquals(1, proxy.requests.get());
+        // Other proxy credentials may be allowed to tunnel.
+        assertFallback(withProxyCredentials("/c", "other"));
+        assertEquals(2, proxy.requests.get());
+    }
+
+    @Test
+    void fallsBackToTcpWhenTheProxyDoesntAnswerConnectUdp() throws Exception {
+        proxy.silent = true;
+        start("proxyConnectUdp", "true", "connectTimeout", "1500");
+
+        assertFallback("/a");
+        assertFallback("/b");
+        assertEquals(1, proxy.requests.get());
+    }
+
+    @Test
     void fallsBackToTcpWhenTheProxyIsNotReachableOverUdp() throws Exception {
         proxy.udp = false;
         start("proxyConnectUdp", "true", "connectTimeout", "1500");
@@ -325,8 +348,20 @@ class Http3ConnectUdpTestCase {
         assertEquals(0, proxy.requests.get());
     }
 
+    private Request withProxyCredentials(String path, String user) {
+        Request request = new Request(Method.GET, uri(path));
+        request.setProxyChallengeResponse(
+                new ChallengeResponse(ChallengeScheme.HTTP_BASIC, user, "pass"));
+        return request;
+    }
+
     private void assertFallback(String path) {
-        Response response = get(path);
+        assertFallback(new Request(Method.GET, uri(path)));
+    }
+
+    private void assertFallback(Request request) {
+        String path = request.getResourceRef().getPath();
+        Response response = client.handle(request);
         assertEquals(Status.SUCCESS_OK, response.getStatus());
         assertEquals("GET " + path, response.getEntityAsText());
         assertEquals("1.1", response.getProtocol().getVersion());

@@ -263,12 +263,10 @@ final class Http3ConnectUdp {
                                 remaining(deadline),
                                 "No answer from the proxy " + proxy + " to CONNECT-UDP");
             } catch (ConnectException e) {
-                // A proxy that resets the stream or closes the connection rather than answer
-                // doesn't support CONNECT-UDP; a timeout is reported as such.
-                if (connectStream.response.isDone()) {
-                    throw new RefusedException(e.getMessage(), true, e);
-                }
-                throw e;
+                // A proxy that resets the stream, closes the connection or doesn't answer in
+                // time can't tunnel with CONNECT-UDP for now: the refusal is only remembered for
+                // a while.
+                throw new RefusedException(e.getMessage(), true, e);
             }
             int status = status(response);
             if (status == 407) {
@@ -438,9 +436,9 @@ final class Http3ConnectUdp {
      * @param host The host name of the origin server, an IPv6 literal being bracketed or not.
      * @param port The port of the origin server.
      * @return The path.
-     * @throws IllegalArgumentException If the template doesn't use both variables, uses another
-     *     variable or another kind of expression, or is malformed: RFC 9298 asks the client to
-     *     reject such a configuration.
+     * @throws IllegalArgumentException If the template doesn't use both variables, which RFC 9298
+     *     requires, or is malformed. Other variables and other kinds of expressions, which RFC 9298
+     *     allows, are rejected too: this client doesn't support them.
      */
     static String expand(String template, String host, int port) {
         String bareHost = encode(NettyClientHelper.peerHost(host));

@@ -87,6 +87,9 @@ final class ConnectUdpProxy {
     /** Whether an unknown capsule, larger than a DATAGRAM capsule may be, precedes the others. */
     volatile boolean largeUnknownCapsule;
 
+    /** Whether the CONNECT-UDP requests are left unanswered. */
+    volatile boolean silent;
+
     /** The status refusing CONNECT-UDP requests, or 0 to accept them. */
     volatile int refusal;
 
@@ -337,6 +340,10 @@ final class ConnectUdpProxy {
             }
             if (refusal != 0) {
                 respond(ctx, refusal, true);
+                return;
+            }
+            if (silent) {
+                // Never answers.
                 return;
             }
 
