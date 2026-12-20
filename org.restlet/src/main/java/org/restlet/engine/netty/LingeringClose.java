@@ -41,7 +41,7 @@ final class LingeringClose extends ChannelDuplexHandler {
     static final long TIMEOUT_MS = 2000;
 
     /** The maximum number of bytes that a closing connection discards. */
-    static final long MAX_BYTES = 1024 * 1024;
+    static final long MAX_BYTES = 1024L * 1024;
 
     /**
      * Makes the next close of an HTTP/1.1 connection a lingering one. Does nothing on a connection
