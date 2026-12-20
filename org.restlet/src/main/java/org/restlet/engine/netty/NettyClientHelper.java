@@ -197,7 +197,9 @@ import org.restlet.representation.Representation;
  * CONNECT tunnel over TCP, as when false; a refusal for lack of proxy credentials (407) is
  * returned as is. Such a fallback is remembered for 5 minutes, for the proxy, or for the origin
  * and the proxy credentials when only that origin was refused, before CONNECT-UDP is tried again.
- * The proxy credentials of the request are sent with the CONNECT-UDP request.</td>
+ * The proxy credentials of the request are sent with the CONNECT-UDP request. As in direct HTTP/3,
+ * the origin server must support HTTP/3: once the proxy opened the tunnel, a failure to connect to
+ * the origin server fails the request.</td>
  * </tr>
  * <tr>
  * <td>proxyConnectUdpPath</td>
@@ -815,7 +817,10 @@ public abstract class NettyClientHelper extends ClientHelper {
      */
     private boolean refuseConnectUdp(String key) {
         boolean known = isConnectUdpRefused(key);
-        connectUdpRefused.put(key, System.nanoTime() + CONNECT_UDP_REFUSAL_TTL);
+        long now = System.nanoTime();
+        // Forgets the expired refusals, so that they don't pile up.
+        connectUdpRefused.values().removeIf(expiry -> now - expiry >= 0);
+        connectUdpRefused.put(key, now + CONNECT_UDP_REFUSAL_TTL);
         return !known;
     }
 
@@ -897,7 +902,6 @@ public abstract class NettyClientHelper extends ClientHelper {
                     } catch (GeneralSecurityException e) {
                         throw new IOException("Unable to create the HTTP/3 client", e);
                     }
-                    connections.add(result.channel());
                     this.http3Client = result;
                 }
             }
@@ -1522,12 +1526,17 @@ public abstract class NettyClientHelper extends ClientHelper {
             connections.forEach(c -> c.attr(NettyClientHandler.CLIENT_STOPPED).set(Boolean.TRUE));
             connections.close().awaitUninterruptibly(5, TimeUnit.SECONDS);
         }
+        Http3Support.Client h3 = http3Client;
+        http3Client = null;
+        if (h3 != null) {
+            // After the QUIC connections, whose closing goes through these UDP channels.
+            h3.close(5000);
+        }
         pools.clear();
         permits.clear();
         http3Connections.clear();
         connectUdpRefused.clear();
         http3Locks.clear();
-        http3Client = null;
         if (g != null) {
             g.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
         }

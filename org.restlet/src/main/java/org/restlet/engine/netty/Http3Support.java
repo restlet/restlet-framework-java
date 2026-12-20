@@ -562,12 +562,22 @@ final class Http3Support {
         }
 
         /**
-         * Returns the UDP channel, so that the connector can close it on stop.
+         * Closes the UDP channels, once the connector closed its QUIC connections, so that their
+         * CONNECTION_CLOSE frames, and those of the proxy connections that the tunnels close in
+         * turn, could still be sent. The UDP channel of the proxy connections closes first, as the
+         * tunnels write to it.
          *
-         * @return The UDP channel.
+         * @param timeoutMs How long to wait for each channel to close.
          */
-        Channel channel() {
-            return datagramChannel;
+        void close(long timeoutMs) {
+            Channel proxy;
+            synchronized (this) {
+                proxy = proxyDatagramChannel;
+            }
+            if (proxy != null) {
+                proxy.close().awaitUninterruptibly(timeoutMs);
+            }
+            datagramChannel.close().awaitUninterruptibly(timeoutMs);
         }
 
         /**

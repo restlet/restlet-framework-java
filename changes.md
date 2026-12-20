@@ -95,7 +95,8 @@ Changes log
           reached over HTTP/3, doesn't advertise the extended CONNECT method and HTTP Datagrams,
           or refuses the tunnel is used as before, with HTTP/1.1 in a TCP tunnel, and CONNECT-UDP
           is tried again after 5 minutes; a 407 refusal is returned with its challenges, as for a
-          TCP tunnel. Netty has no API for HTTP Datagrams yet, so Restlet frames them itself.
+          TCP tunnel. As in direct HTTP/3, the origin server must support HTTP/3. Netty has no API
+          for HTTP Datagrams yet, so Restlet frames them itself.
         - The credentials cookie of `CookieAuthenticator` is now `Secure` when the request is
           confidential, and has the attribute `SameSite=Lax`. The Javadoc of `getCredentialsCookie()`
           shows how to change an attribute (#1853).

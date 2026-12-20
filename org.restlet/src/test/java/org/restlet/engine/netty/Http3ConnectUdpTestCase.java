@@ -167,7 +167,7 @@ class Http3ConnectUdpTestCase {
         context.getParameters().add("truststorePassword", PASSWORD);
         context.getParameters().add("trustStoreType", "PKCS12");
         context.getParameters().add("connectTimeout", "5000");
-        context.getParameters().add("idleTimeout", "10000");
+        context.getParameters().add("idleTimeout", "30000");
         context.getParameters().add("proxyHost", "localhost");
         context.getParameters().add("proxyPort", Integer.toString(proxy.port()));
         // The origin server is on the loopback interface, by default reached without proxy.
@@ -189,7 +189,8 @@ class Http3ConnectUdpTestCase {
 
     /** Waits for the relays of the proxy to close, once the tunnels are closed. */
     private void awaitNoRelay() throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        // Well under the idle timeouts (30 s): the client closes the proxy connections on stop.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!proxy.relays.isEmpty() && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
