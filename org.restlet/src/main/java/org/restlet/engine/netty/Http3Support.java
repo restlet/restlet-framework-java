@@ -62,8 +62,9 @@ import org.restlet.engine.ssl.SslContextFactory;
 
 /**
  * Experimental HTTP/3 support, over QUIC. All the references to the Netty QUIC and HTTP/3 classes
- * are kept in this class, so that the optional {@code io.netty:netty-codec-http3} dependency and
- * its native QUIC library are only needed when HTTP/3 is enabled.
+ * are kept in this class and in {@link Http3ConnectUdp}, so that the optional {@code
+ * io.netty:netty-codec-http3} dependency and its native QUIC library are only needed when HTTP/3 is
+ * enabled.
  *
  * <p>Limits of this experimental support:
  *
@@ -76,7 +77,8 @@ import org.restlet.engine.ssl.SslContextFactory;
  *       SslContextFactory} implementations, and the enabled cipher suites and protocols settings,
  *       are not supported.
  *   <li>The client only uses HTTP/3 when asked to ("httpClientTransportMode" set to HTTP3), for
- *       HTTPS URIs and without proxy. It doesn't discover HTTP/3 with the "Alt-Svc" header.
+ *       HTTPS URIs, without proxy or, when "proxyConnectUdp" is true, through the CONNECT-UDP
+ *       tunnel (RFC 9298) of an HTTP/3 proxy. It doesn't discover HTTP/3 with the "Alt-Svc" header.
  *   <li>Server push, 0-RTT and connection migration are not supported.
  *   <li>QUIC address validation tokens are not cryptographically protected (Netty's insecure token
  *       handler), so the server doesn't resist address spoofing as well as a production QUIC server
@@ -101,6 +103,9 @@ final class Http3Support {
     private static final long MAX_STREAM_DATA = 1024L * 1024;
 
     private static final long MAX_STREAMS = 100;
+
+    /** The QUIC DATAGRAM frames queued for sending and reading, per connection. */
+    private static final int DATAGRAM_QUEUE = 1024;
 
     private Http3Support() {}
 
@@ -442,13 +447,59 @@ final class Http3Support {
 
     // ------------------------------------------------------------------ client
 
-    /** HTTP/3 client: one UDP channel shared by the QUIC connections of a client connector. */
+    /**
+     * HTTP/3 client: one UDP channel shared by the QUIC connections of a client connector, and
+     * another one, opened on first use, by its QUIC connections to CONNECT-UDP proxies.
+     */
     static final class Client {
 
-        private final Channel datagramChannel;
+        private final EventLoopGroup group;
 
-        private Client(Channel datagramChannel) {
-            this.datagramChannel = datagramChannel;
+        private final QuicSslContext sslContext;
+
+        private final long idleTimeoutMs;
+
+        /** The UDP channel of the direct connections, bound on creation. */
+        private Channel datagramChannel;
+
+        /** The UDP channel of the connections to CONNECT-UDP proxies, opened on first use. */
+        private Channel proxyDatagramChannel;
+
+        private Client(EventLoopGroup group, QuicSslContext sslContext, long idleTimeoutMs) {
+            this.group = group;
+            this.sslContext = sslContext;
+            this.idleTimeoutMs = idleTimeoutMs;
+        }
+
+        /**
+         * Creates a QUIC client codec, choosing the TLS peer of each connection from its {@link
+         * #PEER} attribute.
+         *
+         * @param maxUdpPayload The max UDP payload to send and receive, or 0 for the default.
+         * @param datagrams True to support QUIC DATAGRAM frames.
+         * @return The codec.
+         */
+        private ChannelHandler newCodec(long maxUdpPayload, boolean datagrams) {
+            var builder =
+                    configure(Http3.newQuicClientCodecBuilder(), idleTimeoutMs)
+                            .sslEngineProvider(
+                                    connection -> {
+                                        InetSocketAddress peer = connection.attr(PEER).get();
+                                        return (peer == null)
+                                                ? sslContext.newEngine(connection.alloc())
+                                                : sslContext.newEngine(
+                                                        connection.alloc(),
+                                                        NettyClientHelper.peerHost(
+                                                                peer.getHostString()),
+                                                        peer.getPort());
+                                    });
+            if (maxUdpPayload > 0) {
+                builder.maxSendUdpPayloadSize(maxUdpPayload).maxRecvUdpPayloadSize(maxUdpPayload);
+            }
+            if (datagrams) {
+                builder.datagram(DATAGRAM_QUEUE, DATAGRAM_QUEUE);
+            }
+            return builder.build();
         }
 
         /**
@@ -487,41 +538,46 @@ final class Http3Support {
             if (hostnameVerification) {
                 builder.endpointIdentificationAlgorithm("HTTPS");
             }
-            final QuicSslContext sslContext = builder.build();
-
-            ChannelHandler codec =
-                    configure(Http3.newQuicClientCodecBuilder(), idleTimeoutMs)
-                            .sslEngineProvider(
-                                    connection -> {
-                                        InetSocketAddress peer = connection.attr(PEER).get();
-                                        return (peer == null)
-                                                ? sslContext.newEngine(connection.alloc())
-                                                : sslContext.newEngine(
-                                                        connection.alloc(),
-                                                        NettyClientHelper.peerHost(
-                                                                peer.getHostString()),
-                                                        peer.getPort());
-                                    })
-                            .build();
-
-            Channel channel =
-                    new Bootstrap()
-                            .group(group)
-                            .channel(NioDatagramChannel.class)
-                            .handler(codec)
-                            .bind(0)
-                            .sync()
-                            .channel();
-            return new Client(channel);
+            Client result = new Client(group, builder.build(), idleTimeoutMs);
+            result.datagramChannel = result.bind(0, false);
+            return result;
         }
 
         /**
-         * Returns the UDP channel, so that the connector can close it on stop.
+         * Binds a UDP channel with a QUIC client codec.
          *
+         * @param maxUdpPayload The max UDP payload, or 0 for the default.
+         * @param datagrams True to support QUIC DATAGRAM frames.
          * @return The UDP channel.
+         * @throws InterruptedException If interrupted while binding.
          */
-        Channel channel() {
-            return datagramChannel;
+        private Channel bind(long maxUdpPayload, boolean datagrams) throws InterruptedException {
+            return new Bootstrap()
+                    .group(group)
+                    .channel(NioDatagramChannel.class)
+                    .handler(newCodec(maxUdpPayload, datagrams))
+                    .bind(0)
+                    .sync()
+                    .channel();
+        }
+
+        /**
+         * Closes the UDP channels, once the connector closed its QUIC connections, so that their
+         * CONNECTION_CLOSE frames, and those of the proxy connections that the tunnels close in
+         * turn, could still be sent. The UDP channel of the proxy connections closes first, as the
+         * tunnels write to it.
+         *
+         * @param timeoutMs How long to wait for each channel to close.
+         */
+        void close(long timeoutMs) {
+            Channel proxy;
+            synchronized (this) {
+                proxy = proxyDatagramChannel;
+            }
+            if (proxy != null) {
+                proxy.close().awaitUninterruptibly(timeoutMs);
+            }
+            datagramChannel.close().awaitUninterruptibly(timeoutMs);
         }
 
         /**
@@ -546,6 +602,60 @@ final class Http3Support {
                             .connect();
             return NettyFutures.await(
                     future, timeoutMs, "Unable to connect with HTTP/3 to " + host + ":" + port);
+        }
+
+        /**
+         * Opens a QUIC connection to an origin through a CONNECT-UDP tunnel of an HTTP/3 proxy (RFC
+         * 9298).
+         *
+         * @param target The tunnel to open.
+         * @param timeoutMs The connect timeout.
+         * @return The QUIC connection to the origin.
+         * @throws Http3ConnectUdp.RefusedException If the proxy can't or won't tunnel.
+         * @throws IOException If the tunnel or the connection through it fails, or with an {@link
+         *     io.netty.handler.proxy.HttpProxyHandler.HttpProxyConnectException} if the proxy
+         *     requires authentication.
+         */
+        Channel connect(Http3ConnectUdp.Target target, long timeoutMs) throws IOException {
+            InetSocketAddress proxy = new InetSocketAddress(target.proxyHost(), target.proxyPort());
+            if (proxy.isUnresolved()) {
+                throw new Http3ConnectUdp.RefusedException(
+                        "Unable to resolve the proxy " + target.proxyHost(),
+                        true,
+                        new java.net.UnknownHostException(target.proxyHost()));
+            }
+            return Http3ConnectUdp.open(
+                    proxyDatagramChannel(),
+                    proxy,
+                    target,
+                    () -> newCodec(Http3ConnectUdp.INNER_UDP_PAYLOAD, false),
+                    PEER,
+                    timeoutMs);
+        }
+
+        /**
+         * Returns the UDP channel of the connections to CONNECT-UDP proxies, opening it on first
+         * use. It closes with the UDP channel of the client.
+         *
+         * @return The UDP channel.
+         * @throws IOException If it can't be opened.
+         */
+        private synchronized Channel proxyDatagramChannel() throws IOException {
+            if (proxyDatagramChannel == null) {
+                try {
+                    final Channel channel = bind(Http3ConnectUdp.OUTER_UDP_PAYLOAD, true);
+                    datagramChannel.closeFuture().addListener(f -> channel.close());
+                    if (!datagramChannel.isOpen()) {
+                        channel.close();
+                    }
+                    proxyDatagramChannel = channel;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.InterruptedIOException(
+                            "Interrupted while creating the HTTP/3 proxy client");
+                }
+            }
+            return proxyDatagramChannel;
         }
 
         /**

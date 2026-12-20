@@ -81,6 +81,22 @@ Changes log
           operation's next write, and streaming both ways at once needs HTTP/2. Tested against
           the generated clients over `SmithyClientAdapter` and over the SDK's own `java.net.http`
           transport.
+        - The experimental HTTP/3 support of the Netty client can go through an HTTP/3 proxy, in a
+          CONNECT-UDP tunnel (MASQUE, RFC 9298), where the HTTPS requests sent through a proxy
+          used HTTP/1.1 over TCP (#1572). It is enabled with the new `proxyConnectUdp` parameter
+          (experimental, `false` by default) in the `HTTP3` transport mode: the client sends an
+          extended CONNECT request to the proxy, on its UDP port of the `proxyPort` number, with
+          the proxy credentials of the request, and runs the QUIC connection to the origin server
+          inside the tunnel, its packets carried by HTTP Datagrams (RFC 9297) in QUIC DATAGRAM
+          frames, or in DATAGRAM capsules when they don't fit. The new `proxyConnectUdpPath`
+          parameter sets the URI template path of the proxy,
+          `/.well-known/masque/udp/{target_host}/{target_port}/` by default, such as
+          `/masque{?target_host,target_port}`; an invalid one fails the start. A proxy that can't be
+          reached over HTTP/3, doesn't advertise the extended CONNECT method and HTTP Datagrams,
+          or refuses the tunnel is used as before, with HTTP/1.1 in a TCP tunnel, and CONNECT-UDP
+          is tried again after 5 minutes; a 407 refusal is returned with its challenges, as for a
+          TCP tunnel. As in direct HTTP/3, the origin server must support HTTP/3. Netty has no API
+          for HTTP Datagrams yet, so Restlet frames them itself.
         - The credentials cookie of `CookieAuthenticator` is now `Secure` when the request is
           confidential, and has the attribute `SameSite=Lax`. The Javadoc of `getCredentialsCookie()`
           shows how to change an attribute (#1853).
