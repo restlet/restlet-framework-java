@@ -748,27 +748,44 @@ public abstract class NettyClientHelper extends ClientHelper {
                 return null;
             }
             // A connection being opened only holds up the calls to the same destination.
-            synchronized (http3Locks.computeIfAbsent(key, k -> new Object())) {
-                connection = http3Connections.get(key);
-                if (connection == null || !connection.isActive()) {
-                    if (isConnectUdpRefused(proxyKey, originKey)) {
-                        // Refused while this call waited for the lock.
-                        return null;
-                    }
-                    if (proxy == null) {
-                        connection =
-                                client.connect(
-                                        call.getTargetHost(),
-                                        call.getTargetPort(),
-                                        getConnectTimeout());
-                    } else {
-                        connection = connectThroughProxy(client, call, proxy, proxyKey, originKey);
-                        if (connection == null) {
+            Object lock = http3Locks.computeIfAbsent(key, k -> new Object());
+            synchronized (lock) {
+                try {
+                    connection = http3Connections.get(key);
+                    if (connection == null || !connection.isActive()) {
+                        if (isConnectUdpRefused(proxyKey, originKey)) {
+                            // Refused while this call waited for the lock.
                             return null;
                         }
+                        if (proxy == null) {
+                            connection =
+                                    client.connect(
+                                            call.getTargetHost(),
+                                            call.getTargetPort(),
+                                            getConnectTimeout());
+                        } else {
+                            connection =
+                                    connectThroughProxy(client, call, proxy, proxyKey, originKey);
+                            if (connection == null) {
+                                return null;
+                            }
+                        }
+                        connections.add(connection);
+                        http3Connections.put(key, connection);
+                        // Forgotten once closed, so that the maps don't keep every key used.
+                        final Channel opened = connection;
+                        opened.closeFuture()
+                                .addListener(
+                                        f -> {
+                                            if (http3Connections.remove(key, opened)) {
+                                                http3Locks.remove(key, lock);
+                                            }
+                                        });
                     }
-                    connections.add(connection);
-                    http3Connections.put(key, connection);
+                } finally {
+                    if (!http3Connections.containsKey(key)) {
+                        http3Locks.remove(key, lock);
+                    }
                 }
             }
         }

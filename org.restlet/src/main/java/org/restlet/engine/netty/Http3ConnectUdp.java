@@ -230,17 +230,8 @@ final class Http3ConnectUdp {
             } catch (ConnectException e) {
                 throw new RefusedException(e.getMessage(), true, e);
             }
-            if (!Boolean.TRUE.equals(settings.connectProtocolEnabled())
-                    || !Boolean.TRUE.equals(settings.h3DatagramEnabled())) {
-                throw new RefusedException(
-                        "The proxy "
-                                + proxy
-                                + " doesn't support the extended CONNECT method and HTTP"
-                                + " Datagrams that CONNECT-UDP requires",
-                        true,
-                        null);
-            }
-            if (!proxyConnection.supportsQuicDatagrams()) {
+            if (Boolean.TRUE.equals(settings.h3DatagramEnabled())
+                    && !proxyConnection.supportsQuicDatagrams()) {
                 // RFC 9297, section 2.1.1: HTTP Datagrams require the QUIC DATAGRAM extension,
                 // known once the connection is established, before the SETTINGS are read.
                 outer.close(true, Http3ErrorCode.H3_SETTINGS_ERROR.code(), Unpooled.EMPTY_BUFFER);
@@ -251,20 +242,35 @@ final class Http3ConnectUdp {
                         true,
                         null);
             }
+            if (!Boolean.TRUE.equals(settings.connectProtocolEnabled())
+                    || !Boolean.TRUE.equals(settings.h3DatagramEnabled())) {
+                throw new RefusedException(
+                        "The proxy "
+                                + proxy
+                                + " doesn't support the extended CONNECT method and HTTP"
+                                + " Datagrams that CONNECT-UDP requires",
+                        true,
+                        null);
+            }
 
             final ConnectStream connectStream = new ConnectStream(outer, proxyConnection);
-            NettyFutures.await(
-                    Http3.newRequestStreamBootstrap(
-                                    outer,
-                                    new Http3RequestStreamInitializer() {
-                                        @Override
-                                        protected void initRequestStream(QuicStreamChannel ch) {
-                                            ch.pipeline().addLast(connectStream);
-                                        }
-                                    })
-                            .create(),
-                    remaining(deadline),
-                    "Unable to open a CONNECT-UDP stream to the proxy " + proxy);
+            try {
+                NettyFutures.await(
+                        Http3.newRequestStreamBootstrap(
+                                        outer,
+                                        new Http3RequestStreamInitializer() {
+                                            @Override
+                                            protected void initRequestStream(QuicStreamChannel ch) {
+                                                ch.pipeline().addLast(connectStream);
+                                            }
+                                        })
+                                .create(),
+                        remaining(deadline),
+                        "Unable to open a CONNECT-UDP stream to the proxy " + proxy);
+            } catch (ConnectException e) {
+                // Such as a proxy that grants no request stream.
+                throw new RefusedException(e.getMessage(), true, e);
+            }
             connectStream.sendRequest(target);
 
             Http3Headers response;
