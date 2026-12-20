@@ -105,7 +105,10 @@ public final class SmithyServerAdapter extends Restlet {
     }
 
     /**
-     * Sets the largest request body accepted, 10 MiB by default.
+     * Sets the largest request body accepted, 10 MiB by default, answered with a 413 response
+     * beyond. For an operation with an input event stream, it bounds each event rather than the
+     * body: an event beyond it fails the operation's reader, and the call gets a 413 response if
+     * the operation was still running.
      *
      * @param value A positive number of bytes.
      */
@@ -149,7 +152,8 @@ public final class SmithyServerAdapter extends Restlet {
 
     /**
      * Sets the time an operation may run, 30 seconds by default. Streaming its response body
-     * afterwards is not bounded.
+     * afterwards is not bounded, nor is reading an input event stream from another thread than the
+     * operation's, while reading it before the operation returns counts.
      *
      * @param value A positive duration.
      */

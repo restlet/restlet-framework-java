@@ -198,17 +198,7 @@ public final class SmithyServerHost implements AutoCloseable {
         Exchange exchange = new Exchange();
         // Runs on a connector I/O thread: a body neither written nor released, as when the peer
         // left before the response was committed, is closed elsewhere.
-        response.getDeliverySignal()
-                .whenComplete(
-                        (failure, error) -> {
-                            exchange.release();
-                            DataStream unsent = exchange.take();
-                            if (unsent != null) {
-                                Thread.ofVirtual()
-                                        .name("restlet-smithy-body-close")
-                                        .start(unsent::close);
-                            }
-                        });
+        response.getDeliverySignal().whenComplete((failure, error) -> delivered(exchange));
         try {
             serve(prepared, events, request, response, exchange);
         } finally {
@@ -216,6 +206,19 @@ public final class SmithyServerHost implements AutoCloseable {
             if (response.getEntity() == null) {
                 exchange.release();
             }
+        }
+    }
+
+    /** Ends a delivered call: frees its slot, and closes the body that was not written. */
+    private void delivered(Exchange exchange) {
+        exchange.release();
+        DataStream unsent = exchange.take();
+        if (unsent != null) {
+            if (unsent instanceof EventBody eventBody) {
+                streams.remove(eventBody);
+            }
+            // Cancelling an event stream waits for the operation's writer to close.
+            Thread.ofVirtual().name("restlet-smithy-body-close").start(unsent::close);
         }
     }
 
@@ -246,7 +249,7 @@ public final class SmithyServerHost implements AutoCloseable {
         try {
             Class.forName(className, false, SmithyServerHost.class.getClassLoader());
             return true;
-        } catch (ClassNotFoundException | LinkageError e) {
+        } catch (ClassNotFoundException | LinkageError _) {
             return false;
         }
     }
@@ -468,9 +471,12 @@ public final class SmithyServerHost implements AutoCloseable {
                                 events.writeEvents(body, out);
                             }
                         } finally {
-                            close(owned);
-                            streams.remove(body);
-                            exchange.release();
+                            try {
+                                close(owned);
+                            } finally {
+                                streams.remove(body);
+                                exchange.release();
+                            }
                         }
                     }
 
@@ -611,14 +617,16 @@ public final class SmithyServerHost implements AutoCloseable {
                 return;
             }
             int end = offset + length;
-            for (int i = offset; i < end; ) {
+            int i = offset;
+            while (i < end) {
                 if (count > 0) {
                     // Within an event: skips its remaining bytes.
-                    int skipped = (int) Math.min(count, end - i);
+                    int skipped = (int) Math.min(count, (long) end - i);
                     count -= skipped;
                     i += skipped;
                 } else {
-                    prelude = (prelude << 8) | (buffer[i++] & 0xFF);
+                    prelude = (prelude << 8) | (buffer[i] & 0xFF);
+                    i++;
                     if (++preludeBytes == 4) {
                         long total = prelude & 0xFFFFFFFFL;
                         preludeBytes = 0;

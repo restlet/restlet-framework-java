@@ -64,29 +64,43 @@ final class EventBody implements DataStream {
         Thread.ofVirtual().name("restlet-smithy-event-abort").start(() -> closeWriter(error));
     }
 
-    /** Cancels the stream, unless it was read to its end, and releases it. */
+    /**
+     * Cancels the stream, unless it was read to its end, and releases it. The pipe's waits fail at
+     * once on an interrupted thread, such as that of a stopping connector: its interrupt is set
+     * aside meanwhile.
+     */
     @Override
     public void close() {
-        if (!ended) {
-            ended = true;
-            abort(new EventStreamingException("Cancelled", "The event stream was cancelled"));
-            // Reads the queue, which lets the writer close, until the end that its closing puts.
-            try (InputStream in = pipe.asInputStream()) {
-                byte[] buffer = new byte[8192];
-                while (in.read(buffer) >= 0) {
-                    // Discards the events not sent.
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (!ended) {
+                ended = true;
+                abort(new EventStreamingException("Cancelled", "The event stream was cancelled"));
+                // Reads the queue, which lets the writer close, until the end that its closing
+                // puts.
+                try (InputStream in = pipe.asInputStream()) {
+                    byte[] buffer = new byte[8192];
+                    while (in.read(buffer) >= 0) {
+                        // Discards the events not sent.
+                    }
+                } catch (IOException | RuntimeException _) {
+                    // The end of a stream closed with an error.
                 }
-            } catch (IOException | RuntimeException e) {
-                // The end of a stream closed with an error.
+            }
+            pipe.close();
+        } catch (RuntimeException _) {
+            // Already closed.
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
-        pipe.close();
     }
 
     private void closeWriter(Exception error) {
         try {
             writer.closeWithError(error);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             // Already closed.
         }
     }

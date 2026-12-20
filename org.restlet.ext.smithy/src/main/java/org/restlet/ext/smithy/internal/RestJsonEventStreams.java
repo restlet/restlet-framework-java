@@ -33,13 +33,13 @@ final class RestJsonEventStreams extends EventStreams {
     private static final String PAYLOAD_MEDIA_TYPE = "application/json";
 
     /** The codec of smithy-java's restJson1 server protocol. */
-    private static final JsonCodec CODEC =
+    private static final JsonCodec JSON_CODEC =
             JsonCodec.builder().useJsonName(true).useTimestampFormat(true).build();
 
     private static final HttpBinding HTTP_BINDING = new HttpBinding();
 
     RestJsonEventStreams(ApiOperation<?, ?> operation) {
-        super(operation, CODEC, PAYLOAD_MEDIA_TYPE, false);
+        super(operation, JSON_CODEC, PAYLOAD_MEDIA_TYPE, false);
     }
 
     @Override
