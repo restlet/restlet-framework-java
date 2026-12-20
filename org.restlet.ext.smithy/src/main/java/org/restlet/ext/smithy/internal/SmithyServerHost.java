@@ -66,10 +66,6 @@ public final class SmithyServerHost implements AutoCloseable {
     private static final boolean EVENT_FRAMING =
             isPresent("software.amazon.smithy.java.aws.events.AwsEventEncoderFactory");
 
-    /** The error message ending the output event streams once the server stops. */
-    private static final EventStreamingException STOPPED =
-            new EventStreamingException("ServiceUnavailableException", "The server stopped");
-
     /** The index of the operation handler in the SDK's handler chain. */
     private static final int OPERATION_HANDLER = 2;
 
@@ -459,7 +455,7 @@ public final class SmithyServerHost implements AutoCloseable {
         exchange.body.set(body);
         streams.add(body);
         if (closed) {
-            body.abort(STOPPED);
+            body.abort(stopped());
         }
         response.setEntity(
                 new OutputRepresentation(MediaType.valueOf(EventStreams.CONTENT_TYPE)) {
@@ -514,8 +510,13 @@ public final class SmithyServerHost implements AutoCloseable {
     public void close() {
         closed = true;
         running.forEach(Call::interrupt);
-        streams.forEach(body -> body.abort(STOPPED));
+        streams.forEach(body -> body.abort(stopped()));
         timer.shutdownNow();
+    }
+
+    /** The error message ending an output event stream once the server stops. */
+    private static EventStreamingException stopped() {
+        return new EventStreamingException("ServiceUnavailableException", "The server stopped");
     }
 
     /** A running call, interrupted only while its handler chain runs. */
@@ -610,6 +611,22 @@ public final class SmithyServerHost implements AutoCloseable {
                 check(count);
             }
             return result;
+        }
+
+        /** Not supported: replayed bytes would be counted twice. */
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public synchronized void mark(int readLimit) {
+            // Not supported.
+        }
+
+        @Override
+        public synchronized void reset() throws IOException {
+            throw new IOException("mark/reset not supported");
         }
 
         boolean isExceeded() {

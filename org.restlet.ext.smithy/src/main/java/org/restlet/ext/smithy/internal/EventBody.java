@@ -77,7 +77,9 @@ final class EventBody implements DataStream {
                 ended = true;
                 abort(new EventStreamingException("Cancelled", "The event stream was cancelled"));
                 // Reads the queue, which lets the writer close, until the end that its closing
-                // puts.
+                // puts. TODO(smithy-java): EventPipeStream.close() blocks on a full queue, which
+                // this drain works around; an operation interrupted while closing its writer on a
+                // full queue never puts that end, and the drain then waits for the connection.
                 try (InputStream in = pipe.asInputStream()) {
                     byte[] buffer = new byte[8192];
                     while (in.read(buffer) >= 0) {
