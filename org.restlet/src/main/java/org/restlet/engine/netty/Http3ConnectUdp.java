@@ -741,6 +741,13 @@ final class Http3ConnectUdp {
                     }
                     ctx.fireChannelRead(msg);
                 }
+
+                @Override
+                public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                    // A connection error of the control stream, such as a frame other than SETTINGS
+                    // first: Netty closes the connection, and the client falls back to TCP.
+                    settings.tryFailure(cause);
+                }
             };
         }
 
