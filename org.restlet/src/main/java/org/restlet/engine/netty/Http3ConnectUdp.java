@@ -13,6 +13,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.AbstractChannel;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelConfig;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -303,16 +304,29 @@ final class Http3ConnectUdp {
                             connectStream,
                             (InetSocketAddress) outer.localSocketAddress(),
                             (InetSocketAddress) outer.remoteSocketAddress());
-            tunnel.pipeline().addLast(innerCodec.get());
+            ChannelFuture registered = outer.eventLoop().register(tunnel);
+            // Closes along with the proxy connection, even if the opening fails from now on: once
+            // registered, as the tasks of the event loop run in order.
+            outer.closeFuture().addListener(f -> outer.eventLoop().execute(tunnel::close));
+            tunnel.closeFuture().addListener(f -> connectStream.closeConnection());
+            connectStream.closeFuture().addListener(f -> outer.eventLoop().execute(tunnel::close));
+            // Runs on the event loop after the registration, before the inner connection sends
+            // anything. The inner codec, which holds native memory until removed, is only added to
+            // a registered tunnel, whose closing removes it.
             NettyFutures.await(
-                    outer.eventLoop().register(tunnel),
+                    outer.eventLoop()
+                            .submit(
+                                    () -> {
+                                        if (!registered.isSuccess() || !tunnel.isOpen()) {
+                                            throw new ConnectException(
+                                                    "The CONNECT-UDP tunnel is closed");
+                                        }
+                                        connectStream.attach(tunnel);
+                                        tunnel.pipeline().addLast(innerCodec.get());
+                                        return null;
+                                    }),
                     remaining(deadline),
                     "Unable to open the CONNECT-UDP tunnel");
-            // Runs on the event loop before the inner connection sends anything.
-            outer.eventLoop().execute(() -> connectStream.attach(tunnel));
-            outer.closeFuture().addListener(f -> tunnel.close());
-            tunnel.closeFuture().addListener(f -> connectStream.closeConnection());
-            connectStream.closeFuture().addListener(f -> tunnel.close());
             if (!outer.isActive()) {
                 tunnel.close();
             }
