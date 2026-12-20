@@ -53,6 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -162,32 +163,39 @@ final class ConnectUdpProxy {
                         .applicationProtocols(Http3.supportedApplicationProtocols())
                         .build();
 
-        for (int attempt = 1; ; attempt++) {
-            try {
-                if (udp) {
+        // The TCP port is chosen first, as Windows reserves some TCP port ranges that a UDP port
+        // can fall in. The TCP ports whose UDP port is taken stay bound until a pair is found, so
+        // that they don't come back.
+        List<ServerSocket> taken = new ArrayList<>();
+        try {
+            for (int attempt = 1; ; attempt++) {
+                tcp = new ServerSocket(0);
+                port = tcp.getLocalPort();
+                if (!udp) {
+                    break;
+                }
+                try {
                     udpChannel =
                             new Bootstrap()
                                     .group(group)
                                     .channel(NioDatagramChannel.class)
                                     .handler(codec(ssl))
-                                    .bind(new InetSocketAddress(0))
+                                    .bind(new InetSocketAddress(port))
                                     .sync()
                                     .channel();
-                    port = ((InetSocketAddress) udpChannel.localAddress()).getPort();
-                    tcp = new ServerSocket(port);
-                } else {
-                    tcp = new ServerSocket(0);
-                    port = tcp.getLocalPort();
+                    break;
+                } catch (Exception e) {
+                    // Netty rethrows the BindException, undeclared.
+                    taken.add(tcp);
+                    tcp = null;
+                    if (!(e instanceof BindException) || attempt == 20) {
+                        throw e;
+                    }
                 }
-                break;
-            } catch (BindException e) {
-                if (udpChannel != null) {
-                    udpChannel.close().sync();
-                    udpChannel = null;
-                }
-                if (attempt == 5) {
-                    throw e;
-                }
+            }
+        } finally {
+            for (ServerSocket socket : taken) {
+                socket.close();
             }
         }
         Thread.ofVirtual().name("connect-udp-proxy-tcp").start(this::acceptTcp);

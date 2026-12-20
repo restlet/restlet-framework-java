@@ -824,6 +824,8 @@ public abstract class NettyClientHelper extends ClientHelper {
                 }
             } finally {
                 lock.unlock();
+                // The connection may have closed while this call held the lock.
+                forgetHttp3Lock(key, lock);
             }
         }
     }
@@ -837,7 +839,20 @@ public abstract class NettyClientHelper extends ClientHelper {
      * @param lock The lock of the key.
      */
     private void forgetHttp3(String key, Channel connection, ReentrantLock lock) {
-        if (http3Connections.remove(key, connection) && lock.tryLock()) {
+        if (http3Connections.remove(key, connection)) {
+            forgetHttp3Lock(key, lock);
+        }
+    }
+
+    /**
+     * Forgets the lock of a key without connection, unless a call holds it: that call forgets it
+     * once done.
+     *
+     * @param key The key of the connection.
+     * @param lock The lock of the key.
+     */
+    private void forgetHttp3Lock(String key, ReentrantLock lock) {
+        if (!http3Connections.containsKey(key) && lock.tryLock()) {
             try {
                 if (!http3Connections.containsKey(key)) {
                     http3Locks.remove(key, lock);
