@@ -40,6 +40,16 @@
                     "protocol": "aws.protocols#restJson1"
                 }
             }
+        },
+        "relay": {
+            "plugins": {
+                "java-codegen": {
+                    "service": "restlet.test.relay#Relay",
+                    "namespace": "org.restlet.ext.smithy.generated.relay",
+                    "modes": ["client", "server"],
+                    "protocol": "smithy.protocols#rpcv2Cbor"
+                }
+            }
         }
     }
 }

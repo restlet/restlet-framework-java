@@ -39,6 +39,7 @@ import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.util.Series;
 import software.amazon.smithy.java.core.schema.ApiOperation;
+import software.amazon.smithy.java.core.serde.event.EventStreamingException;
 import software.amazon.smithy.java.framework.model.UnknownOperationException;
 import software.amazon.smithy.java.http.api.HttpHeaders;
 import software.amazon.smithy.java.io.datastream.DataStream;
@@ -48,6 +49,8 @@ import software.amazon.smithy.java.server.core.HandlerAssembler;
 import software.amazon.smithy.java.server.core.HttpJob;
 import software.amazon.smithy.java.server.core.HttpRequest;
 import software.amazon.smithy.java.server.core.HttpResponse;
+import software.amazon.smithy.java.server.core.OperationHandler;
+import software.amazon.smithy.java.server.core.ProtocolHandler;
 import software.amazon.smithy.java.server.core.ProtocolResolver;
 import software.amazon.smithy.java.server.core.ServiceMatcher;
 import software.amazon.smithy.java.server.core.ServiceProtocolResolutionRequest;
@@ -59,6 +62,13 @@ import software.amazon.smithy.java.server.core.ServiceProtocolResolutionResult;
  * orchestrator, and writes the SDK response, within the adapter's limits.
  */
 public final class SmithyServerHost implements AutoCloseable {
+    /** Whether smithy-java's event stream framing, an optional dependency, is available. */
+    private static final boolean EVENT_FRAMING =
+            isPresent("software.amazon.smithy.java.aws.events.AwsEventEncoderFactory");
+
+    /** The index of the operation handler in the SDK's handler chain. */
+    private static final int OPERATION_HANDLER = 2;
+
     private final String preparedKey = SmithyServerHost.class.getName() + "@" + hashCode();
     private final ProtocolResolver resolver;
     private final List<Handler> handlers;
@@ -67,6 +77,10 @@ public final class SmithyServerHost implements AutoCloseable {
     private final Duration maxCallDuration;
     private final ScheduledThreadPoolExecutor timer;
     private final Set<Call> running = ConcurrentHashMap.newKeySet();
+
+    /** The output event streams being written. */
+    private final Set<EventBody> streams = ConcurrentHashMap.newKeySet();
+
     private volatile boolean closed;
 
     public SmithyServerHost(
@@ -152,17 +166,23 @@ public final class SmithyServerHost implements AutoCloseable {
             response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
             return;
         }
+        EventStreams events = null;
         if (hasEventStream(prepared.resolution().operation().getApiOperation())) {
             // The server protocols of smithy-java 1.9.1 set no event codec: an input event stream
             // would fail in the SDK's deserializer, and an output one in its serializer, once the
-            // operation ran.
-            response.setStatus(
-                    Status.SERVER_ERROR_NOT_IMPLEMENTED,
-                    "Event streams are not supported by the Smithy server");
-            return;
+            // operation ran. The adapter reads and writes them in their place.
+            events = eventStreams(prepared.resolution());
+            if (events == null) {
+                response.setStatus(
+                        Status.SERVER_ERROR_NOT_IMPLEMENTED,
+                        "Event streams of this protocol are not supported by the Smithy server");
+                return;
+            }
         }
         Representation entity = request.getEntity();
-        if (entity != null && entity.getSize() > maxRequestBytes) {
+        if ((events == null || !events.hasInputStream())
+                && entity != null
+                && entity.getSize() > maxRequestBytes) {
             response.setStatus(Status.CLIENT_ERROR_REQUEST_ENTITY_TOO_LARGE);
             return;
         }
@@ -174,19 +194,9 @@ public final class SmithyServerHost implements AutoCloseable {
         Exchange exchange = new Exchange();
         // Runs on a connector I/O thread: a body neither written nor released, as when the peer
         // left before the response was committed, is closed elsewhere.
-        response.getDeliverySignal()
-                .whenComplete(
-                        (failure, error) -> {
-                            exchange.release();
-                            DataStream unsent = exchange.take();
-                            if (unsent != null) {
-                                Thread.ofVirtual()
-                                        .name("restlet-smithy-body-close")
-                                        .start(unsent::close);
-                            }
-                        });
+        response.getDeliverySignal().whenComplete((failure, error) -> delivered(exchange));
         try {
-            serve(prepared, request, response, exchange);
+            serve(prepared, events, request, response, exchange);
         } finally {
             // A bodyless response holds no resource of the call once it returns.
             if (response.getEntity() == null) {
@@ -195,10 +205,49 @@ public final class SmithyServerHost implements AutoCloseable {
         }
     }
 
+    /** Ends a delivered call: frees its slot, and closes the body that was not written. */
+    private void delivered(Exchange exchange) {
+        exchange.release();
+        DataStream unsent = exchange.take();
+        if (unsent != null) {
+            if (unsent instanceof EventBody eventBody) {
+                streams.remove(eventBody);
+            }
+            // Cancelling an event stream waits for the operation's writer to close.
+            Thread.ofVirtual().name("restlet-smithy-body-close").start(unsent::close);
+        }
+    }
+
     /** Indicates whether an operation streams events in its input or its output. */
     private static boolean hasEventStream(ApiOperation<?, ?> operation) {
         return operation.inputEventBuilderSupplier() != null
                 || operation.outputEventBuilderSupplier() != null;
+    }
+
+    /**
+     * Returns the event streams of a resolved operation, or null if its protocol's are not
+     * supported, or if the {@code aws-event-streams} module of smithy-java, which frames them, is
+     * missing.
+     */
+    private EventStreams eventStreams(ServiceProtocolResolutionResult resolution) {
+        // The chain is the SDK's protocol, validation and operation handlers.
+        if (!EVENT_FRAMING
+                || handlers.size() != OPERATION_HANDLER + 1
+                || !(handlers.get(0) instanceof ProtocolHandler)
+                || !(handlers.get(OPERATION_HANDLER) instanceof OperationHandler)) {
+            return null;
+        }
+        return EventStreams.of(resolution.operation().getApiOperation(), resolution.protocol());
+    }
+
+    /** Indicates whether a class is on the class path of this extension. */
+    private static boolean isPresent(String className) {
+        try {
+            Class.forName(className, false, SmithyServerHost.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError _) {
+            return false;
+        }
     }
 
     /**
@@ -222,7 +271,12 @@ public final class SmithyServerHost implements AutoCloseable {
         }
     }
 
-    private void serve(Prepared prepared, Request request, Response response, Exchange exchange) {
+    private void serve(
+            Prepared prepared,
+            EventStreams events,
+            Request request,
+            Response response,
+            Exchange exchange) {
         Call call = new Call(Thread.currentThread());
         running.add(call);
         if (closed) {
@@ -247,6 +301,9 @@ public final class SmithyServerHost implements AutoCloseable {
                         prepared.resolution().protocol(),
                         prepared.request(),
                         new HttpResponse(HttpHeaders.ofModifiable()));
+        // A call with event streams runs its own first handler, which reads and writes them.
+        EventStreamHandler streamHandler = events == null ? null : new EventStreamHandler(events);
+        boolean inputEvents = events != null && events.hasInputStream();
         LimitedInputStream body = null;
         boolean expired;
         try {
@@ -254,15 +311,16 @@ public final class SmithyServerHost implements AutoCloseable {
             if (entity == null || !entity.isAvailable()) {
                 prepared.request().setDataStream(DataStream.ofEmpty());
             } else {
-                body = new LimitedInputStream(entity.getStream(), maxRequestBytes);
+                // An input event stream has no overall size: each of its events is bounded.
+                body = new LimitedInputStream(entity.getStream(), maxRequestBytes, inputEvents);
                 prepared.request()
                         .setDataStream(
                                 DataStream.ofInputStream(
                                         body,
                                         prepared.request().headers().contentType(),
-                                        entity.getSize()));
+                                        inputEvents ? -1 : entity.getSize()));
             }
-            run(job);
+            run(job, streamHandler);
         } catch (IOException e) {
             response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST, e);
             return;
@@ -271,7 +329,7 @@ public final class SmithyServerHost implements AutoCloseable {
             expired = call.finish();
             running.remove(call);
         }
-        if (body != null && body.exceeded) {
+        if (body != null && body.isExceeded()) {
             close(job.response().getSerializedValue());
             response.setStatus(Status.CLIENT_ERROR_REQUEST_ENTITY_TOO_LARGE);
         } else if (expired) {
@@ -279,6 +337,8 @@ public final class SmithyServerHost implements AutoCloseable {
             response.setStatus(
                     Status.SERVER_ERROR_SERVICE_UNAVAILABLE,
                     "The operation exceeded its maximum duration");
+        } else if (streamHandler != null && streamHandler.isStreaming()) {
+            writeEvents(job, events, response, exchange);
         } else {
             write(job, response, exchange);
         }
@@ -287,10 +347,15 @@ public final class SmithyServerHost implements AutoCloseable {
     /**
      * Runs the handlers as the SDK's orchestrator does, but joining on this thread. The protocol
      * handler, first in the chain, serializes a failure in its after step.
+     *
+     * @param job The call.
+     * @param events The handler taking the place of the protocol and validation handlers, or null.
      */
-    private void run(HttpJob job) {
+    private void run(HttpJob job, Handler events) {
         var done = new ArrayDeque<Handler>();
-        for (Handler handler : handlers) {
+        List<Handler> chain =
+                events == null ? handlers : List.of(events, handlers.get(OPERATION_HANDLER));
+        for (Handler handler : chain) {
             if (job.isFailure() || job.isCompleted()) {
                 break;
             }
@@ -375,6 +440,61 @@ public final class SmithyServerHost implements AutoCloseable {
         }
     }
 
+    /**
+     * Writes a response whose body is an output event stream, each event as soon as the operation
+     * writes it. The stream holds the call's slot until it ends, and the server's stop ends it.
+     */
+    private void writeEvents(
+            HttpJob job, EventStreams events, Response response, Exchange exchange) {
+        var smithyResponse = job.response();
+        response.setStatus(Status.valueOf(smithyResponse.getStatusCode()));
+        var raw = new Series<Header>(Header.class);
+        smithyResponse.headers().forEachEntry(raw::add);
+        response.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS, raw);
+        EventBody body = (EventBody) smithyResponse.getSerializedValue();
+        exchange.body.set(body);
+        streams.add(body);
+        if (closed) {
+            body.abort(stopped());
+        }
+        response.setEntity(
+                new OutputRepresentation(MediaType.valueOf(EventStreams.CONTENT_TYPE)) {
+                    @Override
+                    public void write(OutputStream out) throws IOException {
+                        DataStream owned = exchange.take();
+                        try {
+                            if (owned != null) {
+                                events.writeEvents(body, out);
+                            }
+                        } finally {
+                            try {
+                                close(owned);
+                            } finally {
+                                streams.remove(body);
+                                exchange.release();
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void release() {
+                        try {
+                            super.release();
+                            DataStream unsent = exchange.take();
+                            if (unsent != null) {
+                                // Cancelling waits for the operation's writer to close.
+                                Thread.ofVirtual()
+                                        .name("restlet-smithy-body-close")
+                                        .start(unsent::close);
+                            }
+                        } finally {
+                            streams.remove(body);
+                            exchange.release();
+                        }
+                    }
+                });
+    }
+
     /** Closes an SDK body that is not written, or no longer needed. */
     private static void close(DataStream body) {
         if (body != null) {
@@ -382,12 +502,21 @@ public final class SmithyServerHost implements AutoCloseable {
         }
     }
 
-    /** Interrupts the operations still running, and stops the deadline timer. */
+    /**
+     * Interrupts the operations still running, ends the output event streams, and stops the
+     * deadline timer.
+     */
     @Override
     public void close() {
         closed = true;
         running.forEach(Call::interrupt);
+        streams.forEach(body -> body.abort(stopped()));
         timer.shutdownNow();
+    }
+
+    /** The error message ending an output event stream once the server stops. */
+    private static EventStreamingException stopped() {
+        return new EventStreamingException("ServiceUnavailableException", "The server stopped");
     }
 
     /** A running call, interrupted only while its handler chain runs. */
@@ -421,22 +550,37 @@ public final class SmithyServerHost implements AutoCloseable {
         }
     }
 
-    /** A request body that fails once it exceeds the adapter's limit. */
-    private static final class LimitedInputStream extends FilterInputStream {
+    /**
+     * A request body that fails once it exceeds the adapter's limit, or, for an input event stream,
+     * once one of its events does: each event message starts with its total length.
+     */
+    static final class LimitedInputStream extends FilterInputStream {
         private final long limit;
+        private final boolean perEvent;
         private long count;
+
+        /** The bytes of the current event's length read so far, and their value. */
+        private int preludeBytes;
+
+        private long prelude;
+
         private volatile boolean exceeded;
 
-        private LimitedInputStream(InputStream in, long limit) {
+        /** The byte read by {@link #read()}, counted as the bytes of the other reads. */
+        private final byte[] single = new byte[1];
+
+        LimitedInputStream(InputStream in, long limit, boolean perEvent) {
             super(in);
             this.limit = limit;
+            this.perEvent = perEvent;
         }
 
         @Override
         public int read() throws IOException {
             int result = super.read();
             if (result >= 0) {
-                count(1);
+                single[0] = (byte) result;
+                count(single, 0, 1);
             }
             return result;
         }
@@ -445,26 +589,87 @@ public final class SmithyServerHost implements AutoCloseable {
         public int read(byte[] buffer, int offset, int length) throws IOException {
             int result = super.read(buffer, offset, length);
             if (result > 0) {
-                count(result);
+                count(buffer, offset, result);
             }
             return result;
         }
 
         @Override
         public long skip(long n) throws IOException {
+            if (perEvent) {
+                if (n <= 0) {
+                    return 0;
+                }
+                // Reads the skipped bytes, whose event lengths are needed.
+                byte[] buffer = new byte[(int) Math.min(n, 8192)];
+                return Math.max(read(buffer, 0, buffer.length), 0);
+            }
             // At most one byte beyond the limit, so that an oversized body fails as it is consumed.
             long result = super.skip(Math.min(n, limit - count + 1));
             if (result > 0) {
-                count(result);
+                count += result;
+                check(count);
             }
             return result;
         }
 
-        private void count(long read) throws IOException {
-            count += read;
-            if (count > limit) {
+        /** Not supported: replayed bytes would be counted twice. */
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public synchronized void mark(int readLimit) {
+            // Not supported.
+        }
+
+        @Override
+        public synchronized void reset() throws IOException {
+            throw new IOException("mark/reset not supported");
+        }
+
+        boolean isExceeded() {
+            return exceeded;
+        }
+
+        private void count(byte[] buffer, int offset, int length) throws IOException {
+            if (!perEvent) {
+                count += length;
+                check(count);
+                return;
+            }
+            int end = offset + length;
+            int i = offset;
+            while (i < end) {
+                if (count > 0) {
+                    // Within an event: skips its remaining bytes.
+                    int skipped = (int) Math.min(count, (long) end - i);
+                    count -= skipped;
+                    i += skipped;
+                } else {
+                    prelude = (prelude << 8) | (buffer[i] & 0xFF);
+                    i++;
+                    if (++preludeBytes == 4) {
+                        long total = prelude & 0xFFFFFFFFL;
+                        preludeBytes = 0;
+                        prelude = 0;
+                        check(total);
+                        // The decoder rejects lengths below that of the prelude.
+                        count = Math.max(0, total - 4);
+                    }
+                }
+            }
+        }
+
+        private void check(long size) throws IOException {
+            if (size > limit) {
                 exceeded = true;
-                throw new IOException("Request body larger than " + limit + " bytes");
+                throw new IOException(
+                        (perEvent ? "Request event" : "Request body")
+                                + " larger than "
+                                + limit
+                                + " bytes");
             }
         }
     }

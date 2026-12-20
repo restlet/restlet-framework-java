@@ -53,26 +53,16 @@ import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.Server;
 import org.restlet.data.MediaType;
-import org.restlet.data.Method;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import org.restlet.ext.smithy.generated.streamer.client.StreamerClient;
 import org.restlet.ext.smithy.generated.streamer.model.ChatInput;
-import org.restlet.ext.smithy.generated.streamer.model.ChatOutput;
 import org.restlet.ext.smithy.generated.streamer.model.Note;
 import org.restlet.ext.smithy.generated.streamer.model.Notes;
 import org.restlet.ext.smithy.generated.streamer.model.PublishInput;
-import org.restlet.ext.smithy.generated.streamer.model.PublishOutput;
 import org.restlet.ext.smithy.generated.streamer.model.SubscribeInput;
-import org.restlet.ext.smithy.generated.streamer.model.SubscribeOutput;
-import org.restlet.ext.smithy.generated.streamer.service.ChatOperation;
-import org.restlet.ext.smithy.generated.streamer.service.PublishOperation;
-import org.restlet.ext.smithy.generated.streamer.service.Streamer;
-import org.restlet.ext.smithy.generated.streamer.service.SubscribeOperation;
-import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.StringRepresentation;
-import org.restlet.routing.Router;
 import software.amazon.eventstream.HeaderValue;
 import software.amazon.eventstream.Message;
 import software.amazon.smithy.java.auth.api.identity.IdentityResolver;
@@ -137,15 +127,11 @@ class EventStreamTestCase {
 
     private Server server;
     private Client restlet;
-    private SmithyServerAdapter adapter;
 
     @AfterEach
     void stop() throws Exception {
         drain.countDown();
         calls.shutdownNow();
-        if (adapter != null) {
-            adapter.stop();
-        }
         if (restlet != null) {
             restlet.stop();
         }
@@ -417,59 +403,6 @@ class EventStreamTestCase {
         drain.countDown();
         writing.get(30, TimeUnit.SECONDS);
         assertTrue(call.get(30, TimeUnit.SECONDS).getReceived().startsWith("slow:" + total));
-    }
-
-    /**
-     * The server protocols of smithy-java 1.9.1 have no event codec: the adapter answers the calls
-     * of operations with event streams with a 501 response, without running them.
-     */
-    @Test
-    void serverRejectsEventStreams() throws Exception {
-        AtomicInteger ran = new AtomicInteger();
-        adapter = new SmithyServerAdapter();
-        adapter.getServices()
-                .add(
-                        Streamer.builder()
-                                .addChatOperation(
-                                        (ChatOperation)
-                                                (input, context) -> {
-                                                    ran.incrementAndGet();
-                                                    return ChatOutput.builder().build();
-                                                })
-                                .addPublishOperation(
-                                        (PublishOperation)
-                                                (input, context) -> {
-                                                    ran.incrementAndGet();
-                                                    return PublishOutput.builder().build();
-                                                })
-                                .addSubscribeOperation(
-                                        (SubscribeOperation)
-                                                (input, context) -> {
-                                                    ran.incrementAndGet();
-                                                    return SubscribeOutput.builder().build();
-                                                })
-                                .build());
-        adapter.start();
-        Router router = new Router();
-        adapter.attachTo(router);
-        server = new Server(Protocol.HTTP, 0, router);
-        server.start();
-        restlet = new Client(Protocol.HTTP);
-        restlet.start();
-        String base = "http://localhost:" + server.getActualPort();
-        Response subscribe = restlet.handle(new Request(Method.GET, base + "/subscribe/news"));
-        assertEquals(501, subscribe.getStatus().getCode());
-        subscribe.release();
-        ByteBuffer frame = noteMessage(0, "n0").toByteBuffer();
-        byte[] body = new byte[frame.remaining()];
-        frame.get(body);
-        Request publish = new Request(Method.POST, base + "/publish/news");
-        publish.setEntity(new ByteArrayRepresentation(body, EVENT_STREAM));
-        Response published = restlet.handle(publish);
-        Status status = published.getStatus();
-        published.release();
-        assertEquals(501, status.getCode(), () -> String.valueOf(status.getThrowable()));
-        assertEquals(0, ran.get());
     }
 
     /** Waits until a count has moved and then stops changing for half a second, and returns it. */
