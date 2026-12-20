@@ -78,8 +78,17 @@ final class ConnectUdpProxy {
     /** Whether the settings advertise the extended CONNECT method and HTTP Datagrams. */
     volatile boolean advertiseConnectUdp = true;
 
-    /** Whether the QUIC DATAGRAM frames are supported, otherwise capsules are used. */
+    /**
+     * Whether the QUIC DATAGRAM frames are supported. Without them, advertising HTTP Datagrams
+     * breaks RFC 9297.
+     */
     volatile boolean quicDatagrams = true;
+
+    /**
+     * Whether the UDP payloads are limited to 1200 bytes, so that the QUIC DATAGRAM frames are too
+     * small for the inner packets, which then go in capsules.
+     */
+    volatile boolean smallUdpPayload;
 
     /** Whether the acceptance has a Content-Type, which the capsule protocol forbids. */
     volatile boolean malformedAcceptance;
@@ -197,8 +206,8 @@ final class ConnectUdpProxy {
                         .initialMaxStreamDataBidirectionalLocal(1024L * 1024)
                         .initialMaxStreamDataBidirectionalRemote(1024L * 1024)
                         .initialMaxStreamsBidirectional(100)
-                        .maxSendUdpPayloadSize(1350)
-                        .maxRecvUdpPayloadSize(1350)
+                        .maxSendUdpPayloadSize(smallUdpPayload ? 1200 : 1350)
+                        .maxRecvUdpPayloadSize(smallUdpPayload ? 1200 : 1350)
                         .tokenHandler(InsecureQuicTokenHandler.INSTANCE);
         if (quicDatagrams) {
             builder.datagram(1024, 1024);

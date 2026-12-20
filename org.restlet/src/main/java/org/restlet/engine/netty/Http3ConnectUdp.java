@@ -240,6 +240,17 @@ final class Http3ConnectUdp {
                         true,
                         null);
             }
+            if (!proxyConnection.supportsQuicDatagrams()) {
+                // RFC 9297, section 2.1.1: HTTP Datagrams require the QUIC DATAGRAM extension,
+                // known once the connection is established, before the SETTINGS are read.
+                outer.close(true, Http3ErrorCode.H3_SETTINGS_ERROR.code(), Unpooled.EMPTY_BUFFER);
+                throw new RefusedException(
+                        "The proxy "
+                                + proxy
+                                + " advertises HTTP Datagrams without the QUIC DATAGRAM extension",
+                        true,
+                        null);
+            }
 
             final ConnectStream connectStream = new ConnectStream(outer, proxyConnection);
             NettyFutures.await(
@@ -450,11 +461,19 @@ final class Http3ConnectUdp {
      * @param host The host name of the origin server, an IPv6 literal being bracketed or not.
      * @param port The port of the origin server.
      * @return The path.
-     * @throws IllegalArgumentException If the template doesn't use both variables, which RFC 9298
-     *     requires, or is malformed. Other variables and other kinds of expressions, which RFC 9298
-     *     allows, are rejected too: this client doesn't support them.
+     * @throws IllegalArgumentException If the template doesn't start with "/", such as a full URI
+     *     template, doesn't use both variables, which RFC 9298 requires, or is malformed. Other
+     *     variables and other kinds of expressions, which RFC 9298 allows, are rejected too: this
+     *     client doesn't support them.
      */
     static String expand(String template, String host, int port) {
+        if (!template.startsWith("/")) {
+            throw new IllegalArgumentException(
+                    "Invalid CONNECT-UDP URI template path \""
+                            + template
+                            + "\": it must be the path of the template, starting with \"/\","
+                            + " the proxy being set with proxyHost and proxyPort");
+        }
         String bareHost = encode(NettyClientHelper.peerHost(host));
         String portValue = Integer.toString(port);
         StringBuilder result = new StringBuilder();
@@ -717,6 +736,15 @@ final class Http3ConnectUdp {
                     ctx.fireChannelRead(msg);
                 }
             };
+        }
+
+        /**
+         * Indicates whether the proxy supports the QUIC DATAGRAM extension.
+         *
+         * @return True if the proxy supports the QUIC DATAGRAM extension.
+         */
+        boolean supportsQuicDatagrams() {
+            return maxDatagramLength >= 0;
         }
 
         @Override

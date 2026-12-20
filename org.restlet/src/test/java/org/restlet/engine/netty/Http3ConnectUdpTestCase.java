@@ -235,9 +235,9 @@ class Http3ConnectUdpTestCase {
     }
 
     @Test
-    void usesCapsulesWithoutQuicDatagrams() throws Exception {
+    void usesCapsulesWhenTheQuicDatagramsAreTooSmall() throws Exception {
         try (LeakWatch leaks = new LeakWatch()) {
-            proxy.quicDatagrams = false;
+            proxy.smallUdpPayload = true;
             // Preceded by a capsule of an unknown type, too large to be buffered.
             proxy.largeUnknownCapsule = true;
             start("proxyConnectUdp", "true");
@@ -251,7 +251,6 @@ class Http3ConnectUdpTestCase {
                             new Request(Method.PUT, uri("/b"), new StringRepresentation(large)));
             assertEquals("PUT /b " + large, put.getEntityAsText());
 
-            assertEquals(0, proxy.quicDatagramsIn.get());
             assertTrue(proxy.capsulesIn.get() > 0, "Capsules should reach the proxy");
             assertTrue(proxy.capsulesOut.get() > 0, "Capsules should come from the proxy");
 
@@ -287,6 +286,17 @@ class Http3ConnectUdpTestCase {
     @Test
     void fallsBackToTcpWhenTheProxyDoesntAdvertiseConnectUdp() throws Exception {
         proxy.advertiseConnectUdp = false;
+        start("proxyConnectUdp", "true");
+
+        assertFallback("/a");
+        assertFallback("/b");
+        assertEquals(0, proxy.requests.get());
+    }
+
+    @Test
+    void fallsBackToTcpWhenTheProxyLacksQuicDatagrams() throws Exception {
+        // HTTP Datagrams advertised without the QUIC DATAGRAM extension (RFC 9297, 2.1.1).
+        proxy.quicDatagrams = false;
         start("proxyConnectUdp", "true");
 
         assertFallback("/a");
@@ -402,7 +412,9 @@ class Http3ConnectUdpTestCase {
                         "/masque/{target_host,target_port}/",
                         "/masque/{target_host/{target_port}/",
                         "/masque/target_host}/{target_host}/{target_port}/",
-                        "/masque/{target_host}/{target_port}/{")) {
+                        "/masque/{target_host}/{target_port}/{",
+                        "https://proxy.example:4443/masque?h={target_host}&p={target_port}",
+                        "masque/{target_host}/{target_port}/")) {
             assertThrows(
                     IllegalArgumentException.class,
                     () -> Http3ConnectUdp.expand(template, "h", 1),

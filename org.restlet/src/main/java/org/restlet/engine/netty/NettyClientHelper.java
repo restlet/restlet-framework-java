@@ -205,7 +205,8 @@ import org.restlet.representation.Representation;
  * <td>proxyConnectUdpPath</td>
  * <td>String</td>
  * <td>/.well-known/masque/udp/{target_host}/{target_port}/</td>
- * <td>The path of the URI template of the CONNECT-UDP proxy, which must use the "target_host" and
+ * <td>The path of the URI template of the CONNECT-UDP proxy, starting with "/" (the proxy is set
+ * with "proxyHost" and "proxyPort"), which must use the "target_host" and
  * "target_port" variables (RFC 9298, section 2). This client only supports these two variables, in
  * "{var}", "{?var,...}" or "{&amp;var,...}" expressions, such as
  * "/masque{?target_host,target_port}". An invalid or unsupported template fails the start of the
