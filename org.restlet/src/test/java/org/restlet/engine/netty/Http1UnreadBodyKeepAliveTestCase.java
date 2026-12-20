@@ -215,7 +215,8 @@ class Http1UnreadBodyKeepAliveTestCase {
             byte[] chunk = new byte[64 * 1024];
             String head = Integer.toHexString(chunk.length) + "\r\n";
             OutputStream out = socket.getOutputStream();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            long start = System.nanoTime();
+            long deadline = start + TimeUnit.SECONDS.toNanos(5);
             long sent = 0;
             try {
                 while (System.nanoTime() < deadline) {
@@ -227,8 +228,13 @@ class Http1UnreadBodyKeepAliveTestCase {
                 }
                 throw new AssertionError("The connection was not closed after " + sent + " bytes");
             } catch (IOException _) {
-                // The server closed the connection.
+                // The server closed the connection, because of the byte limit and not the timeout,
+                // which started just before the client read the end of the stream.
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
                 assertTrue(sent > LingeringClose.MAX_BYTES / 2, "Closed after " + sent + " bytes");
+                assertTrue(
+                        elapsedMs < LingeringClose.TIMEOUT_MS / 2,
+                        "Closed after " + elapsedMs + " ms, by the timeout");
             }
         }
     }
