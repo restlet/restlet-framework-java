@@ -58,6 +58,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Semaphore;
@@ -139,8 +140,9 @@ import org.restlet.representation.Representation;
  * (HTTP/2 only: negotiated with ALPN over TLS, prior knowledge in cleartext, except through a
  * forward proxy where HTTP/1.1 is used), "DYNAMIC" (HTTP/2
  * when negotiated with ALPN over TLS, HTTP/1.1 otherwise), "HTTP3" (<b>experimental</b>: HTTP/3
- * over QUIC for HTTPS URIs without HTTP or SOCKS proxy, HTTP/1.1 otherwise; requires the optional
- * {@code io.netty:netty-codec-http3} dependency with its native QUIC library, and the {@link
+ * over QUIC for HTTPS URIs without HTTP or SOCKS proxy, or through the HTTP proxy with
+ * CONNECT-UDP when "proxyConnectUdp" is true, HTTP/1.1 otherwise; requires the optional {@code
+ * io.netty:netty-codec-http3} dependency with its native QUIC library, and the {@link
  * org.restlet.engine.ssl.DefaultSslContextFactory}).</td>
  * </tr>
  * <tr>
@@ -183,6 +185,26 @@ import org.restlet.representation.Representation;
  * <td>System property "http.proxyHost" for HTTP requests, "https.proxyHost" for HTTPS
  * requests</td>
  * <td>The host name of the HTTP proxy, used for both HTTP and HTTPS requests when set.</td>
+ * </tr>
+ * <tr>
+ * <td>proxyConnectUdp</td>
+ * <td>boolean</td>
+ * <td>false</td>
+ * <td><b>Experimental</b>: in the "HTTP3" transport mode, whether to send the HTTPS requests that
+ * go through the HTTP proxy over HTTP/3, in a CONNECT-UDP tunnel (MASQUE, RFC 9298) that the proxy
+ * opens to the origin server. The proxy must accept HTTP/3 on its UDP port of the same number, and
+ * advertise the extended CONNECT method and HTTP Datagrams in its settings. When it can't be
+ * reached over HTTP/3, doesn't advertise them or refuses the tunnel, the requests use HTTP/1.1 in a
+ * CONNECT tunnel over TCP, as when false; a refusal for lack of proxy credentials (407) is
+ * returned as is. The proxy credentials of the request are sent with the CONNECT-UDP
+ * request.</td>
+ * </tr>
+ * <tr>
+ * <td>proxyConnectUdpPath</td>
+ * <td>String</td>
+ * <td>/.well-known/masque/udp/{target_host}/{target_port}/</td>
+ * <td>The path of the URI template of the CONNECT-UDP proxy, with the "target_host" and
+ * "target_port" variables (RFC 9298, section 2).</td>
  * </tr>
  * <tr>
  * <td>proxyPort</td>
@@ -344,6 +366,12 @@ public abstract class NettyClientHelper extends ClientHelper {
 
     /** The QUIC connections, per origin, for the experimental HTTP/3 support. */
     private final Map<String, Channel> http3Connections = new ConcurrentHashMap<>();
+
+    /**
+     * The proxies ("host:port") that can't tunnel with CONNECT-UDP, and the origins they refused
+     * ("host:port host:port"), whose requests go through the TCP tunnel.
+     */
+    private final Set<String> connectUdpRefused = ConcurrentHashMap.newKeySet();
 
     /** The connection pools, per origin, and per proxy credentials for tunnels. */
     private final Map<PoolKey, OriginPool> pools = new ConcurrentHashMap<>();
@@ -539,10 +567,17 @@ public abstract class NettyClientHelper extends ClientHelper {
         // A routed origin is reached over its route's channel, never over QUIC.
         if (call.isConfidential()
                 && call.getRoute() == null
-                && getTransportMode() == TransportMode.HTTP3
-                && getProxy(true, call.getTargetHost()) == null
-                && getSocksProxy(call.getTargetHost()) == null) {
-            return acquireHttp3(call);
+                && getTransportMode() == TransportMode.HTTP3) {
+            InetSocketAddress proxy = getProxy(true, call.getTargetHost());
+            if (proxy == null && getSocksProxy(call.getTargetHost()) == null) {
+                return acquireHttp3(call, null);
+            }
+            if (proxy != null && isProxyConnectUdp()) {
+                Channel stream = acquireHttp3(call, proxy);
+                if (stream != null) {
+                    return stream;
+                }
+            }
         }
 
         Channel channel;
@@ -676,25 +711,46 @@ public abstract class NettyClientHelper extends ClientHelper {
     }
 
     /**
-     * Opens an HTTP/3 request stream, on the shared QUIC connection of the origin.
+     * Opens an HTTP/3 request stream, on the shared QUIC connection of the origin, direct or
+     * through a CONNECT-UDP tunnel of the proxy.
      *
      * @param call The call that will use the stream.
-     * @return The request stream.
+     * @param proxy The unresolved address of the HTTP proxy to tunnel through, or null.
+     * @return The request stream, or null if the proxy can't or won't tunnel to the origin: the
+     *     call must then go through the TCP tunnel.
      * @throws IOException If no connection or stream could be established.
      */
-    private Channel acquireHttp3(NettyClientCall call) throws IOException {
+    private Channel acquireHttp3(NettyClientCall call, InetSocketAddress proxy) throws IOException {
         Http3Support.Client client = getHttp3Client();
-        String key = call.getTargetHost() + ":" + call.getTargetPort();
+        String origin = call.getTargetHost() + ":" + call.getTargetPort();
+        String proxyKey = (proxy == null) ? null : proxy.getHostString() + ":" + proxy.getPort();
+        if (proxyKey != null
+                && (connectUdpRefused.contains(proxyKey)
+                        || connectUdpRefused.contains(proxyKey + " " + origin))) {
+            return null;
+        }
+        // Tunnels opened with different proxy credentials are not shared.
+        String key =
+                (proxyKey == null)
+                        ? origin
+                        : origin + " via " + proxyKey + " as " + call.getTunnelProxyIdentity();
         Channel connection = http3Connections.get(key);
         if (connection == null || !connection.isActive()) {
             synchronized (http3Connections) {
                 connection = http3Connections.get(key);
                 if (connection == null || !connection.isActive()) {
-                    connection =
-                            client.connect(
-                                    call.getTargetHost(),
-                                    call.getTargetPort(),
-                                    getConnectTimeout());
+                    if (proxy == null) {
+                        connection =
+                                client.connect(
+                                        call.getTargetHost(),
+                                        call.getTargetPort(),
+                                        getConnectTimeout());
+                    } else {
+                        connection = connectThroughProxy(client, call, proxy, proxyKey, origin);
+                        if (connection == null) {
+                            return null;
+                        }
+                    }
                     connections.add(connection);
                     http3Connections.put(key, connection);
                 }
@@ -706,6 +762,62 @@ public abstract class NettyClientHelper extends ClientHelper {
         call.setStreamKind(StreamKind.HTTP3);
         return client.openStream(
                 connection, handler, new HttpContentDecompressor(false, 0), getConnectTimeout());
+    }
+
+    /**
+     * Opens a QUIC connection to the origin of a call through a CONNECT-UDP tunnel of the proxy.
+     *
+     * @param client The HTTP/3 client.
+     * @param call The call.
+     * @param proxy The unresolved address of the HTTP proxy.
+     * @param proxyKey The key of the proxy.
+     * @param origin The key of the origin.
+     * @return The QUIC connection, or null if the proxy can't or won't tunnel to the origin.
+     * @throws IOException If the tunnel or the connection through it fails.
+     */
+    private Channel connectThroughProxy(
+            Http3Support.Client client,
+            NettyClientCall call,
+            InetSocketAddress proxy,
+            String proxyKey,
+            String origin)
+            throws IOException {
+        try {
+            return client.connect(
+                    new Http3ConnectUdp.Target(
+                            proxy.getHostString(),
+                            proxy.getPort(),
+                            Http3ConnectUdp.expand(
+                                    getProxyConnectUdpPath(),
+                                    call.getTargetHost(),
+                                    call.getTargetPort()),
+                            call.getTargetHost(),
+                            call.getTargetPort(),
+                            call.getTunnelProxyAuthorization()),
+                    getConnectTimeout());
+        } catch (Http3ConnectUdp.RefusedException e) {
+            // Remembered, so that the next requests go through the TCP tunnel at once.
+            if (e.isProxyWide()) {
+                if (connectUdpRefused.add(proxyKey)) {
+                    getLogger()
+                            .info(
+                                    "HTTP/3 is not used through the proxy "
+                                            + proxyKey
+                                            + ", the requests sent through it use HTTP/1.1 over"
+                                            + " TCP: "
+                                            + e.getMessage());
+                }
+            } else if (connectUdpRefused.add(proxyKey + " " + origin)) {
+                getLogger()
+                        .fine(
+                                () ->
+                                        "Using HTTP/1.1 over TCP through the proxy to "
+                                                + origin
+                                                + ": "
+                                                + e.getMessage());
+            }
+            return null;
+        }
     }
 
     private Http3Support.Client getHttp3Client() throws IOException {
@@ -1321,11 +1433,14 @@ public abstract class NettyClientHelper extends ClientHelper {
         if (getTransportMode() == TransportMode.HTTP3) {
             Http3Availability.ensureAvailable();
             getLogger().warning("HTTP/3 support is experimental");
-            if ((getHttpsProxyHost() != null) || (getSocksProxyHost() != null)) {
-                // Proxying QUIC requires CONNECT-UDP (RFC 9298), not supported by Netty yet.
+            boolean httpsProxy = getHttpsProxyHost() != null;
+            if ((httpsProxy && !isProxyConnectUdp())
+                    || (!httpsProxy && getSocksProxyHost() != null)) {
+                // Proxying QUIC requires CONNECT-UDP (RFC 9298) through an HTTP proxy.
                 getLogger()
                         .info(
-                                "HTTP/3 is not used through proxies: the HTTPS requests sent"
+                                "HTTP/3 is not used through proxies unless \"proxyConnectUdp\" is"
+                                        + " true with an HTTP proxy: the HTTPS requests sent"
                                         + " through a proxy use HTTP/1.1 over TCP");
             }
         }
@@ -1349,6 +1464,7 @@ public abstract class NettyClientHelper extends ClientHelper {
         pools.clear();
         permits.clear();
         http3Connections.clear();
+        connectUdpRefused.clear();
         http3Client = null;
         if (g != null) {
             g.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
@@ -1708,6 +1824,29 @@ public abstract class NettyClientHelper extends ClientHelper {
      */
     public boolean isFollowRedirects() {
         return Boolean.parseBoolean(getHelpedParameters().getFirstValue("followRedirects", "true"));
+    }
+
+    /**
+     * Indicates whether, in the "HTTP3" transport mode, the HTTPS requests that go through the HTTP
+     * proxy are sent over HTTP/3 in a CONNECT-UDP tunnel (RFC 9298): the "proxyConnectUdp"
+     * parameter. Defaults to false (experimental).
+     *
+     * @return Whether to tunnel HTTP/3 through the proxy with CONNECT-UDP.
+     */
+    public boolean isProxyConnectUdp() {
+        return Boolean.parseBoolean(
+                getHelpedParameters().getFirstValue("proxyConnectUdp", "false"));
+    }
+
+    /**
+     * Returns the path of the URI template of the CONNECT-UDP proxy: the "proxyConnectUdpPath"
+     * parameter, "/.well-known/masque/udp/{target_host}/{target_port}/" by default.
+     *
+     * @return The path of the URI template.
+     */
+    public String getProxyConnectUdpPath() {
+        return getHelpedParameters()
+                .getFirstValue("proxyConnectUdpPath", Http3ConnectUdp.DEFAULT_PATH);
     }
 
     /**
