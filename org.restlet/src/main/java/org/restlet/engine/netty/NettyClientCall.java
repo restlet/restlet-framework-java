@@ -25,12 +25,14 @@ import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.proxy.HttpProxyHandler.HttpProxyConnectException;
+import io.netty.util.concurrent.ScheduledFuture;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.PushbackInputStream;
 import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +55,7 @@ import org.restlet.data.Method;
 import org.restlet.data.Protocol;
 import org.restlet.data.Reference;
 import org.restlet.data.Status;
+import org.restlet.engine.connector.AddressRefusedException;
 import org.restlet.engine.connector.ConnectorHelper;
 import org.restlet.engine.connector.StreamResetException;
 import org.restlet.engine.header.HeaderConstants;
@@ -201,6 +204,12 @@ class NettyClientCall {
     /** The empty multiplexed response entity to release once the response completes. */
     private Representation pendingEmptyEntity;
 
+    /** The {@link System#nanoTime()} by which the call must end, or 0 for none. */
+    private volatile long deadline;
+
+    /** The task failing the exchange at its deadline, or null. */
+    private volatile ScheduledFuture<?> deadlineTask;
+
     /**
      * Constructor.
      *
@@ -245,6 +254,90 @@ class NettyClientCall {
         this.targetPort = (port == -1) ? defaultPort : port;
         this.secure = secure;
         this.route = route;
+    }
+
+    /**
+     * Sets the deadline of the call, by which the whole exchange, up to the end of the response
+     * entity, must end.
+     *
+     * @param deadline The {@link System#nanoTime()} by which the call must end, or 0 for none.
+     */
+    void setDeadline(long deadline) {
+        this.deadline = deadline;
+    }
+
+    /**
+     * Returns a timeout bounded by the time left until the deadline of the call.
+     *
+     * @param timeoutMs The timeout in milliseconds, 0 for none.
+     * @return The bounded timeout in milliseconds, 0 for none.
+     * @throws SocketTimeoutException If the deadline has passed.
+     */
+    long timeout(long timeoutMs) throws SocketTimeoutException {
+        long end = this.deadline;
+        if (end == 0) {
+            return timeoutMs;
+        }
+        long left = end - System.nanoTime();
+        if (left <= 0) {
+            throw newDeadlineException();
+        }
+        long leftMs = Math.max(1, TimeUnit.NANOSECONDS.toMillis(left));
+        return (timeoutMs > 0) ? Math.min(timeoutMs, leftMs) : leftMs;
+    }
+
+    /**
+     * Indicates whether the call has a deadline.
+     *
+     * @return True if the call has a deadline.
+     */
+    boolean hasDeadline() {
+        return this.deadline != 0;
+    }
+
+    /**
+     * Indicates whether the deadline of the call has passed.
+     *
+     * @return True if the call has a deadline that has passed.
+     */
+    private boolean isPastDeadline() {
+        long end = this.deadline;
+        return (end != 0) && (end - System.nanoTime() <= 0);
+    }
+
+    /**
+     * Returns the failure of a call whose deadline passed.
+     *
+     * @return The failure.
+     */
+    SocketTimeoutException newDeadlineException() {
+        return new SocketTimeoutException(
+                "The request timeout of " + helper.getRequestTimeout() + " ms elapsed");
+    }
+
+    /**
+     * Fails the exchange when its deadline passes, unless it already ended: the response entity
+     * then fails to be read, and the connection is closed.
+     */
+    private void expire() {
+        lock.lock();
+        try {
+            if (released || (responseComplete && requestSent)) {
+                return;
+            }
+        } finally {
+            lock.unlock();
+        }
+        completeEntityRelease();
+        onFailure(newDeadlineException());
+    }
+
+    /** Cancels the task failing the exchange at its deadline, once the exchange ended. */
+    private void cancelDeadline() {
+        ScheduledFuture<?> task = this.deadlineTask;
+        if (task != null) {
+            task.cancel(false);
+        }
     }
 
     /**
@@ -422,6 +515,12 @@ class NettyClientCall {
             requestHeaders.removeAll(HeaderConstants.HEADER_PROXY_AUTHORIZATION, true);
         }
 
+        long end = this.deadline;
+        if (end != 0) {
+            // Cancelled once the exchange ends; a call already past its deadline fails at once.
+            this.deadlineTask = helper.schedule(this::expire, Math.max(0, end - System.nanoTime()));
+        }
+
         Status status = sendRequest(request);
         updateResponse(response, status);
 
@@ -531,10 +630,20 @@ class NettyClientCall {
             finishRequestBody(request, result, backgroundWriterStarted);
         } catch (HttpProxyConnectException e) {
             result = handleProxyConnectFailure(e);
-        } catch (ConnectException e) {
+        } catch (AddressRefusedException e) {
             result = handleConnectFailure(e);
+        } catch (ConnectException e) {
+            // A wait cut short by the deadline is reported as such.
+            result =
+                    isPastDeadline()
+                            ? handleCommunicationFailure(deadlineFailure(e))
+                            : handleConnectFailure(e);
         } catch (IOException e) {
-            result = handleCommunicationFailure(e);
+            result =
+                    handleCommunicationFailure(
+                            (isPastDeadline() && !(e instanceof SocketTimeoutException))
+                                    ? deadlineFailure(e)
+                                    : e);
         } catch (RuntimeException e) {
             result = handleInternalFailure(e);
         } finally {
@@ -555,16 +664,21 @@ class NettyClientCall {
      */
     private void attachChannel(Channel ch) throws IOException {
         boolean alreadyReleased;
+        Throwable cause;
         lock.lock();
         try {
             this.channel = ch;
             alreadyReleased = released;
+            cause = failure;
         } finally {
             lock.unlock();
         }
         if (alreadyReleased) {
             helper.release(ch, false);
-            throw new IOException("Request cancelled by client");
+            // Such as the deadline that passed during the acquisition.
+            throw (cause instanceof IOException ioe)
+                    ? ioe
+                    : new IOException("Request cancelled by client");
         }
     }
 
@@ -619,11 +733,31 @@ class NettyClientCall {
         }
     }
 
+    /**
+     * Returns the failure of a call whose deadline passed, caused by another failure.
+     *
+     * @param cause The other failure.
+     * @return The failure.
+     */
+    private SocketTimeoutException deadlineFailure(IOException cause) {
+        SocketTimeoutException result = newDeadlineException();
+        result.initCause(cause);
+        return result;
+    }
+
     private Status handleConnectFailure(ConnectException cause) {
         currentRequest.notifyDisconnect(cause);
         completeEntityRelease();
-        helper.logFailure("Unable to connect to the remote HTTP server", cause);
+        helper.logFailure(
+                (cause instanceof AddressRefusedException refused)
+                        ? "The address filter refused " + refused.getAddress()
+                        : "Unable to connect to the remote HTTP server",
+                cause);
         abort();
+        if (cause instanceof AddressRefusedException) {
+            // Described by the refusal, not by the generic description of the status.
+            return new Status(Status.CONNECTOR_ERROR_CONNECTION, cause, null, cause.getMessage());
+        }
         return new Status(Status.CONNECTOR_ERROR_CONNECTION, cause);
     }
 
@@ -1273,6 +1407,7 @@ class NettyClientCall {
         } finally {
             lock.unlock();
         }
+        cancelDeadline();
         Channel ch = this.channel;
         if (ch != null) {
             clearAbortAction();
@@ -1295,6 +1430,7 @@ class NettyClientCall {
         } finally {
             lock.unlock();
         }
+        cancelDeadline();
         clearAbortAction();
         if (ch != null) {
             helper.release(ch, false);

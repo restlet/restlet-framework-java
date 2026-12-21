@@ -43,16 +43,21 @@ import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
+import io.netty.resolver.AddressResolverGroup;
+import io.netty.resolver.DefaultAddressResolverGroup;
 import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.Promise;
+import io.netty.util.concurrent.ScheduledFuture;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.net.UnknownHostException;
 import java.security.GeneralSecurityException;
 import java.util.Deque;
 import java.util.List;
@@ -64,6 +69,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
@@ -73,6 +79,8 @@ import org.restlet.Response;
 import org.restlet.data.Method;
 import org.restlet.data.Reference;
 import org.restlet.data.Status;
+import org.restlet.engine.connector.AddressFilters;
+import org.restlet.engine.connector.AddressRefusedException;
 import org.restlet.engine.connector.ClientHelper;
 import org.restlet.engine.ssl.SslUtils;
 import org.restlet.engine.util.ReferenceUtils;
@@ -91,6 +99,30 @@ import org.restlet.representation.Representation;
  * <th>Value type</th>
  * <th>Default value</th>
  * <th>Description</th>
+ * </tr>
+ * <tr>
+ * <td>addressFilter</td>
+ * <td>String</td>
+ * <td>none</td>
+ * <td>The built-in address filter checking the resolved address of each new connection:
+ * "globallyReachable" refuses loopback, unspecified, link-local, private (site-local), unique local
+ * IPv6, shared (CGNAT), multicast and the other special-purpose addresses, also in their IPv4-mapped
+ * forms (see {@link AddressFilters#isGloballyReachable(java.net.InetAddress)}), so that a client
+ * calling URLs supplied by others can't reach internal services. Another filter, a
+ * {@code Predicate<InetSocketAddress>}, can be set in the {@value AddressFilters#ATTRIBUTE}
+ * context attribute instead, which takes precedence. The filter applies to every new connection,
+ * so to each redirect followed: the connection is made to the address checked, so a host name
+ * resolving elsewhere later (DNS rebinding) can't get around it. Through an HTTP or SOCKS proxy,
+ * including HTTP/3 through CONNECT-UDP, the proxy resolves the host name of the origin server: the
+ * client resolves it too, and refuses the request if any of its addresses is refused or if it
+ * can't be resolved (the proxy itself is not checked). This check is only best-effort: the proxy
+ * resolves the name again, also for each request sent on a pooled forward proxy connection, so a
+ * name answering another address to the proxy (DNS rebinding) gets around it, and the proxy must
+ * enforce the egress rules itself. Over a {@link NettyClientTransport} route, the addresses that the route
+ * resolves to IP addresses are checked, while the names that it resolves itself, such as those of
+ * an overlay network, are not. A refused address fails the call at once with a
+ * {@link Status#CONNECTOR_ERROR_CONNECTION} status holding an {@link AddressRefusedException},
+ * without connecting.</td>
  * </tr>
  * <tr>
  * <td>bindAddress</td>
@@ -224,6 +256,18 @@ import org.restlet.representation.Representation;
  * <td>int</td>
  * <td>8192</td>
  * <td>The size in bytes of the buffer used to write request entities</td>
+ * </tr>
+ * <tr>
+ * <td>requestTimeout</td>
+ * <td>long</td>
+ * <td>0</td>
+ * <td>The max time in milliseconds of a whole call, from the connection to the end of the
+ * response entity, including the redirects followed, or 0 for no limit. Unlike the connect and
+ * idle timeouts, it also bounds a response that keeps sending bytes slowly. When it elapses before
+ * the response head, the call fails with a {@link Status#CONNECTOR_ERROR_COMMUNICATION} status
+ * holding a {@link java.net.SocketTimeoutException}; after it, the connection is closed and
+ * reading the rest of the response entity fails, as an asynchronous call is told with its
+ * "onResponse" callback.</td>
  * </tr>
  * <tr>
  * <td>socksProxyHost</td>
@@ -361,6 +405,9 @@ public abstract class NettyClientHelper extends ClientHelper {
     /** The event loop group doing network I/O. */
     private volatile EventLoopGroup group;
 
+    /** The address filter of the new connections, or null. */
+    private volatile Predicate<InetSocketAddress> addressFilter;
+
     /** All open connections. */
     private volatile ChannelGroup connections;
 
@@ -408,6 +455,17 @@ public abstract class NettyClientHelper extends ClientHelper {
      * @return The exchange.
      */
     NettyClientCall create(Request request) {
+        return create(request, 0);
+    }
+
+    /**
+     * Creates the exchange of a request.
+     *
+     * @param request The Restlet request.
+     * @param deadline The {@link System#nanoTime()} by which the call must end, or 0 for none.
+     * @return The exchange.
+     */
+    NettyClientCall create(Request request, long deadline) {
         Reference ref = ReferenceUtils.update(request.getResourceRef(), request);
         String scheme = ref.getSchemeProtocol() == null ? null : ref.getScheme();
 
@@ -425,15 +483,26 @@ public abstract class NettyClientHelper extends ClientHelper {
         boolean forwardProxy =
                 (route == null) && !secure && (getProxy(false, ref.getHostDomain()) != null);
         String target = ReferenceUtils.format(request.getResourceRef(), forwardProxy, request);
-        return new NettyClientCall(
-                this, request.getMethod().toString(), ref, target, secure, route);
+        NettyClientCall result =
+                new NettyClientCall(
+                        this, request.getMethod().toString(), ref, target, secure, route);
+        result.setDeadline(deadline);
+        return result;
     }
 
     @Override
     public void handle(Request request, Response response) {
+        // The deadline of the whole call, redirects included.
+        long requestTimeout = getRequestTimeout();
+        long deadline = 0;
+        if (requestTimeout > 0) {
+            // Never 0, which stands for no deadline.
+            deadline = (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requestTimeout)) | 1L;
+        }
+
         if (!isFollowRedirects() || request.isAsynchronous()) {
             try {
-                handleOnce(request, response);
+                handleOnce(request, response, deadline);
             } finally {
                 request.getAttributes().remove(NettyClientCall.ASYNC_REQUEST_BODY_ATTRIBUTE);
             }
@@ -447,7 +516,7 @@ public abstract class NettyClientHelper extends ClientHelper {
             Request next = current;
             while (next != null) {
                 current = next;
-                handleOnce(current, response);
+                handleOnce(current, response, deadline);
                 next = (redirects < getMaxRedirects()) ? nextRedirect(current, response) : null;
                 if (next != null) {
                     // The redirected exchange still belongs to the caller's logical request.
@@ -479,10 +548,11 @@ public abstract class NettyClientHelper extends ClientHelper {
      *
      * @param request The Restlet request.
      * @param response The Restlet response.
+     * @param deadline The {@link System#nanoTime()} by which the call must end, or 0 for none.
      */
-    private void handleOnce(Request request, Response response) {
+    private void handleOnce(Request request, Response response, long deadline) {
         try {
-            create(request).handle(request, response);
+            create(request, deadline).handle(request, response);
         } catch (RuntimeException e) {
             getLogger().log(Level.INFO, "Error while handling an HTTP client call", e);
             response.setStatus(Status.CONNECTOR_ERROR_INTERNAL, e);
@@ -628,15 +698,15 @@ public abstract class NettyClientHelper extends ClientHelper {
         }
 
         if (getTransportMode() == TransportMode.HTTP1_1) {
-            channel = connect(pool, call.getTunnelProxyAuthorization());
+            channel = connect(pool, call);
         } else {
-            pool.connectLock.lock();
+            lock(pool.connectLock, call);
             try {
                 channel = openPooledStream(pool.http2, call);
                 if (channel != null) {
                     return channel;
                 }
-                channel = connect(pool, call.getTunnelProxyAuthorization());
+                channel = connect(pool, call);
                 if (channel != null
                         && channel.pipeline().get(Http2MultiplexHandler.class) != null) {
                     channel.attr(STREAMS).set(new AtomicInteger(1));
@@ -757,7 +827,10 @@ public abstract class NettyClientHelper extends ClientHelper {
         handler.bind(call);
         call.setStreamKind(StreamKind.HTTP3);
         return client.openStream(
-                connection, handler, new HttpContentDecompressor(false, 0), getConnectTimeout());
+                connection,
+                handler,
+                new HttpContentDecompressor(false, 0),
+                call.timeout(getConnectTimeout()));
     }
 
     /**
@@ -785,7 +858,7 @@ public abstract class NettyClientHelper extends ClientHelper {
             throws IOException {
         while (true) {
             ReentrantLock lock = http3Locks.computeIfAbsent(key, k -> new ReentrantLock());
-            lock.lock();
+            lock(lock, call);
             try {
                 if (http3Locks.get(key) != lock) {
                     // Forgotten while this call waited for it.
@@ -805,7 +878,8 @@ public abstract class NettyClientHelper extends ClientHelper {
                                 client.connect(
                                         call.getTargetHost(),
                                         call.getTargetPort(),
-                                        getConnectTimeout());
+                                        call.timeout(getConnectTimeout()),
+                                        addressFilter);
                     } else {
                         connection = connectThroughProxy(client, call, proxy, proxyKey, originKey);
                         if (connection == null) {
@@ -927,6 +1001,8 @@ public abstract class NettyClientHelper extends ClientHelper {
             String proxyKey,
             String originKey)
             throws IOException {
+        // The proxy resolves the host name of the origin server.
+        checkProxiedTarget(call.getTargetHost(), call.getTargetPort());
         try {
             return client.connect(
                     new Http3ConnectUdp.Target(
@@ -939,7 +1015,7 @@ public abstract class NettyClientHelper extends ClientHelper {
                             call.getTargetHost(),
                             call.getTargetPort(),
                             call.getTunnelProxyAuthorization()),
-                    getConnectTimeout());
+                    call.timeout(getConnectTimeout()));
         } catch (Http3ConnectUdp.RefusedException e) {
             // Remembered for a while, so that the next requests go through the TCP tunnel at once.
             if (e.isProxyWide()) {
@@ -1070,12 +1146,13 @@ public abstract class NettyClientHelper extends ClientHelper {
                                     }
                                 })
                         .open();
-        return NettyFutures.await(future, getConnectTimeout(), "Unable to open an HTTP/2 stream");
+        return NettyFutures.await(
+                future, call.timeout(getConnectTimeout()), "Unable to open an HTTP/2 stream");
     }
 
-    private Channel connect(final OriginPool pool, final String proxyAuthorization)
-            throws IOException {
-        long timeout = getConnectTimeout();
+    private Channel connect(final OriginPool pool, final NettyClientCall call) throws IOException {
+        final String proxyAuthorization = call.getTunnelProxyAuthorization();
+        long timeout = call.timeout(getConnectTimeout());
         if (!reserveConnection(pool)) {
             return null;
         }
@@ -1093,6 +1170,8 @@ public abstract class NettyClientHelper extends ClientHelper {
 
         boolean acquired = true;
         try {
+            // What the wait for a permit left of the deadline.
+            timeout = call.timeout(getConnectTimeout());
             final SslContext ssl = pool.secure ? getSslContext() : null;
             // A transport route (e.g. an overlay network) replaces TCP and the proxies.
             final NettyClientTransport.Route route = pool.route;
@@ -1100,6 +1179,10 @@ public abstract class NettyClientHelper extends ClientHelper {
                     (route == null) ? resolve(getProxy(pool.secure, pool.host)) : null;
             final InetSocketAddress socksProxy =
                     (route == null && proxy == null) ? resolve(getSocksProxy(pool.host)) : null;
+            if ((proxy != null) || (socksProxy != null)) {
+                // The proxy resolves the host name of the origin server.
+                checkProxiedTarget(pool.host, pool.port);
+            }
 
             Bootstrap bootstrap =
                     new Bootstrap()
@@ -1141,7 +1224,10 @@ public abstract class NettyClientHelper extends ClientHelper {
 
             Promise<String> ready = channel.attr(READY).get();
             try {
-                NettyFutures.await(ready, timeout, "Unable to establish the connection");
+                NettyFutures.await(
+                        ready,
+                        call.timeout(getConnectTimeout()),
+                        "Unable to establish the connection");
             } catch (IOException e) {
                 channel.close();
                 throw e;
@@ -1172,9 +1258,15 @@ public abstract class NettyClientHelper extends ClientHelper {
             NettyClientTransport.Route route,
             InetSocketAddress proxy,
             InetSocketAddress socksProxy) {
+        Predicate<InetSocketAddress> filter = addressFilter;
         if (route != null) {
-            // The route's resolver maps the host name, never the system DNS.
-            bootstrap.channelFactory(route.channelFactory()).resolver(route.resolver());
+            // The route's resolver maps the host name, never the system DNS. The names it leaves
+            // unresolved, such as overlay network services, have no IP address to check.
+            AddressResolverGroup<?> resolver =
+                    (filter == null)
+                            ? route.resolver()
+                            : FilteringResolverGroup.wrap(route.resolver(), filter, true);
+            bootstrap.channelFactory(route.channelFactory()).resolver(resolver);
             return InetSocketAddress.createUnresolved(pool.host, pool.port);
         }
 
@@ -1195,6 +1287,12 @@ public abstract class NettyClientHelper extends ClientHelper {
             return proxy;
         }
 
+        if (filter != null) {
+            // The address is checked once resolved, and connected to as checked.
+            bootstrap.resolver(
+                    FilteringResolverGroup.wrap(
+                            DefaultAddressResolverGroup.INSTANCE, filter, false));
+        }
         return InetSocketAddress.createUnresolved(pool.host, pool.port);
     }
 
@@ -1594,6 +1692,7 @@ public abstract class NettyClientHelper extends ClientHelper {
                                         + " through a proxy use HTTP/1.1 over TCP");
             }
         }
+        addressFilter = findAddressFilter();
         super.start();
         group =
                 new MultiThreadIoEventLoopGroup(
@@ -1627,6 +1726,114 @@ public abstract class NettyClientHelper extends ClientHelper {
         }
         sslContext = null;
         super.stop();
+    }
+
+    /**
+     * Returns the address filter of the client: the {@value AddressFilters#ATTRIBUTE} context
+     * attribute, otherwise the built-in filter named by the "addressFilter" parameter.
+     *
+     * @return The address filter, or null.
+     * @throws IllegalArgumentException If the attribute is not a predicate, or the parameter names
+     *     an unknown filter.
+     */
+    @SuppressWarnings("unchecked")
+    private Predicate<InetSocketAddress> findAddressFilter() {
+        Object attribute =
+                (getContext() == null)
+                        ? null
+                        : getContext().getAttributes().get(AddressFilters.ATTRIBUTE);
+        if (attribute instanceof Predicate<?> predicate) {
+            return (Predicate<InetSocketAddress>) predicate;
+        } else if (attribute != null) {
+            throw new IllegalArgumentException(
+                    "The "
+                            + AddressFilters.ATTRIBUTE
+                            + " attribute must be a Predicate<InetSocketAddress>");
+        }
+        return AddressFilters.valueOf(
+                getHelpedParameters().getFirstValue(AddressFilters.PARAMETER, null));
+    }
+
+    /**
+     * Returns the address filter checking the resolved address of each new connection, set when the
+     * connector starts.
+     *
+     * @return The address filter, or null.
+     */
+    public Predicate<InetSocketAddress> getAddressFilter() {
+        return addressFilter;
+    }
+
+    /**
+     * Checks the addresses of an origin server that a proxy will resolve and connect to: they are
+     * resolved here too, and must all pass the address filter.
+     *
+     * @param host The host name of the origin server.
+     * @param port The port of the origin server.
+     * @throws AddressRefusedException If an address is refused.
+     * @throws ConnectException If the host name can't be resolved.
+     */
+    private void checkProxiedTarget(String host, int port) throws ConnectException {
+        Predicate<InetSocketAddress> filter = addressFilter;
+        if (filter == null) {
+            return;
+        }
+
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName(peerHost(host));
+        } catch (UnknownHostException e) {
+            ConnectException ce =
+                    new ConnectException(
+                            "Unable to resolve "
+                                    + host
+                                    + " to check it against the address filter");
+            ce.initCause(e);
+            throw ce;
+        }
+
+        for (InetAddress address : addresses) {
+            InetSocketAddress socketAddress = new InetSocketAddress(address, port);
+            if (!AddressFilters.test(filter, socketAddress)) {
+                throw new AddressRefusedException(host, socketAddress);
+            }
+        }
+    }
+
+    /**
+     * Takes a lock serializing the opening of connections, waiting no longer than the deadline of a
+     * call, if it has one.
+     *
+     * @param lock The lock.
+     * @param call The call.
+     * @throws IOException If the deadline passed or the wait was interrupted.
+     */
+    private static void lock(ReentrantLock lock, NettyClientCall call) throws IOException {
+        if (!call.hasDeadline()) {
+            lock.lock();
+            return;
+        }
+
+        try {
+            if (!lock.tryLock(call.timeout(0), TimeUnit.MILLISECONDS)) {
+                throw call.newDeadlineException();
+            }
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted while waiting for a connection");
+        }
+    }
+
+    /**
+     * Schedules a task on the event loop group.
+     *
+     * @param task The task.
+     * @param delayNanos The delay, in nanoseconds.
+     * @return The scheduled task, or null if the connector is stopped.
+     */
+    ScheduledFuture<?> schedule(Runnable task, long delayNanos) {
+        EventLoopGroup g = group;
+        return (g == null) ? null : g.schedule(task, delayNanos, TimeUnit.NANOSECONDS);
     }
 
     /**
@@ -1962,6 +2169,16 @@ public abstract class NettyClientHelper extends ClientHelper {
      */
     public int getRequestBufferSize() {
         return Integer.parseInt(getHelpedParameters().getFirstValue("requestBufferSize", "8192"));
+    }
+
+    /**
+     * The max time in milliseconds of a whole call, from the connection to the end of the response
+     * entity, including the redirects followed. Defaults to 0, for no limit.
+     *
+     * @return The request timeout.
+     */
+    public long getRequestTimeout() {
+        return Long.parseLong(getHelpedParameters().getFirstValue("requestTimeout", "0"));
     }
 
     /**

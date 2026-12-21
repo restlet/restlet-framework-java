@@ -156,6 +156,43 @@ Changes log
           `__Secure-` or `__Host-` (ignoring the case, as browsers do) and breaks the rules of that
           prefix: `Secure` for both, and for `__Host-` also a `Path` of `/` and no `Domain`
           (#1832).
+        - The Crypto extension signs and verifies webhooks per Standard Webhooks (#1875). The new
+          `StandardWebhooks` class signs a message, setting its `webhook-id`, `webhook-timestamp`
+          and `webhook-signature` headers, with a `v1` HMAC-SHA256 signature per secret, and
+          verifies one: its secrets are given as `whsec_` base64 strings, several of them for a
+          rotation, a webhook passes if any of its `v1` signatures matches any secret, signatures
+          are compared in constant time, and a timestamp further than the tolerance (5 minutes by
+          default) from the current time is refused. The signature covers the raw bytes of the
+          entity, which is buffered so that it can still be read or sent. The new
+          `StandardWebhooksFilter` verifies the incoming requests before the next Restlet, and
+          answers 401 (Unauthorized) when the verification fails, or 413 when the entity is larger
+          than `maxEntitySize` (1 MiB by default). `DigestUtils` gets `toHMacSha256(byte[],
+          byte[])` and `toHMacSha1(byte[], byte[])`, to sign raw bytes without a charset, and
+          `isEqual(String, String)`, a constant-time comparison.
+        - The Netty client can refuse to connect to some addresses, so that an application calling
+          URLs supplied by others, such as webhook callbacks, can't be made to reach internal
+          services (#1877). The new `addressFilter` parameter set to `globallyReachable` refuses
+          the loopback, unspecified, link-local (such as cloud metadata services), private,
+          unique local IPv6, shared (CGNAT), multicast and other special-purpose addresses, also
+          IPv4-mapped (`AddressFilters.isGloballyReachable()`), and any
+          `Predicate<InetSocketAddress>` can be set instead in the
+          `org.restlet.engine.connector.addressFilter` context attribute. The address is checked
+          once resolved, for each new connection, so for each redirect followed, and the
+          connection is made to the address checked, so that a name resolving elsewhere later
+          (DNS rebinding) can't get around it. It applies over HTTP/1.1, HTTP/2 and HTTP/3, and to
+          the addresses that a `NettyClientTransport` route resolves. Through an HTTP or SOCKS
+          proxy, including HTTP/3 through CONNECT-UDP, the client resolves the host name of the
+          origin server itself and refuses the request if any of its addresses is refused, or if
+          it can't be resolved, before reaching the proxy. Behind a proxy, this check is only
+          best-effort: the proxy resolves the name again, so a name answering another address to
+          the proxy (DNS rebinding) gets around it, and the proxy must enforce the egress rules
+          itself. A refused address fails the call at once with a 1000 (connection error)
+          status holding an `AddressRefusedException`. The new `requestTimeout` parameter (0, no
+          limit, by default) bounds a whole call, from the connection to the end of the response
+          entity, redirects included, which the connect and idle timeouts did not bound for a
+          response sending bytes slowly: the call fails with a 1001 (communication error) status
+          holding a `SocketTimeoutException`, or, after the response head, reading the rest of the
+          entity fails and the connection is closed.
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements

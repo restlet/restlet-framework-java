@@ -101,6 +101,49 @@ class DigestUtilsTestCase {
     }
 
     @Test
+    void toHMacSha256_bytes_matchesStringOverload() {
+        assertArrayEquals(
+                DigestUtils.toHMacSha256("héllo", "secret-key".getBytes()),
+                DigestUtils.toHMacSha256(
+                        "héllo".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        "secret-key".getBytes()));
+    }
+
+    @Test
+    void toHMacSha256_bytes_hashesRawBytes() {
+        // RFC 4231, test case 2.
+        byte[] result =
+                DigestUtils.toHMacSha256(
+                        "what do ya want for nothing?".getBytes(), "Jefe".getBytes());
+        assertEquals(
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+                java.util.HexFormat.of().formatHex(result));
+    }
+
+    @Test
+    void toHMacSha1_bytes_matchesStringOverload() {
+        assertArrayEquals(
+                DigestUtils.toHMacSha1("hello", "secret-key".getBytes()),
+                DigestUtils.toHMacSha1("hello".getBytes(), "secret-key".getBytes()));
+    }
+
+    @Test
+    void toHMac_emptyKey_throwsIllegalArgumentException() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> DigestUtils.toHMacSha256(new byte[1], new byte[0]));
+    }
+
+    @Test
+    void isEqual_comparesStrings() {
+        org.junit.jupiter.api.Assertions.assertTrue(DigestUtils.isEqual("abc", "abc"));
+        org.junit.jupiter.api.Assertions.assertFalse(DigestUtils.isEqual("abc", "abd"));
+        org.junit.jupiter.api.Assertions.assertFalse(DigestUtils.isEqual("abc", "abcd"));
+        org.junit.jupiter.api.Assertions.assertFalse(DigestUtils.isEqual(null, "abc"));
+        org.junit.jupiter.api.Assertions.assertFalse(DigestUtils.isEqual("abc", null));
+    }
+
+    @Test
     void toHttpDigest_withSecret_hashesIdentifierRealmAndSecret() {
         String expected = DigestUtils.toMd5("user:realm:pass");
         assertEquals(expected, DigestUtils.toHttpDigest("user", "pass".toCharArray(), "realm"));
