@@ -16,6 +16,7 @@ import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.server.McpAsyncResponse;
+import io.modelcontextprotocol.modern.server.McpHeaders;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -52,6 +53,7 @@ import org.restlet.Context;
 import org.restlet.data.Protocol;
 import org.restlet.ext.mcp.internal.McpCallbackAddresses;
 import org.restlet.ext.mcp.internal.McpCanonicalJson;
+import org.restlet.ext.mcp.internal.McpParamHeaders;
 import org.restlet.ext.mcp.internal.McpStreamCredit;
 import org.restlet.ext.mcp.internal.McpWebhookSignature;
 import reactor.core.publisher.Mono;
@@ -398,6 +400,40 @@ final class McpEventsRuntime {
         return type;
     }
 
+    /**
+     * Checks the {@code Mcp-Param-*} headers of a request about a type against its arguments, by
+     * the transport's server validation rules, before anything else is read from the request; an
+     * {@code arguments} that isn't an object is left to {@link #arguments}.
+     *
+     * @throws McpException {@code HeaderMismatch}, which the HTTP transport answers with 400.
+     */
+    @SuppressWarnings("unchecked")
+    private static void checkHeaders(
+            io.modelcontextprotocol.modern.server.McpRequestContext ctx,
+            McpEventType type,
+            Map<String, Object> params) {
+        Object headers = ctx.transportContext().get(McpHeaders.TRANSPORT_CONTEXT_KEY);
+        if (!(headers instanceof McpHeaders mcpHeaders)) {
+            // Failing rather than skipping, as the SDK's tools feature: a transport that forgot
+            // the headers can't silently disable the check.
+            LOGGER.warning(
+                    "Cannot validate the Mcp-Param headers of an MCP events request: the"
+                            + " transport context has no McpHeaders");
+            throw new McpException(-32603, "Internal error");
+        }
+        Object raw = params.get("arguments");
+        if (raw != null && !(raw instanceof Map<?, ?>)) {
+            return;
+        }
+        Map<String, Object> arguments = raw == null ? Map.of() : (Map<String, Object>) raw;
+        String problem =
+                McpParamHeaders.mismatch(
+                        "event " + type.name(), type.inputSchema(), arguments, mcpHeaders);
+        if (problem != null) {
+            throw new McpException(McpEventErrors.HEADER_MISMATCH, problem);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> arguments(Map<String, Object> params, McpEventType type) {
         Object raw = params.get("arguments");
@@ -502,6 +538,7 @@ final class McpEventsRuntime {
             Map<String, Object> params) {
         String name = name(params);
         McpEventType type = knownType(name, McpEventMode.POLL);
+        checkHeaders(ctx, type, params);
         Map<String, Object> arguments = arguments(params, type);
         String cursor = cursor(params);
         Long maxEvents = count(params, "maxEvents");
@@ -611,6 +648,7 @@ final class McpEventsRuntime {
                     String name = name(params);
                     McpEvents.Versioned versioned = events.versioned(name);
                     McpEventType type = knownType(versioned.type(), name, McpEventMode.PUSH);
+                    checkHeaders(ctx, type, params);
                     Map<String, Object> arguments = arguments(params, type);
                     String cursor = cursor(params);
                     Long maxAgeMs = count(params, "maxAgeMs");
@@ -753,6 +791,7 @@ final class McpEventsRuntime {
         String name = name(params);
         McpEvents.Versioned versioned = events.versioned(name);
         McpEventType type = knownType(versioned.type(), name, McpEventMode.WEBHOOK);
+        checkHeaders(ctx, type, params);
         if (!(params.get("delivery") instanceof Map<?, ?> delivery)) {
             throw McpException.invalidParams("delivery is required");
         }
@@ -1087,7 +1126,7 @@ final class McpEventsRuntime {
                     "Webhook subscriptions need an authenticated principal");
         }
         String name = name(params);
-        knownType(name, null);
+        checkHeaders(ctx, knownType(name, null), params);
         if (!(params.get("delivery") instanceof Map<?, ?> delivery)
                 || !(delivery.get("url") instanceof String url)) {
             throw McpException.invalidParams("delivery.url is required");

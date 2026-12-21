@@ -36,6 +36,7 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
+import org.restlet.ext.mcp.internal.McpModernExchange;
 import org.restlet.representation.EventStreamReader;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.security.User;
@@ -345,6 +346,147 @@ class McpEventsTestCase {
         Response mismatched = call(adapter, "events/poll", Map.of("name", ORDERS), "other");
         assertEquals(400, mismatched.getStatus().getCode());
         assertEquals(-32020, code(mismatched));
+    }
+
+    /**
+     * The Mcp-Param headers of the arguments a type annotates with x-mcp-header must be present and
+     * match, on every events method naming the type.
+     */
+    @Test
+    void theMcpParamHeadersAreChecked() throws Exception {
+        McpServerAdapter adapter = adapter();
+        adapter.getEvents()
+                .put(
+                        McpEventType.of(
+                                ORDERS,
+                                "New orders",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of(
+                                                "region",
+                                                Map.of("type", "string", "x-mcp-header", "Region"),
+                                                "limit",
+                                                Map.of(
+                                                        "type",
+                                                        "integer",
+                                                        "x-mcp-header",
+                                                        "Limit"))),
+                                null,
+                                null));
+        adapter.start();
+        Map<String, Object> eu = Map.of("name", ORDERS, "arguments", Map.of("region", "eu"));
+
+        assertEquals(
+                List.of(),
+                result(call(adapter, "events/poll", eu, ORDERS, Map.of("Region", "eu")))
+                        .get("events"));
+        assertEquals(
+                List.of(),
+                result(
+                                call(
+                                        adapter,
+                                        "events/poll",
+                                        Map.of(
+                                                "name",
+                                                ORDERS,
+                                                "arguments",
+                                                Map.of("region", "eu", "limit", 5)),
+                                        ORDERS,
+                                        Map.of("Region", "eu", "Limit", "5.0")))
+                        .get("events"));
+
+        assertHeaderMismatch(call(adapter, "events/poll", eu, ORDERS, Map.of()));
+        assertHeaderMismatch(call(adapter, "events/poll", eu, ORDERS, Map.of("Region", "us")));
+        assertHeaderMismatch(
+                call(adapter, "events/poll", eu, ORDERS, Map.of("Region", "eu", "Limit", "5")));
+        assertHeaderMismatch(
+                call(
+                        adapter,
+                        "events/poll",
+                        Map.of("name", ORDERS, "arguments", Map.of("region", Map.of())),
+                        ORDERS,
+                        Map.of("Region", "eu")));
+        assertHeaderMismatch(call(adapter, "events/stream", eu, ORDERS, Map.of("Region", "us")));
+        Map<String, Object> subscribe = webhook("https://example.com/h");
+        subscribe.put("arguments", Map.of("region", "eu"));
+        assertHeaderMismatch(
+                adapter.handle(as("alice", request("events/subscribe", subscribe, ORDERS))));
+        Map<String, Object> unsubscribe = new LinkedHashMap<>(eu);
+        unsubscribe.put("delivery", Map.of("url", "https://example.com/h"));
+        assertHeaderMismatch(
+                adapter.handle(as("alice", request("events/unsubscribe", unsubscribe, ORDERS))));
+        Response unknown =
+                adapter.handle(
+                        as(
+                                "alice",
+                                request(
+                                        "events/unsubscribe",
+                                        unsubscribe,
+                                        ORDERS,
+                                        Map.of("Region", "eu"))));
+        assertEquals(Map.of("kind", "subscription"), errorData(unknown));
+
+        // Arguments that aren't an object are invalid params, whatever the headers.
+        assertEquals(
+                -32602,
+                code(
+                        call(
+                                adapter,
+                                "events/poll",
+                                Map.of("name", ORDERS, "arguments", List.of()),
+                                ORDERS,
+                                Map.of("Region", "eu"))));
+
+        // Over stdio, there are no headers to check.
+        Request stdio = request("events/poll", eu, null);
+        stdio.getAttributes().put(McpModernExchange.STDIO_ATTRIBUTE, true);
+        assertEquals(List.of(), result(adapter.handle(stdio)).get("events"));
+    }
+
+    /** Annotations violating the transport's constraints are logged and not enforced. */
+    @Test
+    void invalidParamAnnotationsAreNotEnforced() throws Exception {
+        McpServerAdapter adapter = adapter();
+        adapter.getEvents()
+                .put(
+                        McpEventType.of(
+                                ORDERS,
+                                "New orders",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of(
+                                                "score",
+                                                Map.of("type", "number", "x-mcp-header", "Score"))),
+                                null,
+                                null));
+        adapter.start();
+
+        assertEquals(
+                List.of(),
+                result(
+                                call(
+                                        adapter,
+                                        "events/poll",
+                                        Map.of("name", ORDERS, "arguments", Map.of("score", 1.5)),
+                                        ORDERS))
+                        .get("events"));
+    }
+
+    private static void assertHeaderMismatch(Response response) throws Exception {
+        assertEquals(400, response.getStatus().getCode(), () -> safeBody(response));
+        assertEquals(McpEventErrors.HEADER_MISMATCH, code(response));
+    }
+
+    private static String safeBody(Response response) {
+        try {
+            return body(response);
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 
     /** An authorizer refusing a subscription answers Forbidden. */
@@ -1136,8 +1278,26 @@ class McpEventsTestCase {
         return adapter.handle(request(method, params, name));
     }
 
+    private static Response call(
+            McpServerAdapter adapter,
+            String method,
+            Map<String, Object> params,
+            String name,
+            Map<String, String> paramHeaders) {
+        return adapter.handle(request(method, params, name, paramHeaders));
+    }
+
     /** A 2026-07-28 request with its _meta and headers. */
     static Request request(String method, Map<String, Object> params, String name) {
+        return request(method, params, name, Map.of());
+    }
+
+    /** A 2026-07-28 request with its _meta and headers, Mcp-Param-* ones included. */
+    static Request request(
+            String method,
+            Map<String, Object> params,
+            String name,
+            Map<String, String> paramHeaders) {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put(MetaKeys.PROTOCOL_VERSION, MODERN);
         meta.put(MetaKeys.CLIENT_CAPABILITIES, Map.of());
@@ -1165,6 +1325,7 @@ class McpEventsTestCase {
         if (name != null) {
             request.getHeaders().set("Mcp-Name", name);
         }
+        paramHeaders.forEach((key, value) -> request.getHeaders().set("Mcp-Param-" + key, value));
         return request;
     }
 

@@ -419,17 +419,16 @@ public final class McpModernExchange {
             McpTransportContext sdkContext =
                     transport(forwarded)
                             .putAll(McpBindings.of(rpc, nameParams))
-                            .putAll(McpCallScopes.of(scopes));
-            if (io.modelcontextprotocol.modern.McpSchema.METHOD_TOOLS_CALL.equals(rpc.method())) {
-                // The tools feature validates x-mcp-header arguments against these.
-                sdkContext =
-                        sdkContext.putAll(
-                                Map.of(
-                                        McpHeaders.TRANSPORT_CONTEXT_KEY,
-                                        stdio
-                                                ? McpHeaders.NOT_MIRRORED
-                                                : McpHeaderDecoder.headers(headers())));
-            }
+                            .putAll(McpCallScopes.of(scopes))
+                            // On every request, as the SDK's servlet transport: the tools feature
+                            // and the events extension validate x-mcp-header arguments against
+                            // these.
+                            .putAll(
+                                    Map.of(
+                                            McpHeaders.TRANSPORT_CONTEXT_KEY,
+                                            stdio
+                                                    ? McpHeaders.NOT_MIRRORED
+                                                    : McpHeaderDecoder.headers(headers())));
             McpTransportResponse reply =
                     longLived
                             ? sdk.handle(sdkContext, rpc).block(timeout)

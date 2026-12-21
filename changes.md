@@ -70,7 +70,8 @@ Changes log
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
           `events/list`, `events/poll`, `events/stream`, `events/subscribe` and
-          `events/unsubscribe` methods, with the `Mcp-Name` check, opaque cursors and the error
+          `events/unsubscribe` methods, with the `Mcp-Name` check, the `Mcp-Param-*` check of the
+          arguments an event type annotates with `x-mcp-header`, opaque cursors and the error
           codes of the extension (#1876). Event types (`McpEventType`) can be added, replaced and
           removed at run time, announced by `notifications/events/list_changed` when
           `setListChanged(true)`. Events come from the default in-memory `McpEventBuffer`, fed by

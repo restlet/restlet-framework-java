@@ -21,7 +21,11 @@ public final class McpEventErrors {
     /** {@code InvalidParams}: the request is statically invalid. */
     public static final int INVALID_PARAMS = -32602;
 
-    /** {@code HeaderMismatch}: the {@code Mcp-Name} header doesn't mirror {@code params.name}. */
+    /**
+     * {@code HeaderMismatch}: the {@code Mcp-Name} header doesn't mirror {@code params.name}, or an
+     * {@code Mcp-Param-*} header doesn't mirror the argument its {@code x-mcp-header} annotation
+     * names.
+     */
     public static final int HEADER_MISMATCH = -32020;
 
     /** {@code NotFound}: an unknown event type, or no subscription matching on unsubscribe. */
