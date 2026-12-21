@@ -258,7 +258,8 @@ final class McpEventsRuntime {
         McpEventPage page =
                 settings.source().check(type, arguments, cursor, limit, context).block(readTimeout);
         if (page == null) {
-            throw new McpException(-32603, "The event source answered nothing");
+            throw new McpException(
+                    McpSchema.ErrorCodes.INTERNAL_ERROR, "The event source answered nothing");
         }
         return page;
     }
@@ -402,25 +403,17 @@ final class McpEventsRuntime {
 
     /**
      * Checks the {@code Mcp-Param-*} headers of a request about a type against its arguments, by
-     * the transport's server validation rules, before anything else is read from the request; an
-     * {@code arguments} that isn't an object is left to {@link #arguments}.
+     * the transport's server validation rules, before the arguments are validated or the rest of
+     * the request is read; an {@code arguments} that isn't an object is left to {@link #arguments}.
      *
-     * @throws McpException {@code HeaderMismatch}, which the HTTP transport answers with 400.
+     * @throws McpException {@code HeaderMismatch}, which the HTTP transport answers with 400, or an
+     *     internal error when the transport gave no headers for a type annotating its arguments.
      */
     @SuppressWarnings("unchecked")
     private static void checkHeaders(
             io.modelcontextprotocol.modern.server.McpRequestContext ctx,
             McpEventType type,
             Map<String, Object> params) {
-        Object headers = ctx.transportContext().get(McpHeaders.TRANSPORT_CONTEXT_KEY);
-        if (!(headers instanceof McpHeaders mcpHeaders)) {
-            // Failing rather than skipping, as the SDK's tools feature: a transport that forgot
-            // the headers can't silently disable the check.
-            LOGGER.warning(
-                    "Cannot validate the Mcp-Param headers of an MCP events request: the"
-                            + " transport context has no McpHeaders");
-            throw new McpException(-32603, "Internal error");
-        }
         Object raw = params.get("arguments");
         if (raw != null && !(raw instanceof Map<?, ?>)) {
             return;
@@ -428,7 +421,10 @@ final class McpEventsRuntime {
         Map<String, Object> arguments = raw == null ? Map.of() : (Map<String, Object>) raw;
         String problem =
                 McpParamHeaders.mismatch(
-                        "event " + type.name(), type.inputSchema(), arguments, mcpHeaders);
+                        "event " + type.name(),
+                        type.inputSchema(),
+                        arguments,
+                        ctx.transportContext().get(McpHeaders.TRANSPORT_CONTEXT_KEY));
         if (problem != null) {
             throw new McpException(McpEventErrors.HEADER_MISMATCH, problem);
         }

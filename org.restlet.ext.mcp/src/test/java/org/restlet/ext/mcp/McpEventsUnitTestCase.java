@@ -16,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.modern.server.McpHeaders;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -30,6 +32,7 @@ import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.Test;
 import org.restlet.ext.mcp.internal.McpCallbackAddresses;
 import org.restlet.ext.mcp.internal.McpCanonicalJson;
+import org.restlet.ext.mcp.internal.McpParamHeaders;
 import org.restlet.ext.mcp.internal.McpWebhookSignature;
 
 /** The building blocks of the MCP Events extension, without a server. */
@@ -296,5 +299,42 @@ class McpEventsUnitTestCase {
         assertEquals(McpEventErrors.FORBIDDEN, McpEventErrors.forbidden(null).error().code());
         assertTrue(McpEventErrors.isTerminal(McpEventErrors.FORBIDDEN));
         assertFalse(McpEventErrors.isTerminal(-32603));
+    }
+
+    /**
+     * Mcp-Param headers can't be checked without the transport's headers: annotated arguments then
+     * fail as an internal error, and a schema without annotations needs none.
+     */
+    @Test
+    void paramHeadersNeedTheTransportsHeaders() {
+        Map<String, Object> annotated =
+                Map.of(
+                        "type",
+                        "object",
+                        "properties",
+                        Map.of("region", Map.of("type", "string", "x-mcp-header", "Region")));
+        Map<String, Object> arguments = Map.of("region", "eu");
+
+        McpException missing =
+                assertThrows(
+                        McpException.class,
+                        () -> McpParamHeaders.mismatch("event e", annotated, arguments, null));
+        assertEquals(-32603, missing.error().code());
+        assertNull(McpParamHeaders.mismatch("event e", Map.of("type", "object"), arguments, null));
+        assertNull(
+                McpParamHeaders.mismatch("event e", annotated, arguments, McpHeaders.NOT_MIRRORED));
+        assertNull(
+                McpParamHeaders.mismatch(
+                        "event e",
+                        annotated,
+                        arguments,
+                        McpHeaders.builder().paramHeader("region", "eu").build()));
+        assertEquals(
+                "Mcp-Param-Region header is malformed",
+                McpParamHeaders.mismatch(
+                        "event e",
+                        annotated,
+                        arguments,
+                        McpHeaders.builder().paramHeader("Region", null).build()));
     }
 }

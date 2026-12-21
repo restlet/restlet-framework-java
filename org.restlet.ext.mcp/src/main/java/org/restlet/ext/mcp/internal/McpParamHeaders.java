@@ -8,7 +8,9 @@
  */
 package org.restlet.ext.mcp.internal;
 
+import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpHttp.Headers;
+import io.modelcontextprotocol.modern.McpSchema.ErrorCodes;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.ToolParamHeaderAnnotations;
 import io.modelcontextprotocol.modern.ToolParamHeaderAnnotations.Annotation;
@@ -48,16 +50,19 @@ public final class McpParamHeaders {
      *     incident.created}.
      * @param inputSchema The JSON Schema of the arguments.
      * @param arguments The arguments of the request, empty when it has none.
-     * @param headers The request's headers, or {@link McpHeaders#NOT_MIRRORED} over a transport
-     *     without headers, which skips the check.
+     * @param headers What the transport context holds under {@link
+     *     McpHeaders#TRANSPORT_CONTEXT_KEY}: the request's {@link McpHeaders}, or {@link
+     *     McpHeaders#NOT_MIRRORED} over a transport without headers, which skips the check.
      * @return The problem, naming the header and the argument but never their values, or null when
      *     every annotated header agrees with its argument.
+     * @throws McpException An internal error when the schema annotates arguments but the transport
+     *     gave no headers, so that a transport forgetting them can't silently disable the check.
      */
     public static String mismatch(
             String subject,
             Map<String, Object> inputSchema,
             Map<String, Object> arguments,
-            McpHeaders headers) {
+            Object headers) {
         if (headers == McpHeaders.NOT_MIRRORED) {
             return null;
         }
@@ -75,8 +80,19 @@ public final class McpParamHeaders {
                                     .map(InvalidAnnotation::describe)
                                     .collect(Collectors.joining("; ")));
         }
+        if (annotations.valid().isEmpty()) {
+            return null;
+        }
+        if (!(headers instanceof McpHeaders mcpHeaders)) {
+            LOGGER.warning(
+                    () ->
+                            "Cannot validate the Mcp-Param headers of the MCP "
+                                    + subject
+                                    + ": the transport context has no McpHeaders");
+            throw new McpException(ErrorCodes.INTERNAL_ERROR, "Internal error");
+        }
         for (Annotation annotation : annotations.valid()) {
-            String problem = check(annotation, resolve(arguments, annotation.path()), headers);
+            String problem = check(annotation, resolve(arguments, annotation.path()), mcpHeaders);
             if (problem != null) {
                 return problem;
             }
