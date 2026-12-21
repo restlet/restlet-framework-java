@@ -150,8 +150,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
     /** Whether a failure after dispatch broke the exchange, rather than answered it. */
     private static boolean isLost(Throwable error) {
         if (error instanceof McpHttpStatusException status) {
-            return status.getStatus() == Status.CONNECTOR_ERROR_COMMUNICATION.getCode()
-                    || status.getStatus() == Status.CONNECTOR_ERROR_INTERNAL.getCode();
+            return status.getStatusCode() == Status.CONNECTOR_ERROR_COMMUNICATION.getCode()
+                    || status.getStatusCode() == Status.CONNECTOR_ERROR_INTERNAL.getCode();
         }
         return error instanceof IOException;
     }

@@ -15,9 +15,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import org.restlet.Context;
@@ -37,10 +41,18 @@ import org.restlet.representation.StringRepresentation;
  * verification challenge, and hands the other messages (events, {@code gap} and {@code terminated})
  * to a consumer.
  *
- * <p>Answers 401 to a message whose signature or timestamp doesn't check, 413 past the size limit,
- * 400 to a body that isn't a JSON object, 500 when the consumer fails, so that the server delivers
- * again, and 204 otherwise. A message can be delivered more than once: the consumer drops the
- * {@link Received#webhookId() webhookId} it has already seen. Experimental.
+ * <p>Secrets are picked by the {@code X-MCP-Subscription-Id} of each message, as SEP-3415 says, so
+ * that a server can't sign for another server's subscription: {@link #register(String) register} a
+ * secret before giving it to {@link McpEventsClient#subscribe}, and the verification challenge of
+ * that subscription binds it to the subscription's id. To rotate it, {@link #bind(String, String)
+ * bind} the new secret before subscribing again with it, then {@link #unbind(String, String)
+ * unbind} the old one once the server's grace window is over.
+ *
+ * <p>Answers 401 to a message whose signature or timestamp doesn't check, 503 to a delivery signed
+ * with a secret not yet bound to its subscription, so that the server retries it, 413 past the size
+ * limit, 400 to a body that isn't a JSON object, 500 when the consumer fails, so that the server
+ * delivers again, and 204 otherwise. A message can be delivered more than once: the consumer drops
+ * the {@link Received#webhookId() webhookId} it has already seen. Experimental.
  */
 public class McpWebhookReceiver extends Restlet {
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
@@ -66,7 +78,13 @@ public class McpWebhookReceiver extends Restlet {
     }
 
     private final Consumer<Received> consumer;
-    private volatile List<String> secrets;
+
+    /** The secrets registered and not yet bound to a subscription. */
+    private final Set<String> unbound = new LinkedHashSet<>();
+
+    /** The secrets of each subscription, by id. */
+    private final Map<String, Set<String>> bound = new ConcurrentHashMap<>();
+
     private volatile Duration tolerance = Duration.ofMinutes(5);
     private volatile int maxBodyBytes = 1024 * 1024;
     private volatile McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
@@ -76,32 +94,75 @@ public class McpWebhookReceiver extends Restlet {
      * Creates a receiver.
      *
      * @param context The context, or null.
-     * @param secrets The secrets accepted, the ones given to {@link McpEventsClient#subscribe}.
      * @param consumer Given each message, verification challenges excepted.
      */
-    public McpWebhookReceiver(Context context, List<String> secrets, Consumer<Received> consumer) {
+    public McpWebhookReceiver(Context context, Consumer<Received> consumer) {
         super(context);
-        setSecrets(secrets);
         this.consumer = Objects.requireNonNull(consumer, "consumer");
     }
 
     /**
-     * Replaces the secrets accepted, to rotate them: the server signs with the new secret once
-     * subscribed again with it, so both are accepted in between.
+     * Registers a secret about to be given to {@link McpEventsClient#subscribe}: the verification
+     * challenge of the subscription binds it to the subscription's id.
      *
-     * @param value The secrets, each {@code whsec_} and the base64 of 24 to 64 bytes.
+     * @param secret The secret, {@code whsec_} and the base64 of 24 to 64 bytes.
      */
-    public void setSecrets(List<String> value) {
-        List<String> copy = List.copyOf(value);
-        if (copy.isEmpty()) {
-            throw new IllegalArgumentException("A webhook receiver needs a secret");
+    public void register(String secret) {
+        check(secret);
+        synchronized (unbound) {
+            unbound.add(secret);
         }
-        for (String secret : copy) {
-            if (!McpWebhookSignature.isValidSecret(secret)) {
-                throw new IllegalArgumentException("Invalid webhook secret");
+    }
+
+    /**
+     * Binds a secret to a subscription, besides those it has, such as the new secret of a rotation
+     * before subscribing again with it.
+     *
+     * @param subscriptionId The subscription id.
+     * @param secret The secret.
+     */
+    public void bind(String subscriptionId, String secret) {
+        Objects.requireNonNull(subscriptionId, "subscriptionId");
+        check(secret);
+        synchronized (unbound) {
+            unbound.remove(secret);
+            bound.computeIfAbsent(subscriptionId, _ -> ConcurrentHashMap.newKeySet()).add(secret);
+        }
+    }
+
+    /**
+     * Stops accepting a secret for a subscription, such as the old secret of a rotation.
+     *
+     * @param subscriptionId The subscription id.
+     * @param secret The secret.
+     */
+    public void unbind(String subscriptionId, String secret) {
+        synchronized (unbound) {
+            Set<String> secrets = bound.get(subscriptionId);
+            if (secrets != null) {
+                secrets.remove(secret);
+                if (secrets.isEmpty()) {
+                    bound.remove(subscriptionId);
+                }
             }
         }
-        secrets = copy;
+    }
+
+    /**
+     * Forgets a subscription and its secrets, such as once unsubscribed.
+     *
+     * @param subscriptionId The subscription id.
+     */
+    public void forget(String subscriptionId) {
+        synchronized (unbound) {
+            bound.remove(subscriptionId);
+        }
+    }
+
+    private static void check(String secret) {
+        if (!McpWebhookSignature.isValidSecret(secret)) {
+            throw new IllegalArgumentException("Invalid webhook secret");
+        }
     }
 
     /**
@@ -153,7 +214,9 @@ public class McpWebhookReceiver extends Restlet {
         String id = request.getHeaders().getFirstValue("webhook-id", true);
         String sent = request.getHeaders().getFirstValue("webhook-timestamp", true);
         String signature = request.getHeaders().getFirstValue("webhook-signature", true);
-        if (id == null || sent == null || signature == null) {
+        String subscription =
+                request.getHeaders().getFirstValue(McpEvents.SUBSCRIPTION_ID_HEADER, true);
+        if (id == null || sent == null || signature == null || subscription == null) {
             response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
             return;
         }
@@ -174,7 +237,16 @@ public class McpWebhookReceiver extends Restlet {
             response.setStatus(Status.CLIENT_ERROR_REQUEST_ENTITY_TOO_LARGE);
             return;
         }
-        if (!McpWebhookSignature.verify(signature, secrets, id, timestamp, body)) {
+        Set<String> own = bound.get(subscription);
+        String secret =
+                own == null ? null : McpWebhookSignature.match(signature, own, id, timestamp, body);
+        boolean pending = false;
+        if (secret == null) {
+            // A first verification names an id not bound yet: the registered secrets are tried.
+            secret = McpWebhookSignature.match(signature, unbound(), id, timestamp, body);
+            pending = secret != null;
+        }
+        if (secret == null) {
             response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
             return;
         }
@@ -189,16 +261,18 @@ public class McpWebhookReceiver extends Restlet {
             return;
         }
         if ("verification".equals(message.get("type"))) {
-            answer(response, message.get("challenge"));
+            if (answer(response, message.get("challenge")) && pending) {
+                bind(subscription, secret);
+            }
+            return;
+        }
+        if (pending) {
+            // Not routed yet, as the subscribe response hasn't arrived: delivered again later.
+            response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
             return;
         }
         try {
-            consumer.accept(
-                    new Received(
-                            id,
-                            request.getHeaders()
-                                    .getFirstValue(McpEvents.SUBSCRIPTION_ID_HEADER, true),
-                            message));
+            consumer.accept(new Received(id, subscription, message));
             response.setStatus(Status.SUCCESS_NO_CONTENT);
         } catch (RuntimeException e) {
             getLogger().log(Level.WARNING, "Unable to consume an MCP webhook message", e);
@@ -206,11 +280,17 @@ public class McpWebhookReceiver extends Restlet {
         }
     }
 
-    /** Echoes a verification challenge. */
-    private void answer(Response response, Object challenge) {
+    private Collection<String> unbound() {
+        synchronized (unbound) {
+            return List.copyOf(unbound);
+        }
+    }
+
+    /** Echoes a verification challenge: true once answered. */
+    private boolean answer(Response response, Object challenge) {
         if (!(challenge instanceof String text)) {
             response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
-            return;
+            return false;
         }
         try {
             response.setEntity(
@@ -218,6 +298,7 @@ public class McpWebhookReceiver extends Restlet {
                             jsonMapper.writeValueAsString(Map.of("challenge", text)),
                             MediaType.APPLICATION_JSON));
             response.setStatus(Status.SUCCESS_OK);
+            return true;
         } catch (IOException e) {
             throw new IllegalStateException("Unable to write a challenge answer", e);
         }

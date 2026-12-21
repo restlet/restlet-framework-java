@@ -24,8 +24,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.restlet.ext.mcp.internal.McpModernHttpTransport;
+import org.restlet.ext.mcp.internal.McpServerErrorException;
 import org.restlet.util.ReconnectListener;
 import org.restlet.util.ReconnectPolicy;
 import reactor.core.publisher.Flux;
@@ -218,11 +220,20 @@ public final class McpEventsClient {
         }
     }
 
-    /** Waits before the next attempt, or fails or ends the stream as the policy says. */
+    /**
+     * Waits before the next attempt, or fails or ends the stream as the policy says. A JSON-RPC
+     * error answering the request is the server's final answer, unless it is ResourceExhausted or
+     * came with a 5xx status: those, HTTP statuses and transport failures go to the policy.
+     */
     private static Mono<Long> again(
             Resume state, ReconnectPolicy policy, ReconnectListener listener, Throwable failure) {
         if (failure instanceof McpException e
+                && !(failure instanceof McpServerErrorException)
                 && e.error().code() != McpEventErrors.RESOURCE_EXHAUSTED) {
+            if (state.connected) {
+                state.connected = false;
+                listener.onDisconnect(failure);
+            }
             listener.onGiveUp(failure);
             return Mono.error(failure);
         }
@@ -231,9 +242,8 @@ public final class McpEventsClient {
             listener.onDisconnect(failure instanceof GracefulEnd ? null : failure);
         }
         state.attempts++;
-        // A graceful end or a refusal the server may lift later is judged as a normal end.
-        Throwable judged =
-                failure instanceof McpException || failure instanceof GracefulEnd ? null : failure;
+        // A graceful end is judged as a normal end.
+        Throwable judged = failure instanceof GracefulEnd ? null : failure;
         if (!policy.shouldRetry(state.attempts, judged)) {
             listener.onGiveUp(judged);
             return Mono.error(failure);
@@ -247,6 +257,7 @@ public final class McpEventsClient {
         Map<String, Object> params = params(name, arguments, state.cursor);
         long id = ids.incrementAndGet();
         boolean[] responded = {false};
+        long[] heartbeat = {0};
         return send("events/stream", params, name, true, id)
                 .concatMap(
                         message -> {
@@ -271,6 +282,12 @@ public final class McpEventsClient {
                             }
                             return Flux.empty();
                         })
+                .timeout(Mono.never(), notice -> silence(notice, heartbeat))
+                .onErrorMap(
+                        TimeoutException.class,
+                        e ->
+                                new IOException(
+                                        "The event stream sent nothing for three heartbeats", e))
                 .concatWith(
                         Flux.defer(
                                 () ->
@@ -279,6 +296,17 @@ public final class McpEventsClient {
                                                         ? new GracefulEnd()
                                                         : new IOException(
                                                                 "The event stream dropped"))));
+    }
+
+    /**
+     * How long the stream may stay silent after a notice: three heartbeat intervals, as SEP-3415
+     * advises, once the server announced one; else without limit.
+     */
+    private static Mono<Long> silence(McpEventNotice notice, long[] heartbeat) {
+        if (notice instanceof McpEventNotice.Active active && active.heartbeatMs() > 0) {
+            heartbeat[0] = active.heartbeatMs();
+        }
+        return heartbeat[0] > 0 ? Mono.delay(Duration.ofMillis(3 * heartbeat[0])) : Mono.never();
     }
 
     private static void track(McpEventNotice notice, Resume state, ReconnectListener listener) {

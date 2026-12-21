@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.restlet.util.ReconnectListener;
 import org.restlet.util.ReconnectPolicy;
 
@@ -54,7 +55,7 @@ public final class ReconnectingWebSocket implements AutoCloseable {
 
     private final List<String> subprotocols;
 
-    private final Map<String, String> headers;
+    private final Supplier<Map<String, String>> headers;
 
     private final ReconnectPolicy policy;
 
@@ -77,14 +78,14 @@ public final class ReconnectingWebSocket implements AutoCloseable {
             WebSocketClient client,
             URI uri,
             List<String> subprotocols,
-            Map<String, String> headers,
+            Supplier<Map<String, String>> headers,
             ReconnectPolicy policy,
             ReconnectListener listener,
             Opener opener) {
         this.client = client;
         this.uri = uri;
         this.subprotocols = List.copyOf(subprotocols);
-        this.headers = new LinkedHashMap<>(headers);
+        this.headers = headers;
         this.policy = policy;
         this.listener = listener == null ? ReconnectListener.NONE : listener;
         this.opener = opener;
@@ -96,7 +97,8 @@ public final class ReconnectingWebSocket implements AutoCloseable {
      * @param client The WebSocket client, started if needed.
      * @param uri The "ws" or "wss" URI.
      * @param subprotocols The subprotocols to offer, in preference order.
-     * @param headers Additional handshake request headers, sent on each attempt.
+     * @param headers Supplies the additional handshake request headers on each attempt, so that
+     *     credentials such as a bearer token can be refreshed.
      * @param policy The reconnection policy.
      * @param listener Told of connections, drops and the end of attempts, or null.
      * @param opener Runs on each new session, or null.
@@ -107,7 +109,7 @@ public final class ReconnectingWebSocket implements AutoCloseable {
             WebSocketClient client,
             URI uri,
             List<String> subprotocols,
-            Map<String, String> headers,
+            Supplier<Map<String, String>> headers,
             ReconnectPolicy policy,
             ReconnectListener listener,
             Opener opener)
@@ -122,7 +124,9 @@ public final class ReconnectingWebSocket implements AutoCloseable {
                         listener,
                         opener);
         try {
-            socket.session = socket.open(false);
+            if (!socket.install(socket.open(false))) {
+                return socket;
+            }
             socket.listener.onConnect(0);
         } catch (IOException first) {
             if (!socket.reconnect(first, false)) {
@@ -267,7 +271,9 @@ public final class ReconnectingWebSocket implements AutoCloseable {
                 return false;
             }
             try {
-                session = open(true);
+                if (!install(open(true))) {
+                    return false;
+                }
                 listener.onConnect(attempt);
                 return true;
             } catch (InterruptedIOException e) {
@@ -288,9 +294,26 @@ public final class ReconnectingWebSocket implements AutoCloseable {
         listener.onGiveUp(last);
     }
 
+    /**
+     * Makes a new session the current one, unless closed meanwhile: close() may have missed it.
+     *
+     * @return False once closed.
+     */
+    private boolean install(WebSocketSession opened) throws IOException {
+        session = opened;
+        if (closed) {
+            opened.close();
+            return false;
+        }
+        return true;
+    }
+
     /** Opens a session and runs the opener on it. */
     private WebSocketSession open(boolean reconnected) throws IOException {
-        WebSocketSession opened = client.connect(uri, subprotocols, headers);
+        Map<String, String> sent = headers.get();
+        WebSocketSession opened =
+                client.connect(
+                        uri, subprotocols, sent == null ? Map.of() : new LinkedHashMap<>(sent));
         if (opener != null) {
             try {
                 opener.open(opened, reconnected);
@@ -298,9 +321,6 @@ public final class ReconnectingWebSocket implements AutoCloseable {
                 opened.close(WebSocketSession.INTERNAL_ERROR, null);
                 throw e instanceof IOException io ? io : new IOException(e);
             }
-        }
-        if (closed) {
-            opened.close();
         }
         return opened;
     }

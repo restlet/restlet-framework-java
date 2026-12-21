@@ -158,12 +158,9 @@ class McpEventsClientTestCase {
     @Test
     void subscribesAWebhookReceiver() throws Exception {
         BlockingQueue<McpWebhookReceiver.Received> received = new LinkedBlockingQueue<>();
-        Server hook =
-                new Server(
-                        new Context(),
-                        Protocol.HTTP,
-                        0,
-                        new McpWebhookReceiver(null, List.of(SECRET), received::add));
+        McpWebhookReceiver receiver = new McpWebhookReceiver(null, received::add);
+        receiver.register(SECRET);
+        Server hook = new Server(new Context(), Protocol.HTTP, 0, receiver);
         servers.add(hook);
         hook.start();
         URI url = URI.create("http://127.0.0.1:" + hook.getActualPort() + "/hook");
@@ -188,6 +185,7 @@ class McpEventsClientTestCase {
         assertNotNull(refreshed.deliveryStatus());
 
         events.unsubscribe(ORDERS, null, url).block(WAIT);
+        receiver.forget(registration.id());
         McpException gone =
                 assertThrows(
                         McpException.class,

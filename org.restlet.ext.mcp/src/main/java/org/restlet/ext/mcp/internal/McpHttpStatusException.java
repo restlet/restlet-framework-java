@@ -8,13 +8,16 @@
  */
 package org.restlet.ext.mcp.internal;
 
-import java.io.IOException;
+import org.restlet.data.Status;
+import org.restlet.util.UnexpectedResponseException;
 
 /**
  * An MCP HTTP exchange answered without a JSON-RPC response to its request, with the HTTP status
- * code it got. A dual-era client tells a legacy server by a {@code 4xx} of this kind.
+ * code it got. A dual-era client tells a legacy server by a {@code 4xx} of this kind. As an {@link
+ * UnexpectedResponseException}, a {@link org.restlet.util.ReconnectPolicy} doesn't retry a {@code
+ * 4xx} other than 408 and 429 by default.
  */
-public final class McpHttpStatusException extends IOException {
+public final class McpHttpStatusException extends UnexpectedResponseException {
     private static final long serialVersionUID = 1L;
 
     private final int status;
@@ -25,7 +28,7 @@ public final class McpHttpStatusException extends IOException {
      * @param cause The cause, or null.
      */
     public McpHttpStatusException(String message, int status, Throwable cause) {
-        super(message, cause);
+        super(message, Status.valueOf(status), null, cause);
         this.status = status;
     }
 
@@ -34,7 +37,7 @@ public final class McpHttpStatusException extends IOException {
      *
      * @return The code.
      */
-    public int getStatus() {
+    public int getStatusCode() {
         return status;
     }
 

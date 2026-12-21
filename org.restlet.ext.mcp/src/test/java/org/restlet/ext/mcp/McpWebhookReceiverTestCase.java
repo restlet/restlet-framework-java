@@ -35,6 +35,7 @@ import org.restlet.representation.StringRepresentation;
 class McpWebhookReceiverTestCase {
     private static final String SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     private static final String OTHER = "whsec_" + Base64.getEncoder().encodeToString(new byte[32]);
+    private static final String SUBSCRIPTION = "sub-1";
     private static final Instant NOW = Instant.parse("2026-12-20T10:00:00Z");
 
     private final List<McpWebhookReceiver.Received> received = new ArrayList<>();
@@ -100,12 +101,57 @@ class McpWebhookReceiverTestCase {
     @Test
     void acceptsEverySecretOfARotation() {
         McpWebhookReceiver receiver = receiver();
-        receiver.setSecrets(List.of(OTHER, SECRET));
+        receiver.bind(SUBSCRIPTION, OTHER);
         String body = "{\"name\":\"order.created\"}";
         assertEquals(Status.SUCCESS_NO_CONTENT, post(receiver, OTHER, NOW, body).getStatus());
         assertEquals(Status.SUCCESS_NO_CONTENT, post(receiver, SECRET, NOW, body).getStatus());
-        assertThrows(IllegalArgumentException.class, () -> receiver.setSecrets(List.of()));
-        assertThrows(IllegalArgumentException.class, () -> receiver.setSecrets(List.of("secret")));
+        receiver.unbind(SUBSCRIPTION, SECRET);
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED, post(receiver, SECRET, NOW, body).getStatus());
+        receiver.forget(SUBSCRIPTION);
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED, post(receiver, OTHER, NOW, body).getStatus());
+        assertThrows(IllegalArgumentException.class, () -> receiver.register("secret"));
+        assertThrows(IllegalArgumentException.class, () -> receiver.bind(SUBSCRIPTION, null));
+    }
+
+    @Test
+    void bindsARegisteredSecretOnItsVerification() throws Exception {
+        McpWebhookReceiver receiver = new McpWebhookReceiver(null, received::add);
+        receiver.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
+        receiver.register(OTHER);
+        String event = "{\"name\":\"order.created\"}";
+
+        // Not routed before its verification: retried later.
+        assertEquals(
+                Status.SERVER_ERROR_SERVICE_UNAVAILABLE,
+                post(receiver, OTHER, NOW, event, "sub-2").getStatus());
+        assertEquals(
+                Status.SUCCESS_OK,
+                post(
+                                receiver,
+                                OTHER,
+                                NOW,
+                                "{\"type\":\"verification\",\"challenge\":\"abc\"}",
+                                "sub-2")
+                        .getStatus());
+        assertEquals(
+                Status.SUCCESS_NO_CONTENT, post(receiver, OTHER, NOW, event, "sub-2").getStatus());
+        assertEquals("sub-2", received.get(0).subscriptionId());
+        // Bound to its subscription: no other subscription verifies with it.
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED,
+                post(receiver, OTHER, NOW, event, "sub-3").getStatus());
+    }
+
+    @Test
+    void refusesASecretOfAnotherSubscription() {
+        McpWebhookReceiver receiver = receiver();
+        receiver.bind("sub-2", OTHER);
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED,
+                post(receiver, OTHER, NOW, "{\"name\":\"order.created\"}").getStatus());
+        assertTrue(received.isEmpty());
     }
 
     @Test
@@ -132,25 +178,37 @@ class McpWebhookReceiverTestCase {
         McpWebhookReceiver receiver =
                 new McpWebhookReceiver(
                         null,
-                        List.of(SECRET),
                         message -> {
                             throw new IllegalStateException("down");
                         });
         receiver.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
+        receiver.bind(SUBSCRIPTION, SECRET);
         assertEquals(
                 Status.SERVER_ERROR_INTERNAL,
                 post(receiver, SECRET, NOW, "{\"name\":\"order.created\"}").getStatus());
     }
 
     private McpWebhookReceiver receiver() {
-        McpWebhookReceiver receiver = new McpWebhookReceiver(null, List.of(SECRET), received::add);
+        McpWebhookReceiver receiver = new McpWebhookReceiver(null, received::add);
         receiver.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
+        receiver.bind(SUBSCRIPTION, SECRET);
         return receiver;
     }
 
     private static Response post(
             McpWebhookReceiver receiver, String secret, Instant at, String body) {
-        return handle(receiver, signed(secret, at, body));
+        return post(receiver, secret, at, body, SUBSCRIPTION);
+    }
+
+    private static Response post(
+            McpWebhookReceiver receiver,
+            String secret,
+            Instant at,
+            String body,
+            String subscription) {
+        Request request = signed(secret, at, body);
+        request.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, subscription);
+        return handle(receiver, request);
     }
 
     private static Request signed(String secret, Instant at, String body) {
@@ -167,7 +225,7 @@ class McpWebhookReceiverTestCase {
                                 "msg_1",
                                 timestamp,
                                 body.getBytes(StandardCharsets.UTF_8)));
-        request.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, "sub-1");
+        request.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, SUBSCRIPTION);
         return request;
     }
 

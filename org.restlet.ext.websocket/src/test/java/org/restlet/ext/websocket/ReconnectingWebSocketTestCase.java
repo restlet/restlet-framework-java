@@ -102,13 +102,14 @@ class ReconnectingWebSocketTestCase {
                                     }
                                 }));
         List<Boolean> opened = new CopyOnWriteArrayList<>();
+        AtomicInteger supplied = new AtomicInteger();
 
         try (ReconnectingWebSocket socket =
                 ReconnectingWebSocket.connect(
                         client,
                         uri,
                         List.of(),
-                        Map.of(),
+                        () -> Map.of("X-Attempt", Integer.toString(supplied.incrementAndGet())),
                         AT_ONCE,
                         recorder(),
                         (session, reconnected) -> {
@@ -120,6 +121,7 @@ class ReconnectingWebSocketTestCase {
             socket.send("ping");
             assertEquals("ping", socket.receive().getText());
             assertEquals(List.of(false, true), opened);
+            assertEquals(2, supplied.get(), "headers supplied on each attempt");
             assertEquals(List.of("connect 0", "disconnect IOException", "connect 1"), told);
         }
     }
@@ -145,7 +147,7 @@ class ReconnectingWebSocketTestCase {
                                         client,
                                         uri,
                                         List.of(),
-                                        Map.of(),
+                                        Map::of,
                                         AT_ONCE,
                                         recorder(),
                                         null));
@@ -173,7 +175,7 @@ class ReconnectingWebSocketTestCase {
                         client,
                         uri,
                         List.of(),
-                        Map.of(),
+                        Map::of,
                         AT_ONCE.withMaxAttempts(2),
                         recorder(),
                         null);

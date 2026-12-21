@@ -88,10 +88,12 @@ Changes log
         - `McpClientAdapter.getEventsClient()` (experimental, over HTTP) is the client of the MCP
           Events extension (#1878): `McpEventsClient` reads the extension from `server/discover`,
           lists the event types, polls, streams with `events/stream`, opening it again from the
-          last cursor received when it drops, as a `ReconnectPolicy` says, and subscribes and
-          unsubscribes webhook endpoints. `McpWebhookReceiver` is such an endpoint: it checks the
-          Standard Webhooks signature and timestamp of each delivery, answers the verification
-          challenge, and hands the other messages to the application.
+          last cursor received when it drops or stays silent for three heartbeats, as a
+          `ReconnectPolicy` says, and subscribes and unsubscribes webhook endpoints.
+          `McpWebhookReceiver` is such an endpoint: it checks the Standard Webhooks signature and
+          timestamp of each delivery with the secrets of its subscription, binds a registered
+          secret to its subscription on the verification challenge, and hands the other messages
+          to the application.
         - `ReconnectPolicy` describes when a long-lived connection opens again: an initial delay
           growing by a multiplier up to a maximum, with jitter, a maximum of attempts, and which
           failures are retried, by default all but a 4xx response other than 408 and 429 (#1879).
@@ -100,9 +102,10 @@ Changes log
           `EventStreamSource.of(client, requests)` opens the stream with a Restlet client, sending
           `Last-Event-ID` and failing with an `UnexpectedResponseException` on a status other than
           2xx or a media type other than `text/event-stream`, and stopping on 204. In the WebSocket
-          extension, `ReconnectingWebSocket` opens a client session again as a policy says, and
-          runs an opening hook on each new session, such as to send subscription messages again; a
-          refused handshake now fails with an `UnexpectedResponseException` carrying its status.
+          extension, `ReconnectingWebSocket` opens a client session again as a policy says, with
+          handshake headers supplied on each attempt, and runs an opening hook on each new session,
+          such as to send subscription messages again; a refused handshake now fails with an
+          `UnexpectedResponseException` carrying its status.
         - The experimental `SmithyServerAdapter` of the Smithy extension serves operations with
           event streams, which it answered with a 501 (Not Implemented) response, for the
           restJson1, RPCv2 CBOR and RPCv2 JSON protocols (#1559). As the server protocols of

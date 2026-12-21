@@ -63,7 +63,7 @@ public final class EventStreamReader implements Iterator<ServerSentEvent>, AutoC
 
     private final Object reconnectLock = new Object();
 
-    private BufferedReader reader;
+    private volatile BufferedReader reader;
 
     private ServerSentEvent next;
 
@@ -463,10 +463,16 @@ public final class EventStreamReader implements Iterator<ServerSentEvent>, AutoC
     /** Reads a newly opened stream from its start. */
     private void install(InputStream inputStream) throws IOException {
         reader.close();
-        reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
+        BufferedReader opened =
+                new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
+        reader = opened;
         beginning = true;
         skipLineFeed = false;
         currentEof = false;
+        if (closed) {
+            // Closed while the stream was opening: close() may have missed it.
+            opened.close();
+        }
     }
 
     private boolean awaitDelay(long delayMs) throws IOException {

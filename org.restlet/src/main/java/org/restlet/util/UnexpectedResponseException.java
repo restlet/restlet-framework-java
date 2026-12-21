@@ -36,7 +36,20 @@ public class UnexpectedResponseException extends IOException {
      * @param mediaType The media type of the response entity, or null without one.
      */
     public UnexpectedResponseException(String message, Status status, MediaType mediaType) {
-        super(message);
+        this(message, status, mediaType, null);
+    }
+
+    /**
+     * Creates an exception with a cause.
+     *
+     * @param message The detail message.
+     * @param status The status of the response.
+     * @param mediaType The media type of the response entity, or null without one.
+     * @param cause The cause, or null.
+     */
+    public UnexpectedResponseException(
+            String message, Status status, MediaType mediaType, Throwable cause) {
+        super(message, cause);
         this.status = Objects.requireNonNull(status, "status");
         this.mediaType = mediaType;
     }
