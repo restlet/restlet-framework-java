@@ -13,6 +13,7 @@ import io.modelcontextprotocol.json.TypeRef;
 import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
+import io.modelcontextprotocol.modern.ToolParamHeaderAnnotations;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
@@ -24,8 +25,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Logger;
 import org.restlet.ext.mcp.internal.McpModernHttpTransport;
 import org.restlet.ext.mcp.internal.McpServerErrorException;
 import org.restlet.util.ReconnectListener;
@@ -53,10 +56,15 @@ public final class McpEventsClient {
     /** The most pages of {@code events/list} followed, against a server cycling its cursors. */
     private static final int MAX_LIST_PAGES = 1_000;
 
+    private static final Logger LOGGER = Logger.getLogger(McpEventsClient.class.getName());
+
     private final McpModernHttpTransport transport;
     private final McpJsonMapper mapper;
     private final Map<String, Object> capabilities;
     private final AtomicLong ids = new AtomicLong();
+
+    /** The {@code x-mcp-header} annotations of each event type listed, by name. */
+    private final Map<String, ToolParamHeaderAnnotations> annotations = new ConcurrentHashMap<>();
 
     McpEventsClient(McpModernHttpTransport transport, McpJsonMapper mapper) {
         this.transport = transport;
@@ -103,7 +111,11 @@ public final class McpEventsClient {
                             List<McpEventType> types = new ArrayList<>();
                             if (listed.get("events") instanceof List<?> descriptors) {
                                 for (Object descriptor : descriptors) {
-                                    types.add(type(mapper.convertValue(descriptor, MAP)));
+                                    McpEventType type =
+                                            annotated(type(mapper.convertValue(descriptor, MAP)));
+                                    if (type != null) {
+                                        types.add(type);
+                                    }
                                 }
                             }
                             return types;
@@ -118,6 +130,65 @@ public final class McpEventsClient {
             params.put(CURSOR, cursor);
         }
         return result("events/list", params, null, false);
+    }
+
+    /**
+     * Keeps the {@code x-mcp-header} annotations of a type, which mirror its arguments into {@code
+     * Mcp-Param-*} headers; a type whose annotations are invalid is left out, as SEP-3415 says.
+     */
+    private McpEventType annotated(McpEventType type) {
+        ToolParamHeaderAnnotations parsed =
+                ToolParamHeaderAnnotations.parse(
+                        McpSchema.Tool.builder(
+                                        "event",
+                                        type.inputSchema() == null
+                                                ? Map.of("type", "object")
+                                                : type.inputSchema())
+                                .build());
+        if (!parsed.isValid()) {
+            LOGGER.warning(
+                    () ->
+                            "Leaving out the MCP event type "
+                                    + type.name()
+                                    + ": invalid "
+                                    + ToolParamHeaderAnnotations.KEYWORD
+                                    + " annotations");
+            annotations.remove(type.name());
+            return null;
+        }
+        annotations.put(type.name(), parsed);
+        return type;
+    }
+
+    /**
+     * The {@code Mcp-Param-*} headers of a request about an event type, from the annotations {@link
+     * #list()} read, listing the types first when none were read for it.
+     */
+    private Mono<Map<String, String>> headers(String name, Object arguments) {
+        if (name == null || !(arguments instanceof Map<?, ?> given) || given.isEmpty()) {
+            return Mono.just(Map.of());
+        }
+        ToolParamHeaderAnnotations known = annotations.get(name);
+        Mono<ToolParamHeaderAnnotations> parsed =
+                known != null
+                        ? Mono.just(known)
+                        : list().onErrorResume(_ -> Mono.empty())
+                                .then(Mono.fromSupplier(() -> annotations.get(name)));
+        return parsed.map(
+                        found -> {
+                            Map<String, Object> values = mapper.convertValue(given, MAP);
+                            Map<String, String> headers = new LinkedHashMap<>();
+                            for (ToolParamHeaderAnnotations.Annotation annotation : found.valid()) {
+                                String value =
+                                        McpTasksClient.headerValue(
+                                                McpTasksClient.argument(values, annotation.path()));
+                                if (value != null) {
+                                    headers.put(annotation.name(), value);
+                                }
+                            }
+                            return headers;
+                        })
+                .defaultIfEmpty(Map.of());
     }
 
     @SuppressWarnings("unchecked")
@@ -187,8 +258,10 @@ public final class McpEventsClient {
     /**
      * Streams events with {@code events/stream}, opening it again from the last cursor received
      * when it drops or the server ends it gracefully, as a policy says. A JSON-RPC error answering
-     * the request ends the stream, ResourceExhausted excepted, which is retried as a drop.
-     * Cancelling the stream closes it.
+     * the request ends the stream, ResourceExhausted excepted, which is retried as a drop. The
+     * cursor moves as notices are handed to the subscriber, so that a drop never loses one waiting
+     * for demand; a subscriber slower than three heartbeats makes the stream reconnect, without
+     * loss. Cancelling the stream closes it.
      *
      * @param name The event name.
      * @param arguments The subscription arguments, or null.
@@ -230,7 +303,10 @@ public final class McpEventsClient {
                                                                                     signal
                                                                                             .failure()))))
                             .onErrorResume(GracefulEnd.class, _ -> Flux.empty())
-                            .takeUntil(McpEventNotice.Terminated.class::isInstance);
+                            .takeUntil(McpEventNotice.Terminated.class::isInstance)
+                            // The cursor moves once a notice is handed over, never before: one
+                            // waiting for demand when the connection drops is received again.
+                            .doOnNext(notice -> track(notice, state, told));
                 });
     }
 
@@ -303,7 +379,8 @@ public final class McpEventsClient {
         long id = ids.incrementAndGet();
         boolean[] responded = {false};
         long[] heartbeat = {0};
-        return send("events/stream", params, name, true, id)
+        return headers(name, params.get(ARGUMENTS))
+                .flatMapMany(headers -> send("events/stream", params, name, true, id, headers))
                 .concatMap(
                         message -> {
                             if (message instanceof JsonRpc.JSONRPCResponse response) {
@@ -322,7 +399,6 @@ public final class McpEventsClient {
                                 if (notice == null) {
                                     return Flux.empty();
                                 }
-                                track(notice, state, listener);
                                 return Flux.just(notice);
                             }
                             return Flux.empty();
@@ -533,7 +609,9 @@ public final class McpEventsClient {
         return Mono.defer(
                 () -> {
                     long id = ids.incrementAndGet();
-                    return send(method, params, name, longLived, id)
+                    return headers(name, params.get(ARGUMENTS))
+                            .flatMapMany(
+                                    headers -> send(method, params, name, longLived, id, headers))
                             .ofType(JsonRpc.JSONRPCResponse.class)
                             .filter(response -> McpModernHttpTransport.sameId(response.id(), id))
                             .next()
@@ -551,7 +629,12 @@ public final class McpEventsClient {
     }
 
     private Flux<JsonRpc.JSONRPCMessage> send(
-            String method, Map<String, Object> given, String name, boolean longLived, long id) {
+            String method,
+            Map<String, Object> given,
+            String name,
+            boolean longLived,
+            long id,
+            Map<String, String> headers) {
         Map<String, Object> params = new LinkedHashMap<>(given);
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put(McpSchema.MetaKeys.PROTOCOL_VERSION, McpProtocol.MODERN_VERSION);
@@ -561,7 +644,7 @@ public final class McpEventsClient {
                 new JsonRpc.JSONRPCRequest(method, id, params),
                 McpProtocol.MODERN_VERSION,
                 name,
-                Map.of(),
+                headers,
                 longLived);
     }
 }

@@ -30,8 +30,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.restlet.Client;
 import org.restlet.Context;
+import org.restlet.Request;
+import org.restlet.Response;
 import org.restlet.Server;
 import org.restlet.data.Protocol;
+import org.restlet.routing.Filter;
 import org.restlet.util.ReconnectListener;
 import org.restlet.util.ReconnectPolicy;
 import reactor.core.Disposable;
@@ -52,6 +55,7 @@ class McpEventsClientTestCase {
     private Client connector;
     private McpClientAdapter client;
     private Disposable subscription;
+    private final List<String> regions = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void cleanup() throws Exception {
@@ -137,6 +141,55 @@ class McpEventsClientTestCase {
         assertEquals("connect 0", told.get(0));
         assertTrue(told.get(1).startsWith("disconnect"), told.toString());
         assertTrue(told.get(2).startsWith("connect "), told.toString());
+    }
+
+    /** Arguments annotated x-mcp-header are mirrored into Mcp-Param headers, as SEP-3415 says. */
+    @Test
+    void mirrorsAnnotatedArgumentsIntoHeaders() throws Exception {
+        McpEventsClient events = start();
+        adapter.getEvents()
+                .put(
+                        McpEventType.of(
+                                "order.shipped",
+                                "Shipped orders",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of(
+                                                "region",
+                                                Map.of(
+                                                        "type",
+                                                        "string",
+                                                        "x-mcp-header",
+                                                        "Region"))),
+                                null,
+                                null));
+        adapter.getEvents()
+                .put(
+                        McpEventType.of(
+                                "order.invalid",
+                                "Invalid annotation",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of(
+                                                "region",
+                                                Map.of(
+                                                        "type",
+                                                        "string",
+                                                        "x-mcp-header",
+                                                        "Bad Name"))),
+                                null,
+                                null));
+
+        // Listed first on demand: the annotations are known for the poll.
+        events.poll("order.shipped", Map.of("region", "eu-west"), null, null).block(WAIT);
+        assertEquals(List.of("eu-west"), regions);
+        List<String> names = events.list().block(WAIT).stream().map(McpEventType::name).toList();
+        assertTrue(names.contains("order.shipped"), names.toString());
+        assertFalse(names.contains("order.invalid"), names.toString());
     }
 
     /** Stopping the client adapter ends its streams, which no attempt can reopen. */
@@ -251,7 +304,20 @@ class McpEventsClientTestCase {
     }
 
     private Server serve(int port) throws Exception {
-        Server server = new Server(new Context(), Protocol.HTTP, port, adapter);
+        Filter recorder =
+                new Filter() {
+                    @Override
+                    protected int beforeHandle(Request request, Response response) {
+                        String region =
+                                request.getHeaders().getFirstValue("Mcp-Param-Region", true);
+                        if (region != null) {
+                            regions.add(region);
+                        }
+                        return CONTINUE;
+                    }
+                };
+        recorder.setNext(adapter);
+        Server server = new Server(new Context(), Protocol.HTTP, port, recorder);
         servers.add(server);
         server.start();
         return server;
