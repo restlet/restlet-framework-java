@@ -179,7 +179,9 @@ public final class StdioServerHelper extends ServerHelper {
         pendingSlots =
                 (int)
                         Math.min(
-                                (long) limits.maxListenStreams() + limits.maxConcurrentCalls(),
+                                (long) limits.maxListenStreams()
+                                        + limits.maxEventStreams()
+                                        + limits.maxConcurrentCalls(),
                                 Integer.MAX_VALUE);
         pending = new Semaphore(pendingSlots);
         reader = Thread.ofVirtual().name("restlet-mcp-stdio-server").start(this::read);
@@ -208,7 +210,7 @@ public final class StdioServerHelper extends ServerHelper {
     /**
      * Ends the connector at the end of its input, which is a client with nothing more to send, not
      * a fault: the requests it already sent are answered first, within the request timeout, and the
-     * listen streams, which never end by themselves, are cancelled at once.
+     * listen and event streams, which never end by themselves, are cancelled at once.
      */
     private void endOfInput() {
         // The request timeout, plus a grace for the refusal of a call that has just timed out
@@ -240,13 +242,14 @@ public final class StdioServerHelper extends ServerHelper {
     }
 
     /**
-     * Cancels the 2026-07-28 listen streams in flight, as a {@code notifications/cancelled}: also
-     * one with a duplicate or an invalid id, which no cancellation names.
+     * Cancels the 2026-07-28 listen and event streams in flight, as a {@code
+     * notifications/cancelled}: also one with a duplicate or an invalid id, which no cancellation
+     * names.
      */
     private void cancelListens() {
         for (Request request : requests) {
             if (!isCancelled(request)
-                    && McpModernExchange.isListen(
+                    && McpModernExchange.isLongLived(
                             request.getHeaders().getFirstValue("Mcp-Method", true))) {
                 synchronized (output) {
                     request.getAttributes().put(CANCELLED_ATTRIBUTE, Boolean.TRUE);
@@ -518,7 +521,8 @@ public final class StdioServerHelper extends ServerHelper {
             int maxMessageBytes,
             int maxConcurrentCalls,
             Duration requestTimeout,
-            int maxListenStreams) {}
+            int maxListenStreams,
+            int maxEventStreams) {}
 
     /**
      * The limits of the adapter served, or else of the connector's parameters.
@@ -546,7 +550,8 @@ public final class StdioServerHelper extends ServerHelper {
                     adapter.getMaxMessageBytes(),
                     adapter.getMaxConcurrentCalls(),
                     adapter.getRequestTimeout(),
-                    adapter.getMaxListenStreams());
+                    adapter.getMaxListenStreams(),
+                    adapter.getEventStreamSlots());
         }
         int bytes = limit(parameters, "maxMessageBytes", maxMessageBytes);
         if (bytes == Integer.MAX_VALUE) {
@@ -556,7 +561,8 @@ public final class StdioServerHelper extends ServerHelper {
                 bytes,
                 limit(parameters, "maxConcurrentCalls", McpProtocol.DEFAULT_MAX_CONCURRENT_CALLS),
                 Duration.ofMillis(limit(parameters, "requestTimeout", 30_000)),
-                limit(parameters, "maxListenStreams", McpProtocol.DEFAULT_MAX_LISTEN_STREAMS));
+                limit(parameters, "maxListenStreams", McpProtocol.DEFAULT_MAX_LISTEN_STREAMS),
+                0);
     }
 
     /** A positive int parameter, or its default. */

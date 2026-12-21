@@ -99,6 +99,11 @@ public final class McpServerAdapter extends Restlet {
     private final List<McpCallScope> callScopes = new CopyOnWriteArrayList<>();
     private final Map<String, Map<String, Object>> extensions = new ConcurrentHashMap<>();
     private McpTaskStore taskStore;
+    private McpEvents events;
+
+    /** The subscription fields honoured once started, with the extensions' own. */
+    private volatile List<McpSubscription> honouredSubscriptions;
+
     private boolean resourceSubscriptions = true;
     private boolean listChanges = true;
     private volatile McpCapabilitySwitches runningSwitches = new McpCapabilitySwitches(true, true);
@@ -124,6 +129,7 @@ public final class McpServerAdapter extends Restlet {
     private volatile McpModernExchange modernExchange;
     private volatile McpLegacyEdge.Server legacyEdge;
     private volatile McpWorkers listeners;
+    private volatile McpWorkers eventStreams;
     private volatile McpWorkers workers;
     private volatile boolean accepting;
     private volatile Sinks.One<Boolean> stopping;
@@ -250,6 +256,34 @@ public final class McpServerAdapter extends Restlet {
     }
 
     /**
+     * The MCP Events extension (SEP-3415) of this adapter, served once this method was called
+     * before start: {@code events/list}, {@code events/poll}, {@code events/stream}, {@code
+     * events/subscribe} and {@code events/unsubscribe}, and {@link McpEvents#EXTENSION_ID}
+     * advertised in {@code server/discover} unless {@link #getExtensions()} already gives its
+     * settings. Like the other extension methods, it is served to {@code 2026-07-28} clients only,
+     * the revision SEP-3415 is defined for. Experimental.
+     *
+     * @return The events extension.
+     */
+    public synchronized McpEvents getEvents() {
+        if (events == null) {
+            requireConfigurable();
+            events = new McpEvents();
+        }
+        return events;
+    }
+
+    /**
+     * How many {@code events/stream} the transports must make room for: none without the events
+     * extension.
+     *
+     * @return The number of slots.
+     */
+    synchronized int getEventStreamSlots() {
+        return events == null ? 0 : events.streamSlots();
+    }
+
+    /**
      * Publishes changes to the MCP {@link McpProtocol#MODERN_VERSION} clients listening through
      * {@code subscriptions/listen}: tools, prompts and resources list changes, resource updates,
      * and the application's {@link McpNotification}s on the fields of {@link #getSubscriptions()}.
@@ -354,15 +388,17 @@ public final class McpServerAdapter extends Restlet {
 
     /** Refuses a notification no subscription honours, or with a scope its field doesn't have. */
     private void checkSubscription(McpNotification notification) {
+        List<McpSubscription> honoured = honouredSubscriptions;
         McpSubscription subscription =
-                subscriptions.stream()
-                        .filter(each -> each.field().equals(notification.field()))
-                        .findFirst()
-                        .orElseThrow(
-                                () ->
-                                        new IllegalArgumentException(
-                                                "No MCP subscription has the field "
-                                                        + notification.field()));
+                (honoured != null ? honoured : subscriptions)
+                        .stream()
+                                .filter(each -> each.field().equals(notification.field()))
+                                .findFirst()
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalArgumentException(
+                                                        "No MCP subscription has the field "
+                                                                + notification.field()));
         if (subscription.scoped() != (notification.scope() != null)) {
             throw new IllegalArgumentException(
                     subscription.scoped()
@@ -635,14 +671,39 @@ public final class McpServerAdapter extends Restlet {
             runningMethods.addAll(McpTaskMethods.of(taskStore));
             runningExtensions.putIfAbsent(McpTask.EXTENSION_ID, Map.of());
         }
-        runningMethods = List.copyOf(runningMethods);
+        List<McpSubscription> runningSubscriptions = new java.util.ArrayList<>(subscriptions);
+        if (events != null) {
+            runningExtensions.putIfAbsent(McpEvents.EXTENSION_ID, events.settings());
+            runningSubscriptions.addAll(events.listenSubscriptions());
+        }
+        runningSubscriptions = List.copyOf(runningSubscriptions);
+        honouredSubscriptions = runningSubscriptions;
         var switches = new McpCapabilitySwitches(resourceSubscriptions, listChanges);
-        var modern = modernServer(runningMethods, Map.copyOf(runningExtensions), switches);
+        // The events methods are known before the server is built, and serve once it is.
+        if (events != null) {
+            runningMethods.addAll(events.start(this, jsonMapper));
+        }
+        runningMethods = List.copyOf(runningMethods);
+        io.modelcontextprotocol.modern.server.McpServer modern;
+        try {
+            modern =
+                    modernServer(
+                            runningMethods,
+                            Map.copyOf(runningExtensions),
+                            switches,
+                            runningSubscriptions);
+        } catch (RuntimeException e) {
+            if (events != null) {
+                events.stop();
+            }
+            throw e;
+        }
         runningSwitches = switches;
         runningNameParams = McpExtensionFeatures.nameParams(runningMethods);
         runningScopes = List.copyOf(callScopes);
         workers = new McpWorkers(maxConcurrentCalls, requestTimeout);
         listeners = new McpWorkers(maxListenStreams, null, requestTimeout);
+        eventStreams = new McpWorkers(Math.max(1, getEventStreamSlots()), null, requestTimeout);
         stopping = Sinks.one();
         runningMapper = jsonMapper;
         modernServer = modern;
@@ -652,13 +713,14 @@ public final class McpServerAdapter extends Restlet {
                         jsonMapper,
                         workers,
                         listeners,
+                        eventStreams,
                         requestTimeout,
                         maxMessageBytes,
                         runningNameParams,
                         runningScopes,
                         (message, context, terminal) -> invoke(0, message, context, terminal),
                         () -> stopping.asMono(),
-                        List.copyOf(subscriptions));
+                        runningSubscriptions);
         legacyEdge = McpLegacyEdge.server(jsonMapper, this::call, maxMessageBytes, requestTimeout);
         runningInterceptors = List.copyOf(interceptors);
         runningOrigins = Set.copyOf(allowedOrigins);
@@ -671,7 +733,8 @@ public final class McpServerAdapter extends Restlet {
     private io.modelcontextprotocol.modern.server.McpServer modernServer(
             List<McpMethod> runningMethods,
             Map<String, Map<String, Object>> runningExtensions,
-            McpCapabilitySwitches switches) {
+            McpCapabilitySwitches switches,
+            List<McpSubscription> runningSubscriptions) {
         var builder =
                 io.modelcontextprotocol.modern.server.McpServer.builder()
                         .serverInfo(serverInfo)
@@ -689,7 +752,7 @@ public final class McpServerAdapter extends Restlet {
                                                 resourceSubscriptions,
                                                 Map.copyOf(cacheHints))))
                         .features(McpExtensionFeatures.of(runningMethods, runningExtensions))
-                        .features(McpExtensionFeatures.subscriptions(List.copyOf(subscriptions)))
+                        .features(McpExtensionFeatures.subscriptions(runningSubscriptions))
                         .subscriptions(changes);
         SubscriptionRestriction restriction = switches.restriction(subscriptionRestriction);
         if (restriction != null) {
@@ -720,11 +783,15 @@ public final class McpServerAdapter extends Restlet {
             return;
         }
         accepting = false;
-        // Listen streams end with their result first; what remains is then cut short.
+        // Listen and event streams end with their result first; what remains is then cut short.
         modernServer.closeGracefully();
+        if (events != null) {
+            events.stop();
+        }
+        Duration drain = requestTimeout.compareTo(LISTEN_DRAIN) < 0 ? requestTimeout : LISTEN_DRAIN;
         try {
-            listeners.awaitIdle(
-                    requestTimeout.compareTo(LISTEN_DRAIN) < 0 ? requestTimeout : LISTEN_DRAIN);
+            listeners.awaitIdle(drain);
+            eventStreams.awaitIdle(drain);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
@@ -733,7 +800,11 @@ public final class McpServerAdapter extends Restlet {
             try {
                 workers.close();
             } finally {
-                listeners.close();
+                try {
+                    listeners.close();
+                } finally {
+                    eventStreams.close();
+                }
             }
         } finally {
             super.stop();

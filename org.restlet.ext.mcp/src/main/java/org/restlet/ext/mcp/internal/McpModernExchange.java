@@ -121,6 +121,7 @@ public final class McpModernExchange {
     private final McpJsonMapper mapper;
     private final McpWorkers workers;
     private final McpWorkers listeners;
+    private final McpWorkers streams;
     private final Duration timeout;
     private final int maxMessageBytes;
     private final Map<String, String> nameParams;
@@ -136,6 +137,7 @@ public final class McpModernExchange {
      * @param mapper The JSON mapper.
      * @param workers The adapter's admission workers.
      * @param listeners The workers of {@code subscriptions/listen} streams, without time limit.
+     * @param streams The workers of {@code events/stream} streams, without time limit.
      * @param timeout The request timeout.
      * @param maxMessageBytes The largest request or response message.
      * @param nameParams The params field the {@code Mcp-Name} header mirrors, by extension method.
@@ -150,6 +152,7 @@ public final class McpModernExchange {
             McpJsonMapper mapper,
             McpWorkers workers,
             McpWorkers listeners,
+            McpWorkers streams,
             Duration timeout,
             int maxMessageBytes,
             Map<String, String> nameParams,
@@ -161,6 +164,7 @@ public final class McpModernExchange {
         this.mapper = mapper;
         this.workers = workers;
         this.listeners = listeners;
+        this.streams = streams;
         this.timeout = timeout;
         this.maxMessageBytes = maxMessageBytes;
         this.nameParams = Map.copyOf(nameParams);
@@ -180,12 +184,15 @@ public final class McpModernExchange {
      */
     public void handle(Request request, Response response) {
         // Recognised before the body is read, which must then name the same method.
-        boolean listen = isListen(request.getHeaders().getFirstValue("Mcp-Method", true));
+        String method = request.getHeaders().getFirstValue("Mcp-Method", true);
+        boolean listen = isListen(method);
+        boolean eventStream = isEventStream(method);
         var exchange =
                 new Exchange(
                         request,
                         new McpRequestContext(request, response, McpProtocol.MODERN_VERSION),
-                        listen);
+                        listen,
+                        eventStream);
         Mono<Void> stopped =
                 stopping.get()
                         .flatMap(ignored -> Mono.error(new IOException("MCP server stopped")));
@@ -199,7 +206,7 @@ public final class McpModernExchange {
                 Mono.firstWithSignal(
                                 stopped,
                                 disconnected,
-                                (listen ? listeners : workers)
+                                (listen ? listeners : eventStream ? streams : workers)
                                         .submit(exchange::run, () -> request.getEntity().release()))
                         .subscribe(null, exchange::fail, exchange::end);
         Reply reply;
@@ -215,7 +222,8 @@ public final class McpModernExchange {
             running.dispose();
             reply = unavailable(exchange.requestId);
         }
-        reply.apply(response, exchange, running, heartbeat());
+        // An events/stream writes heartbeats of its own, carrying its cursor.
+        reply.apply(response, exchange, running, eventStream ? null : heartbeat());
     }
 
     /**
@@ -227,6 +235,31 @@ public final class McpModernExchange {
     public static boolean isListen(String method) {
         return io.modelcontextprotocol.modern.McpSchema.METHOD_SUBSCRIPTIONS_LISTEN.equals(method);
     }
+
+    /**
+     * Whether a method opens an {@code events/stream} of the MCP Events extension, which has no
+     * time limit and doesn't count against the call limit.
+     *
+     * @param method The method, or null.
+     * @return True for {@code events/stream}.
+     */
+    public static boolean isEventStream(String method) {
+        return EVENT_STREAM.equals(method);
+    }
+
+    /**
+     * Whether a method opens a stream that never ends by itself: {@code subscriptions/listen} or
+     * {@code events/stream}.
+     *
+     * @param method The method, or null.
+     * @return True for either.
+     */
+    public static boolean isLongLived(String method) {
+        return isListen(method) || isEventStream(method);
+    }
+
+    /** The method of the MCP Events extension's push delivery. */
+    private static final String EVENT_STREAM = "events/stream";
 
     /** Comment heartbeats on a stream, as the SDK's servlet transport sends: at most 30 s apart. */
     private Duration heartbeat() {
@@ -257,26 +290,35 @@ public final class McpModernExchange {
         /** What a listen stream tells the change feed: its subscriptions, and its backlog. */
         private final McpStreamGate gate;
 
+        /** What an event stream is told of its backlog. */
+        private final McpStreamCredit credit;
+
         /** The id of the request, once read; answers a stream cut short. */
         private volatile Object requestId;
 
         /** Whether this is a {@code subscriptions/listen} stream, which has no time limit. */
         private final boolean listen;
 
+        /** Whether this is a stream without time limit: listen, or an event stream. */
+        private final boolean longLived;
+
         /** Whether this exchange came over stdio, without headers. */
         private final boolean stdio;
 
-        private Exchange(Request request, McpRequestContext context, boolean listen) {
+        private Exchange(
+                Request request, McpRequestContext context, boolean listen, boolean eventStream) {
             this.request = request;
             this.context = context;
             this.listen = listen;
+            this.longLived = listen || eventStream;
             this.gate = listen ? new McpStreamGate() : null;
+            this.credit = eventStream ? new McpStreamCredit() : null;
             this.stdio = Boolean.TRUE.equals(request.getAttributes().get(STDIO_ATTRIBUTE));
         }
 
-        /** Waits for a chain's response, within the request timeout unless listening. */
+        /** Waits for a chain's response, within the request timeout unless long-lived. */
         private Optional<JsonRpc.JSONRPCResponse> await(Mono<JsonRpc.JSONRPCResponse> chain) {
-            return listen ? chain.blockOptional() : chain.blockOptional(timeout);
+            return longLived ? chain.blockOptional() : chain.blockOptional(timeout);
         }
 
         /** The SDK transport context for the request context an interceptor forwarded. */
@@ -389,7 +431,7 @@ public final class McpModernExchange {
                                                 : McpHeaderDecoder.headers(headers())));
             }
             McpTransportResponse reply =
-                    listen
+                    longLived
                             ? sdk.handle(sdkContext, rpc).block(timeout)
                             : sdk.handleBlocking(sdkContext, rpc).block(timeout);
             if (reply instanceof McpTransportResponse.Result result) {
@@ -416,9 +458,12 @@ public final class McpModernExchange {
                             .messages()
                             .contextWrite(
                                     reactor ->
-                                            gate == null
-                                                    ? reactor
-                                                    : reactor.put(McpStreamGate.KEY, gate))
+                                            gate != null
+                                                    ? reactor.put(McpStreamGate.KEY, gate)
+                                                    : credit != null
+                                                            ? reactor.put(
+                                                                    McpStreamCredit.KEY, credit)
+                                                            : reactor)
                             .toStream()) {
                 for (Iterator<JsonRpc.JSONRPCMessage> it = messages.iterator(); it.hasNext(); ) {
                     JsonRpc.JSONRPCMessage each = it.next();
@@ -619,6 +664,9 @@ public final class McpModernExchange {
         private void written() {
             if (gate != null) {
                 gate.written();
+            }
+            if (credit != null) {
+                credit.written();
             }
         }
 

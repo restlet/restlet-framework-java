@@ -238,6 +238,7 @@ class McpModernStdioTestCase {
                             return chain.proceed(message, context);
                         });
         adapter.setMaxListenStreams(LISTENS);
+        adapter.getEvents().put(McpEventType.of("order.created", "New orders"));
         adapter.start();
         Engine.getInstance().getRegisteredServers().add(prototype);
         Context context = new Context();
@@ -675,6 +676,41 @@ class McpModernStdioTestCase {
         assertTrue(outputClosed.await(10, TimeUnit.SECONDS), "the connector did not close");
         assertNull(lines.poll(), "a frame followed the cancelled streams");
         assertNull(taskStreamsEnded.poll(200, TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * An events/stream runs over stdio: confirmed, tagged with its string request id, fed live
+     * events, and ended without a response by a cancellation, while other requests are answered.
+     */
+    @Test
+    void anEventStreamRunsUntilCancelled() throws Exception {
+        Map<String, Object> open =
+                request(0, "events/stream", Map.of("name", "order.created"), meta());
+        open.put("id", "s-1");
+        send(open);
+        Map<String, Object> active = read();
+        assertEquals("notifications/events/active", active.get("method"), active.toString());
+        Map<?, ?> params = (Map<?, ?>) active.get("params");
+        assertEquals("s-1", ((Map<?, ?>) params.get("_meta")).get(McpEvents.SUBSCRIPTION_ID_META));
+
+        adapter.getEvents().emit("order.created", Map.of("n", 1));
+        Map<String, Object> event = read();
+        assertEquals("notifications/events/event", event.get("method"), event.toString());
+        assertEquals(Map.of("n", 1), ((Map<?, ?>) event.get("params")).get("data"));
+
+        send(request(16, "server/discover", Map.of(), meta()));
+        assertEquals(16, ((Number) read().get("id")).intValue());
+
+        Map<String, Object> cancel = new LinkedHashMap<>();
+        cancel.put("jsonrpc", "2.0");
+        cancel.put("method", "notifications/cancelled");
+        cancel.put("params", Map.of("requestId", "s-1"));
+        send(cancel);
+        send(request(17, "server/discover", Map.of(), meta()));
+        Map<String, Object> reply = read();
+        assertEquals(17, ((Number) reply.get("id")).intValue(), reply.toString());
+        adapter.getEvents().emit("order.created", Map.of("n", 2));
+        assertNull(lines.poll(300, TimeUnit.MILLISECONDS), "the cancelled stream went on");
     }
 
     /** A request naming the cancellation method is answered, and cancels nothing. */
