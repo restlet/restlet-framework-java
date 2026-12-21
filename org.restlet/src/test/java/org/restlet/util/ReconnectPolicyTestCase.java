@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.restlet.data.MediaType;
@@ -74,7 +75,20 @@ class ReconnectPolicyTestCase {
         assertTrue(ReconnectPolicy.isRetryable(refused(Status.SERVER_ERROR_SERVICE_UNAVAILABLE)));
         assertTrue(ReconnectPolicy.isRetryable(new IOException("reset")));
         assertTrue(ReconnectPolicy.isRetryable(null));
-        assertFalse(ReconnectPolicy.isRetryable(new InterruptedIOException()));
+        assertTrue(ReconnectPolicy.isRetryable(new SocketTimeoutException("Read timed out")));
+        assertTrue(ReconnectPolicy.isRetryable(new InterruptedIOException("Read timed out")));
+        assertFalse(
+                ReconnectPolicy.isRetryable(new IOException("stop", new InterruptedException())));
+    }
+
+    @Test
+    void doesNotRetryOnceTheThreadIsInterrupted() {
+        Thread.currentThread().interrupt();
+        try {
+            assertFalse(ReconnectPolicy.isRetryable(new IOException("reset")));
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
     }
 
     @Test

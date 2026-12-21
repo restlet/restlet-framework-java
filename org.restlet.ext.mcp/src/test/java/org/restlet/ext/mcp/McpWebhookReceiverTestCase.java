@@ -117,15 +117,10 @@ class McpWebhookReceiverTestCase {
 
     @Test
     void bindsARegisteredSecretOnItsVerification() throws Exception {
-        McpWebhookReceiver receiver = new McpWebhookReceiver(null, received::add);
-        receiver.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
+        McpWebhookReceiver receiver = receiver();
         receiver.register(OTHER);
         String event = "{\"name\":\"order.created\"}";
 
-        // Not routed before its verification: retried later.
-        assertEquals(
-                Status.SERVER_ERROR_SERVICE_UNAVAILABLE,
-                post(receiver, OTHER, NOW, event, "sub-2").getStatus());
         assertEquals(
                 Status.SUCCESS_OK,
                 post(
@@ -142,6 +137,24 @@ class McpWebhookReceiverTestCase {
         assertEquals(
                 Status.CLIENT_ERROR_UNAUTHORIZED,
                 post(receiver, OTHER, NOW, event, "sub-3").getStatus());
+    }
+
+    @Test
+    void bindsARegisteredSecretOnAFirstDeliveryWithoutChallenge() {
+        McpWebhookReceiver receiver = receiver();
+        receiver.register(OTHER);
+        String event = "{\"name\":\"order.created\"}";
+
+        // A subscription already bound can't be claimed with a registered secret.
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED,
+                post(receiver, OTHER, NOW, event, SUBSCRIPTION).getStatus());
+        assertEquals(
+                Status.SUCCESS_NO_CONTENT, post(receiver, OTHER, NOW, event, "sub-2").getStatus());
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED,
+                post(receiver, OTHER, NOW, event, "sub-3").getStatus());
+        assertEquals(1, received.size());
     }
 
     @Test

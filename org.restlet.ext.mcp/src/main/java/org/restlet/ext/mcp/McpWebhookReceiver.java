@@ -43,16 +43,17 @@ import org.restlet.representation.StringRepresentation;
  *
  * <p>Secrets are picked by the {@code X-MCP-Subscription-Id} of each message, as SEP-3415 says, so
  * that a server can't sign for another server's subscription: {@link #register(String) register} a
- * secret before giving it to {@link McpEventsClient#subscribe}, and the verification challenge of
- * that subscription binds it to the subscription's id. To rotate it, {@link #bind(String, String)
- * bind} the new secret before subscribing again with it, then {@link #unbind(String, String)
- * unbind} the old one once the server's grace window is over.
+ * secret before giving it to {@link McpEventsClient#subscribe}, and the first message signed with
+ * it, the verification challenge or, when the server skips it, a delivery, binds it to the id of
+ * its subscription, unless that id has secrets already. {@link #bind(String, String) Binding} the
+ * id returned by the subscription does the same. To rotate it, {@link #bind(String, String) bind}
+ * the new secret before subscribing again with it, then {@link #unbind(String, String) unbind} the
+ * old one once the server's grace window is over.
  *
- * <p>Answers 401 to a message whose signature or timestamp doesn't check, 503 to a delivery signed
- * with a secret not yet bound to its subscription, so that the server retries it, 413 past the size
- * limit, 400 to a body that isn't a JSON object, 500 when the consumer fails, so that the server
- * delivers again, and 204 otherwise. A message can be delivered more than once: the consumer drops
- * the {@link Received#webhookId() webhookId} it has already seen. Experimental.
+ * <p>Answers 401 to a message whose signature or timestamp doesn't check, 413 past the size limit,
+ * 400 to a body that isn't a JSON object, 500 when the consumer fails, so that the server delivers
+ * again, and 204 otherwise. A message can be delivered more than once: the consumer drops the
+ * {@link Received#webhookId() webhookId} it has already seen. Experimental.
  */
 public class McpWebhookReceiver extends Restlet {
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
@@ -241,8 +242,8 @@ public class McpWebhookReceiver extends Restlet {
         String secret =
                 own == null ? null : McpWebhookSignature.match(signature, own, id, timestamp, body);
         boolean pending = false;
-        if (secret == null) {
-            // A first verification names an id not bound yet: the registered secrets are tried.
+        if (own == null) {
+            // A first message names an id not bound yet: the registered secrets are tried.
             secret = McpWebhookSignature.match(signature, unbound(), id, timestamp, body);
             pending = secret != null;
         }
@@ -262,14 +263,13 @@ public class McpWebhookReceiver extends Restlet {
         }
         if ("verification".equals(message.get("type"))) {
             if (answer(response, message.get("challenge")) && pending) {
-                bind(subscription, secret);
+                claim(subscription, secret);
             }
             return;
         }
         if (pending) {
-            // Not routed yet, as the subscribe response hasn't arrived: delivered again later.
-            response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
-            return;
+            // The server skipped the challenge, such as for an endpoint it verified before.
+            claim(subscription, secret);
         }
         try {
             consumer.accept(new Received(id, subscription, message));
@@ -277,6 +277,16 @@ public class McpWebhookReceiver extends Restlet {
         } catch (RuntimeException e) {
             getLogger().log(Level.WARNING, "Unable to consume an MCP webhook message", e);
             response.setStatus(Status.SERVER_ERROR_INTERNAL);
+        }
+    }
+
+    /** Binds a registered secret to a subscription that has none yet. */
+    private void claim(String subscriptionId, String secret) {
+        synchronized (unbound) {
+            if (unbound.remove(secret) && !bound.containsKey(subscriptionId)) {
+                bound.computeIfAbsent(subscriptionId, _ -> ConcurrentHashMap.newKeySet())
+                        .add(secret);
+            }
         }
     }
 

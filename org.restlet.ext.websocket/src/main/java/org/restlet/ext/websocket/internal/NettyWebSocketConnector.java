@@ -347,8 +347,8 @@ public final class NettyWebSocketConnector implements AutoCloseable {
                         new UnexpectedResponseException(
                                 "WebSocket handshake rejected: " + response.status(),
                                 Status.valueOf(response.status().code()),
-                                type == null ? null : MediaType.valueOf(type));
-                rejected.initCause(e);
+                                type == null ? null : MediaType.valueOf(type),
+                                e);
                 ready.tryFailure(rejected);
                 ctx.close();
                 return;

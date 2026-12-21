@@ -8,7 +8,6 @@
  */
 package org.restlet.util;
 
-import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
@@ -76,16 +75,22 @@ public final class ReconnectPolicy {
     }
 
     /**
-     * Whether a failure is worth another attempt by default: not an interruption, nor an {@link
+     * Whether a failure is worth another attempt by default: not once the current thread is
+     * interrupted, nor for an {@link InterruptedException} or an {@link
      * UnexpectedResponseException}, found among its causes, with a client error status other than
-     * 408 and 429, or with a successful status (the response isn't what was asked for).
+     * 408 and 429, or with a successful status (the response isn't what was asked for). A read
+     * timeout, such as a {@link java.net.SocketTimeoutException} or another {@link
+     * java.io.InterruptedIOException}, is retried.
      *
      * @param failure The failure, or null for a connection that ended normally.
      * @return True to try again.
      */
     public static boolean isRetryable(Throwable failure) {
+        if (Thread.currentThread().isInterrupted()) {
+            return false;
+        }
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof InterruptedIOException || cause instanceof InterruptedException) {
+            if (cause instanceof InterruptedException) {
                 return false;
             }
             if (cause instanceof UnexpectedResponseException unexpected) {
