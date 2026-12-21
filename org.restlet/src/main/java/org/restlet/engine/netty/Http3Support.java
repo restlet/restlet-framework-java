@@ -57,6 +57,8 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509ExtendedKeyManager;
+import org.restlet.engine.connector.AddressFilters;
+import org.restlet.engine.connector.AddressRefusedException;
 import org.restlet.engine.ssl.DefaultSslContextFactory;
 import org.restlet.engine.ssl.SslContextFactory;
 
@@ -586,13 +588,20 @@ final class Http3Support {
          * @param host The host name.
          * @param port The port.
          * @param timeoutMs The connect timeout.
+         * @param filter The address filter, or null.
          * @return The QUIC connection.
          * @throws IOException If the connection fails.
+         * @throws AddressRefusedException If the filter refuses the resolved address.
          */
-        Channel connect(String host, int port, long timeoutMs) throws IOException {
+        Channel connect(String host, int port, long timeoutMs, Predicate<InetSocketAddress> filter)
+                throws IOException {
             InetSocketAddress remote = new InetSocketAddress(host, port);
             if (remote.isUnresolved()) {
                 throw new java.net.UnknownHostException(host);
+            }
+            // The resolved address is checked, then connected to as checked.
+            if (!AddressFilters.test(filter, remote)) {
+                throw new AddressRefusedException(host, remote);
             }
             Future<QuicChannel> future =
                     QuicChannel.newBootstrap(datagramChannel)

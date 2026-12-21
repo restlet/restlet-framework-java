@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.util.concurrent.TimeUnit;
+import org.restlet.engine.connector.AddressRefusedException;
 
 /** Blocking waits on Netty futures, for the calling (virtual) thread of a client call. */
 final class NettyFutures {
@@ -83,6 +84,10 @@ final class NettyFutures {
         }
         if (!future.isSuccess()) {
             Throwable cause = future.cause();
+            if (cause instanceof AddressRefusedException are) {
+                // Reported as is, the connection was not attempted.
+                throw are;
+            }
             ConnectException ce = new ConnectException(message + ": " + cause);
             ce.initCause(cause);
             throw ce;

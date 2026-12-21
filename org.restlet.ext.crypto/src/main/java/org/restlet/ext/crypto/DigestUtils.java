@@ -64,34 +64,69 @@ public class DigestUtils {
     }
 
     /**
-     * Converts a source string to its HMAC/SHA-1 value.
+     * Returns the HMAC of a source, computed with the named algorithm.
+     *
+     * @param algorithm The JCA name of the MAC algorithm, such as "HmacSHA256".
+     * @param source The source bytes.
+     * @param secretKey The secret key.
+     * @return The HMAC value.
+     */
+    private static byte[] toHMac(String algorithm, byte[] source, byte[] secretKey) {
+        try {
+            Mac mac = Mac.getInstance(algorithm);
+            mac.init(new SecretKeySpec(secretKey, algorithm));
+            return mac.doFinal(source);
+        } catch (NoSuchAlgorithmException nsae) {
+            throw new IllegalArgumentException(
+                    "Could not find the " + algorithm + " algorithm. HMac conversion failed.",
+                    nsae);
+        } catch (InvalidKeyException | IllegalArgumentException e) {
+            // An empty key is refused by the key specification.
+            throw new IllegalArgumentException(
+                    "Invalid key exception detected. HMac conversion failed.", e);
+        }
+    }
+
+    /**
+     * Indicates whether two strings are equal, in a time that doesn't depend on where they differ,
+     * so that comparing a computed signature with a received one doesn't leak how much of it
+     * matches. The strings are compared as UTF-8 bytes with {@link MessageDigest#isEqual(byte[],
+     * byte[])}.
+     *
+     * @param expected The expected value, such as a computed signature.
+     * @param actual The value to check, such as a received signature.
+     * @return True if both are equal, false if they differ or either is null.
+     */
+    public static boolean isEqual(String expected, String actual) {
+        if ((expected == null) || (actual == null)) {
+            return false;
+        }
+
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Converts source bytes to their HMAC/SHA-1 value.
+     *
+     * @param source The source bytes to convert.
+     * @param secretKey The secret key to use for conversion.
+     * @return The HMac value of the source bytes.
+     */
+    public static byte[] toHMacSha1(byte[] source, byte[] secretKey) {
+        return toHMac("HmacSHA1", source, secretKey);
+    }
+
+    /**
+     * Converts a source string to its HMAC/SHA-1 value. The string is encoded with the platform's
+     * default charset.
      *
      * @param source The source string to convert.
      * @param secretKey The secret key to use for conversion.
      * @return The HMac value of the source string.
      */
     public static byte[] toHMacSha1(String source, byte[] secretKey) {
-        byte[] result = null;
-
-        try {
-            // Create the HMAC/SHA1 key
-            SecretKeySpec signingKey = new SecretKeySpec(secretKey, "HmacSHA1");
-
-            // Create the message authentication code (MAC)
-            Mac mac = Mac.getInstance("HmacSHA1");
-            mac.init(signingKey);
-
-            // Compute the HMAC value
-            result = mac.doFinal(source.getBytes());
-        } catch (NoSuchAlgorithmException nsae) {
-            throw new IllegalArgumentException(
-                    "Could not find the SHA-1 algorithm. HMac conversion failed.", nsae);
-        } catch (InvalidKeyException ike) {
-            throw new IllegalArgumentException(
-                    "Invalid key exception detected. HMac conversion failed.", ike);
-        }
-
-        return result;
+        return toHMacSha1(source.getBytes(), secretKey);
     }
 
     /**
@@ -106,37 +141,26 @@ public class DigestUtils {
     }
 
     /**
-     * Converts a source string to its HMAC/SHA256 value.
+     * Converts source bytes to their HMAC/SHA256 value. Use it for signatures computed over raw
+     * bytes, such as the body of a webhook request, which must not go through a charset.
+     *
+     * @param source The source bytes to convert.
+     * @param secretKey The secret key to use for conversion.
+     * @return The HMac value of the source bytes.
+     */
+    public static byte[] toHMacSha256(byte[] source, byte[] secretKey) {
+        return toHMac("HmacSHA256", source, secretKey);
+    }
+
+    /**
+     * Converts a source string to its HMAC/SHA256 value. The string is encoded in UTF-8.
      *
      * @param source The source string to convert.
      * @param secretKey The secret key to use for conversion.
      * @return The HMac value of the source string.
      */
     public static byte[] toHMacSha256(String source, byte[] secretKey) {
-        byte[] result = null;
-
-        try {
-            // Create the HMAC/SHA256 key
-            SecretKeySpec signingKey = new SecretKeySpec(secretKey, "HmacSHA256");
-
-            // Create the message authentication code (MAC)
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(signingKey);
-
-            // Compute the HMAC value
-            result = mac.doFinal(source.getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException nsae) {
-            throw new IllegalArgumentException(
-                    "Could not find the SHA256 algorithm. HMac conversion failed.", nsae);
-        } catch (InvalidKeyException ike) {
-            throw new IllegalArgumentException(
-                    "Invalid key exception detected. HMac conversion failed.", ike);
-        } catch (IllegalStateException ise) {
-            throw new IllegalArgumentException(
-                    "IIllegal state exception detected. HMac conversion failed.", ise);
-        }
-
-        return result;
+        return toHMacSha256(source.getBytes(StandardCharsets.UTF_8), secretKey);
     }
 
     /**
