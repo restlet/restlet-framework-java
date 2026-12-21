@@ -115,6 +115,16 @@ class McpEventsUnitTestCase {
         assertNull(McpWebhookSignature.match(vector, List.of(SECRET), "", 1614265330, body));
     }
 
+    /** A webhook message needs a webhook-id, which Standard Webhooks signs. */
+    @Test
+    void webhookMessagesNeedAnId() {
+        assertEquals(
+                "msg_1", new McpWebhookMessage("sub-1", "msg_1", null, Map.of(), null).webhookId());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new McpWebhookMessage("sub-1", "", null, Map.of(), null));
+    }
+
     /** Canonical JSON sorts keys at every depth. */
     @Test
     void canonicalJsonSortsKeys() {

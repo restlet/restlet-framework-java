@@ -233,8 +233,8 @@ class McpWebhookReceiverTestCase {
 
     /**
      * A message signed by the ext.crypto signer, as any Standard Webhooks sender signs it, is
-     * accepted, whichever of the secrets of a rotation the subscription has, and refused once
-     * altered.
+     * accepted, whatever the position of the subscription's signature among those of a rotation,
+     * and refused once altered.
      */
     @Test
     void acceptsMessagesSignedByTheCryptoSigner() throws Exception {
