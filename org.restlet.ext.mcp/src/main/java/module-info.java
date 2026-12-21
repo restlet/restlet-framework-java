@@ -12,6 +12,7 @@ module org.restlet.ext.mcp {
     requires transitive io.modelcontextprotocol.sdk.mcp.core;
     requires transitive reactor.core;
     requires transitive org.reactivestreams;
+    requires org.restlet.ext.crypto;
     requires org.slf4j;
     requires io.modelcontextprotocol.sdk.mcp.json.jackson3;
     requires com.networknt.schema;

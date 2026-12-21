@@ -21,7 +21,7 @@ import java.util.Objects;
  *
  * @param subscriptionId The subscription it goes to.
  * @param webhookId The {@code webhook-id}: unique per message, kept across retries, never derived
- *     from the event identifier.
+ *     from the event identifier, not empty.
  * @param type The control envelope type, {@code gap} or {@code terminated}, or null for an event.
  * @param body The JSON body.
  * @param position The subscription position once this message is settled, or null.
@@ -37,6 +37,10 @@ public record McpWebhookMessage(
     public McpWebhookMessage {
         Objects.requireNonNull(subscriptionId, "subscriptionId");
         Objects.requireNonNull(webhookId, "webhookId");
+        if (webhookId.isEmpty()) {
+            // Standard Webhooks signs no message without an identifier.
+            throw new IllegalArgumentException("webhookId must not be empty");
+        }
         Objects.requireNonNull(body, "body");
         body = Collections.unmodifiableMap(new LinkedHashMap<>(body));
     }

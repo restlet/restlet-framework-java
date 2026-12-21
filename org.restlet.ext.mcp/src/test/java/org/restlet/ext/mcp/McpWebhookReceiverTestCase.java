@@ -28,6 +28,8 @@ import org.restlet.Response;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
+import org.restlet.ext.crypto.DigestUtils;
+import org.restlet.ext.crypto.StandardWebhooks;
 import org.restlet.ext.mcp.internal.McpWebhookSignature;
 import org.restlet.representation.StringRepresentation;
 
@@ -229,6 +231,59 @@ class McpWebhookReceiverTestCase {
                 post(receiver, SECRET, NOW, "{\"name\":\"order.created\"}").getStatus());
     }
 
+    /**
+     * A message signed by the ext.crypto signer, as any Standard Webhooks sender signs it, is
+     * accepted, whatever the position of the subscription's signature among those of a rotation,
+     * and refused once altered.
+     */
+    @Test
+    void acceptsMessagesSignedByTheCryptoSigner() throws Exception {
+        McpWebhookReceiver receiver = receiver();
+        String body = "{\"name\":\"order.created\",\"eventId\":\"e1\"}";
+        for (StandardWebhooks signer :
+                List.of(
+                        new StandardWebhooks(SECRET),
+                        new StandardWebhooks(OTHER, SECRET),
+                        new StandardWebhooks(SECRET, OTHER))) {
+            Request request = new Request(Method.POST, "http://localhost/hook");
+            request.setEntity(new StringRepresentation(body, MediaType.APPLICATION_JSON));
+            signer.sign(request, "msg_crypto", NOW);
+            request.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, SUBSCRIPTION);
+            assertEquals(Status.SUCCESS_NO_CONTENT, handle(receiver, request).getStatus());
+        }
+        assertEquals(3, received.size());
+        assertEquals("msg_crypto", received.get(0).webhookId());
+
+        Request altered = new Request(Method.POST, "http://localhost/hook");
+        altered.setEntity(new StringRepresentation(body, MediaType.APPLICATION_JSON));
+        new StandardWebhooks(SECRET).sign(altered, "msg_crypto", NOW);
+        altered.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, SUBSCRIPTION);
+        altered.setEntity(new StringRepresentation(body + " ", MediaType.APPLICATION_JSON));
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, handle(receiver, altered).getStatus());
+        assertEquals(3, received.size());
+    }
+
+    /**
+     * A message with an empty {@code webhook-id}, which Standard Webhooks doesn't sign, is refused
+     * even when its HMAC is right.
+     */
+    @Test
+    void refusesAnEmptyWebhookId() {
+        McpWebhookReceiver receiver = receiver();
+        String body = "{\"name\":\"order.created\"}";
+        long timestamp = NOW.getEpochSecond();
+        byte[] hmac =
+                DigestUtils.toHMacSha256(
+                        ("." + timestamp + "." + body).getBytes(StandardCharsets.UTF_8),
+                        StandardWebhooks.decodeSecret(SECRET));
+        Request request = signed(SECRET, NOW, body);
+        request.getHeaders().set("webhook-id", "");
+        request.getHeaders()
+                .set("webhook-signature", "v1," + Base64.getEncoder().encodeToString(hmac));
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, handle(receiver, request).getStatus());
+        assertTrue(received.isEmpty());
+    }
+
     private McpWebhookReceiver receiver() {
         McpWebhookReceiver receiver = new McpWebhookReceiver(null, received::add);
         receiver.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
@@ -261,11 +316,8 @@ class McpWebhookReceiverTestCase {
         request.getHeaders()
                 .set(
                         "webhook-signature",
-                        McpWebhookSignature.sign(
-                                List.of(secret),
-                                "msg_1",
-                                timestamp,
-                                body.getBytes(StandardCharsets.UTF_8)));
+                        new StandardWebhooks(secret)
+                                .sign("msg_1", timestamp, body.getBytes(StandardCharsets.UTF_8)));
         request.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, SUBSCRIPTION);
         return request;
     }

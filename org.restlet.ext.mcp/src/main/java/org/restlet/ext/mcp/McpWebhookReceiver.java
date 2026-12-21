@@ -33,6 +33,7 @@ import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
+import org.restlet.ext.crypto.StandardWebhooks;
 import org.restlet.ext.mcp.internal.McpWebhookSignature;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
@@ -133,7 +134,7 @@ public class McpWebhookReceiver extends Restlet {
     public String newSecret() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
-        String secret = McpWebhookSignature.PREFIX + Base64.getEncoder().encodeToString(bytes);
+        String secret = StandardWebhooks.SECRET_PREFIX + Base64.getEncoder().encodeToString(bytes);
         register(secret);
         return secret;
     }
@@ -259,9 +260,10 @@ public class McpWebhookReceiver extends Restlet {
             response.getAllowedMethods().add(Method.POST);
             return;
         }
-        String id = request.getHeaders().getFirstValue("webhook-id", true);
-        String sent = request.getHeaders().getFirstValue("webhook-timestamp", true);
-        String signature = request.getHeaders().getFirstValue("webhook-signature", true);
+        String id = request.getHeaders().getFirstValue(StandardWebhooks.HEADER_ID, true);
+        String sent = request.getHeaders().getFirstValue(StandardWebhooks.HEADER_TIMESTAMP, true);
+        String signature =
+                request.getHeaders().getFirstValue(StandardWebhooks.HEADER_SIGNATURE, true);
         String subscription =
                 request.getHeaders().getFirstValue(McpEvents.SUBSCRIPTION_ID_HEADER, true);
         if (id == null || sent == null || signature == null || subscription == null) {

@@ -93,7 +93,8 @@ Changes log
           annotated with `x-mcp-header` are mirrored into `Mcp-Param-*` headers, and a request
           answered with `HeaderMismatch` is sent once more after listing the types again.
           `McpWebhookReceiver` is such an endpoint: it checks the Standard Webhooks signature and
-          timestamp of each delivery with the secrets of its subscription, generates secrets
+          timestamp of each delivery with the secrets of its subscription, refusing a message
+          without a `webhook-id` or with an empty one, generates secrets
           (`newSecret()`), binds a registered secret to its subscription on its first message, and
           hands the other messages to the application, which can refuse one for good (410).
         - `ReconnectPolicy` describes when a long-lived connection opens again: an initial delay
@@ -234,6 +235,11 @@ Changes log
           response sending bytes slowly: the call fails with a 1001 (communication error) status
           holding a `SocketTimeoutException`, or, after the response head, reading the rest of the
           entity fails and the connection is closed.
+    - Misc
+        - The MCP extension now depends on the Crypto extension, whose `StandardWebhooks` signs the
+          MCP Events webhook deliveries and checks the signatures that `McpWebhookReceiver`
+          receives. The authenticator helpers of the Crypto extension (HTTP Digest, AWS, Azure
+          Shared Key) are then on the class path of MCP applications too (#1894).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
