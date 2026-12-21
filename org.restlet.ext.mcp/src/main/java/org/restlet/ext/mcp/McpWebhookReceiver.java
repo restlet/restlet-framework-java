@@ -13,8 +13,10 @@ import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,12 +53,32 @@ import org.restlet.representation.StringRepresentation;
  * old one once the server's grace window is over.
  *
  * <p>Answers 401 to a message whose signature or timestamp doesn't check, 413 past the size limit,
- * 400 to a body that isn't a JSON object, 500 when the consumer fails, so that the server delivers
- * again, and 204 otherwise. A message can be delivered more than once: the consumer drops the
- * {@link Received#webhookId() webhookId} it has already seen. Experimental.
+ * 400 to a body that isn't a JSON object, 410 when the consumer throws {@link Rejected}, 500 when
+ * it fails otherwise, so that the server delivers again, and 204 otherwise. A message can be
+ * delivered more than once: the consumer drops the {@link Received#webhookId() webhookId} it has
+ * already seen. Experimental.
  */
 public class McpWebhookReceiver extends Restlet {
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    /**
+     * Thrown by the consumer to refuse a message for good: answered {@code 410 Gone}, which the
+     * server doesn't retry, where another exception is answered 500 and retried.
+     */
+    public static class Rejected extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        /**
+         * Creates a refusal.
+         *
+         * @param message Why.
+         */
+        public Rejected(String message) {
+            super(message);
+        }
+    }
 
     /**
      * A signed message.
@@ -103,8 +125,22 @@ public class McpWebhookReceiver extends Restlet {
     }
 
     /**
-     * Registers a secret about to be given to {@link McpEventsClient#subscribe}: the verification
-     * challenge of the subscription binds it to the subscription's id.
+     * Generates a secret from a CSPRNG, 32 bytes as SEP-3415 advises, and registers it: the one to
+     * give to {@link McpEventsClient#subscribe}.
+     *
+     * @return The secret, {@code whsec_} and the base64 of its bytes.
+     */
+    public String newSecret() {
+        byte[] bytes = new byte[32];
+        RANDOM.nextBytes(bytes);
+        String secret = McpWebhookSignature.PREFIX + Base64.getEncoder().encodeToString(bytes);
+        register(secret);
+        return secret;
+    }
+
+    /**
+     * Registers a secret about to be given to {@link McpEventsClient#subscribe}: the first message
+     * of the subscription binds it to the subscription's id. {@link #newSecret()} generates one.
      *
      * @param secret The secret, {@code whsec_} and the base64 of 24 to 64 bytes.
      */
@@ -112,6 +148,17 @@ public class McpWebhookReceiver extends Restlet {
         check(secret);
         synchronized (unbound) {
             unbound.add(secret);
+        }
+    }
+
+    /**
+     * Withdraws a registered secret that no subscription took, such as after a failed subscribe.
+     *
+     * @param secret The secret.
+     */
+    public void unregister(String secret) {
+        synchronized (unbound) {
+            unbound.remove(secret);
         }
     }
 
@@ -274,6 +321,8 @@ public class McpWebhookReceiver extends Restlet {
         try {
             consumer.accept(new Received(id, subscription, message));
             response.setStatus(Status.SUCCESS_NO_CONTENT);
+        } catch (Rejected e) {
+            response.setStatus(Status.CLIENT_ERROR_GONE);
         } catch (RuntimeException e) {
             getLogger().log(Level.WARNING, "Unable to consume an MCP webhook message", e);
             response.setStatus(Status.SERVER_ERROR_INTERNAL);

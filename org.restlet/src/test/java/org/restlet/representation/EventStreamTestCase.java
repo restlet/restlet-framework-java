@@ -284,7 +284,12 @@ class EventStreamTestCase {
         assertNull(reader.readEvent());
         assertEquals(List.of("", "1", "1"), ids);
         assertEquals(
-                List.of("connect 0", "disconnect IOException", "connect 1", "disconnect null"),
+                List.of(
+                        "connect 0",
+                        "disconnect IOException",
+                        "connect 1",
+                        "disconnect null",
+                        "give up null"),
                 told);
         reader.close();
     }

@@ -91,9 +91,9 @@ Changes log
           last cursor received when it drops or stays silent for three heartbeats, as a
           `ReconnectPolicy` says, and subscribes and unsubscribes webhook endpoints.
           `McpWebhookReceiver` is such an endpoint: it checks the Standard Webhooks signature and
-          timestamp of each delivery with the secrets of its subscription, binds a registered
-          secret to its subscription on the verification challenge, and hands the other messages
-          to the application.
+          timestamp of each delivery with the secrets of its subscription, generates secrets
+          (`newSecret()`), binds a registered secret to its subscription on its first message, and
+          hands the other messages to the application, which can refuse one for good (410).
         - `ReconnectPolicy` describes when a long-lived connection opens again: an initial delay
           growing by a multiplier up to a maximum, with jitter, a maximum of attempts, and which
           failures are retried, by default all but a 4xx response other than 408 and 429 (#1879).

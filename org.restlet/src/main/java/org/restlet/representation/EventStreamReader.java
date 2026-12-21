@@ -450,7 +450,9 @@ public final class EventStreamReader implements Iterator<ServerSentEvent>, AutoC
                 continue;
             }
             if (inputStream == null) {
+                // The source stops, such as on a 204: no attempt follows.
                 sourceStopped = true;
+                listener.onGiveUp(null);
                 return false;
             }
             install(inputStream);

@@ -158,6 +158,34 @@ class McpWebhookReceiverTestCase {
     }
 
     @Test
+    void generatesAndWithdrawsRegisteredSecrets() {
+        McpWebhookReceiver receiver = receiver();
+        String generated = receiver.newSecret();
+        assertTrue(McpWebhookSignature.isValidSecret(generated), generated);
+        assertEquals(32, Base64.getDecoder().decode(generated.substring(6)).length);
+        receiver.unregister(generated);
+        assertEquals(
+                Status.CLIENT_ERROR_UNAUTHORIZED,
+                post(receiver, generated, NOW, "{\"name\":\"order.created\"}", "sub-2")
+                        .getStatus());
+    }
+
+    @Test
+    void answersGoneWhenTheConsumerRejects() {
+        McpWebhookReceiver receiver =
+                new McpWebhookReceiver(
+                        null,
+                        message -> {
+                            throw new McpWebhookReceiver.Rejected("unknown subscription");
+                        });
+        receiver.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
+        receiver.bind(SUBSCRIPTION, SECRET);
+        assertEquals(
+                Status.CLIENT_ERROR_GONE,
+                post(receiver, SECRET, NOW, "{\"name\":\"order.created\"}").getStatus());
+    }
+
+    @Test
     void refusesASecretOfAnotherSubscription() {
         McpWebhookReceiver receiver = receiver();
         receiver.bind("sub-2", OTHER);

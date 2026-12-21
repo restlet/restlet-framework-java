@@ -380,7 +380,10 @@ public final class McpEventsClient {
                 state.attempts = 0;
             }
             case McpEventNotice.Terminated terminated -> {
-                // Ends the stream, as stream() takes until it.
+                // Ends the stream for good, as stream() takes until it.
+                state.connected = false;
+                listener.onDisconnect(terminated.error());
+                listener.onGiveUp(terminated.error());
             }
             case McpEventNotice.Failure failure -> {
                 // The stream goes on; past an event that can't be read, eventNotice moved it.
