@@ -503,6 +503,15 @@ public final class McpModernHttpTransport implements McpClientTransport {
         }
     }
 
+    /**
+     * Whether this transport was closed, such as by the stop of its client adapter.
+     *
+     * @return True once closed.
+     */
+    public boolean isClosed() {
+        return closed;
+    }
+
     /** Aborts the exchanges in flight and refuses new ones. */
     public void close() throws IOException {
         closed = true;

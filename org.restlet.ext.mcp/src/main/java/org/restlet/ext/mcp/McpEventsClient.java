@@ -169,8 +169,8 @@ public final class McpEventsClient {
      * @param policy When to open the stream again.
      * @param listener Told of connections, drops and the end of attempts, or null.
      * @return The notices, completing after a {@link McpEventNotice.Terminated} or when the policy
-     *     gives up after a graceful end; failing when it gives up after a failure, or on a JSON-RPC
-     *     error other than ResourceExhausted.
+     *     gives up after a graceful end; failing when it gives up after a failure, on a JSON-RPC
+     *     error other than ResourceExhausted, or once the client adapter stops.
      */
     public Flux<McpEventNotice> stream(
             String name,
@@ -190,11 +190,18 @@ public final class McpEventsClient {
                                             signals ->
                                                     signals.concatMap(
                                                             signal ->
-                                                                    again(
-                                                                            state,
-                                                                            policy,
-                                                                            told,
-                                                                            signal.failure()))))
+                                                                    transport.isClosed()
+                                                                            ? closed(
+                                                                                    state,
+                                                                                    told,
+                                                                                    signal
+                                                                                            .failure())
+                                                                            : again(
+                                                                                    state,
+                                                                                    policy,
+                                                                                    told,
+                                                                                    signal
+                                                                                            .failure()))))
                             .onErrorResume(GracefulEnd.class, _ -> Flux.empty())
                             .takeUntil(McpEventNotice.Terminated.class::isInstance);
                 });
@@ -218,6 +225,17 @@ public final class McpEventsClient {
         private Resume(String cursor) {
             this.cursor = cursor;
         }
+    }
+
+    /** Ends a stream whose client stopped: no attempt can follow on its transport. */
+    private static Mono<Long> closed(Resume state, ReconnectListener listener, Throwable failure) {
+        IOException stopped = new IOException("The MCP client is stopped", failure);
+        if (state.connected) {
+            state.connected = false;
+            listener.onDisconnect(failure instanceof GracefulEnd ? null : failure);
+        }
+        listener.onGiveUp(stopped);
+        return Mono.error(stopped);
     }
 
     /**
@@ -306,7 +324,9 @@ public final class McpEventsClient {
         if (notice instanceof McpEventNotice.Active active && active.heartbeatMs() > 0) {
             heartbeat[0] = active.heartbeatMs();
         }
-        return heartbeat[0] > 0 ? Mono.delay(Duration.ofMillis(3 * heartbeat[0])) : Mono.never();
+        return heartbeat[0] > 0
+                ? Mono.delay(Duration.ofMillis(3 * Math.min(heartbeat[0], Long.MAX_VALUE / 3)))
+                : Mono.never();
     }
 
     private static void track(McpEventNotice notice, Resume state, ReconnectListener listener) {
@@ -332,8 +352,11 @@ public final class McpEventsClient {
                 }
                 state.attempts = 0;
             }
-            case McpEventNotice.Terminated _, McpEventNotice.Failure _ -> {
-                // Terminated ends the stream; after a failure it goes on.
+            case McpEventNotice.Terminated terminated -> {
+                // Ends the stream, as stream() takes until it.
+            }
+            case McpEventNotice.Failure failure -> {
+                // The stream goes on.
             }
         }
     }

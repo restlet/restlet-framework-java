@@ -139,6 +139,25 @@ class McpEventsClientTestCase {
         assertTrue(told.get(2).startsWith("connect "), told.toString());
     }
 
+    /** Stopping the client adapter ends its streams, which no attempt can reopen. */
+    @Test
+    void aStreamEndsWhenTheClientStops() throws Exception {
+        McpEventsClient events = start();
+        List<String> told = new CopyOnWriteArrayList<>();
+        BlockingQueue<McpEventNotice> notices = new LinkedBlockingQueue<>();
+        BlockingQueue<Throwable> errors = new LinkedBlockingQueue<>();
+        subscription =
+                events.stream(ORDERS, null, null, ReconnectPolicy.DEFAULT, recorder(told))
+                        .subscribe(notices::add, errors::add);
+        assertInstanceOf(McpEventNotice.Active.class, next(notices));
+
+        client.stop();
+        Throwable error = errors.poll(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        assertNotNull(error, "the stream did not end");
+        assertEquals("The MCP client is stopped", error.getMessage());
+        assertEquals("give up IOException", told.get(told.size() - 1));
+    }
+
     /** A refused stream isn't retried. */
     @Test
     void aRefusedStreamFails() throws Exception {
