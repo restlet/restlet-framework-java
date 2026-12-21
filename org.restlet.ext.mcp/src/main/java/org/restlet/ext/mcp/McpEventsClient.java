@@ -64,17 +64,21 @@ public final class McpEventsClient {
 
     private static final Logger LOGGER = Logger.getLogger(McpEventsClient.class.getName());
 
+    /**
+     * The tombstone a {@code HeaderMismatch} leaves for a type the server no longer lists, or lists
+     * with invalid annotations: requests about it are sent without {@code Mcp-Param-*} headers
+     * rather than listing the types again, until a listing has it again.
+     */
+    private static final ToolParamHeaderAnnotations NO_ANNOTATIONS =
+            ToolParamHeaderAnnotations.parse(
+                    McpSchema.Tool.builder("event", Map.of("type", "object")).build());
+
     private final McpModernHttpTransport transport;
     private final McpJsonMapper mapper;
     private final Map<String, Object> capabilities;
     private final AtomicLong ids = new AtomicLong();
 
-    /** The annotations of a type that annotates nothing, or that the server no longer lists. */
-    private static final ToolParamHeaderAnnotations NO_ANNOTATIONS =
-            ToolParamHeaderAnnotations.parse(
-                    McpSchema.Tool.builder("event", Map.of("type", "object")).build());
-
-    /** The {@code x-mcp-header} annotations of each event type listed, by name. */
+    /** The {@code x-mcp-header} annotations of each event type listed, by name, and tombstones. */
     private final Map<String, ToolParamHeaderAnnotations> annotations = new ConcurrentHashMap<>();
 
     McpEventsClient(McpModernHttpTransport transport, McpJsonMapper mapper) {
