@@ -302,13 +302,48 @@ final class McpEventsRuntime {
         return Math.max(1024, adapter.getMaxMessageBytes() - 4096);
     }
 
-    /** The size of an envelope in JSON. */
+    /**
+     * The size of an envelope in JSON, past any budget when it can't be written: such an event is
+     * skipped as undeliverable.
+     */
     int size(Map<String, Object> envelope) {
         try {
             return mapper.writeValueAsBytes(envelope).length;
-        } catch (IOException e) {
-            throw new IllegalArgumentException("An MCP event can't be written as JSON", e);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "An MCP event can't be written as JSON", e);
+            return Integer.MAX_VALUE;
         }
+    }
+
+    /**
+     * The fresh cursor of a gap at the head of a first page: the position the source gives, else
+     * the cursor of the last event the age floor skips at its head, else the cursor asked for, so
+     * that the events kept are never behind it.
+     *
+     * @param page The page.
+     * @param from The cursor asked for.
+     * @param floor The age floor, or null.
+     * @return The cursor.
+     */
+    static String freshCursor(McpEventPage page, String from, Instant floor) {
+        if (page.start() != null) {
+            return page.start();
+        }
+        if (page.truncated()) {
+            return page.cursor();
+        }
+        String fresh = from;
+        if (floor != null) {
+            for (McpEvent event : page.events()) {
+                if (!event.timestamp().isBefore(floor)) {
+                    break;
+                }
+                if (event.cursor() != null) {
+                    fresh = event.cursor();
+                }
+            }
+        }
+        return fresh;
     }
 
     Map<String, Object> webhookEnvelope(String name, McpEvent event, String cursor) {
@@ -480,45 +515,22 @@ final class McpEventsRuntime {
         McpEventContext context =
                 authorize(type, arguments, McpEventMode.POLL, principal(request), floor, request);
         McpEventPage page = check(type, arguments, cursor, limit, context);
-        List<Map<String, Object>> envelopes = new ArrayList<>();
-        String position = page.cursor();
-        boolean truncated = page.truncated();
-        boolean hasMore = page.hasMore();
+        Fitted fitted;
         if (cursor != null) {
-            List<McpEvent> found = page.events();
-            int budget = eventBudget();
-            int used = 0;
-            for (int i = 0; i < found.size(); i++) {
-                McpEvent event = found.get(i);
-                if (floor != null && event.timestamp().isBefore(floor)) {
-                    truncated = true;
-                    continue;
-                }
-                Map<String, Object> envelope = envelope(name, event);
-                int size = size(envelope);
-                if (size > budget) {
-                    // Never deliverable: skipped as a gap, so that it doesn't block the others.
-                    LOGGER.warning(() -> "Skipping an MCP event too large to send: " + name);
-                    truncated = true;
-                    continue;
-                }
-                McpEvent last = i == 0 ? null : found.get(i - 1);
-                if ((envelopes.size() == limit || used + size > budget)
-                        && last != null
-                        && last.cursor() != null) {
-                    // More than asked for, or than a message holds: cut where the source says.
-                    position = last.cursor();
-                    hasMore = true;
-                    break;
-                }
-                used += size;
-                envelopes.add(envelope);
+            fitted = fit(name, page, floor, limit, false);
+            if (fitted.refit() > 0) {
+                // Can't be cut where the source says: read again, as many as fit.
+                page = check(type, arguments, cursor, fitted.refit(), context);
+                fitted = fit(name, page, floor, fitted.refit(), true);
             }
         } else {
             // Null starts from now: nothing is replayed.
-            truncated = false;
-            hasMore = false;
+            fitted = new Fitted(List.of(), page.cursor(), false, false, 0);
         }
+        List<Map<String, Object>> envelopes = fitted.envelopes();
+        String position = fitted.position();
+        boolean truncated = fitted.truncated();
+        boolean hasMore = fitted.hasMore();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("events", envelopes);
         result.put("cursor", position);
@@ -528,6 +540,65 @@ final class McpEventsRuntime {
                 "nextPollMs",
                 page.nextPollMs() != null ? page.nextPollMs() : settings.pollInterval().toMillis());
         return McpJsonResult.complete(result);
+    }
+
+    /**
+     * The envelopes of a poll page that fit in its limit and a message.
+     *
+     * @param refit When the page has to be read again with this limit, else 0.
+     */
+    private record Fitted(
+            List<Map<String, Object>> envelopes,
+            String position,
+            boolean truncated,
+            boolean hasMore,
+            int refit) {}
+
+    /**
+     * Fits a page in a limit and a message: cut where an event has its own cursor, else read again
+     * with fewer events, else, on that second read, what doesn't fit is skipped as a gap.
+     */
+    private Fitted fit(String name, McpEventPage page, Instant floor, int limit, boolean last) {
+        List<Map<String, Object>> envelopes = new ArrayList<>();
+        String position = page.cursor();
+        boolean truncated = page.truncated();
+        boolean hasMore = page.hasMore();
+        List<McpEvent> found = page.events();
+        int budget = eventBudget();
+        int used = 0;
+        for (int i = 0; i < found.size(); i++) {
+            McpEvent event = found.get(i);
+            if (floor != null && event.timestamp().isBefore(floor)) {
+                truncated = true;
+                continue;
+            }
+            Map<String, Object> envelope = envelope(name, event);
+            int size = size(envelope);
+            if (size > budget) {
+                // Never deliverable: skipped as a gap, so that it doesn't block the others.
+                LOGGER.warning(() -> "Skipping an MCP event too large to send: " + name);
+                truncated = true;
+                continue;
+            }
+            if (envelopes.size() == limit || used + size > budget) {
+                McpEvent previous = found.get(i - 1);
+                if (previous.cursor() != null) {
+                    // More than asked for, or than a message holds: cut where the source says.
+                    position = previous.cursor();
+                    hasMore = true;
+                } else if (!last && !envelopes.isEmpty()) {
+                    return new Fitted(List.of(), position, truncated, hasMore, envelopes.size());
+                } else {
+                    // The source can't cut its page: the rest is skipped as a gap.
+                    LOGGER.warning(() -> "Skipping MCP events past a message's size: " + name);
+                    truncated = true;
+                }
+                break;
+            }
+            used += size;
+            envelopes.add(envelope);
+        }
+        return new Fitted(envelopes, position, truncated, hasMore, 0);
     }
 
     // ---------------------------------------------------------------- events/stream
@@ -753,7 +824,9 @@ final class McpEventsRuntime {
             result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());
             result.put(
                     "cursor",
-                    cursor == null ? start.cursor() : truncated ? start.gapCursor() : cursor);
+                    cursor == null
+                            ? start.cursor()
+                            : truncated ? freshCursor(start, cursor, floor) : cursor);
             result.put("truncated", truncated);
             McpException replaced = events.replacedSince(name, versioned.generation());
             if (replaced != null) {

@@ -802,6 +802,115 @@ class McpEventsTestCase {
         assertTrue(polls > 1, "the page was not cut to fit a message");
     }
 
+    /** A value whose JSON writing fails. */
+    public static final class Unwritable {
+        /**
+         * Fails.
+         *
+         * @return Nothing.
+         */
+        public String getValue() {
+            throw new IllegalStateException("Unwritable");
+        }
+    }
+
+    /** An event that can't be written as JSON is skipped as a gap. */
+    @Test
+    void anUnwritableEventIsSkippedOnPoll() throws Exception {
+        McpServerAdapter adapter = eventsAdapter();
+        String cursor = (String) poll(adapter, null, Map.of()).get("cursor");
+        adapter.getEvents().emit(ORDERS, Map.of("n", new Unwritable()));
+        adapter.getEvents().emit(ORDERS, Map.of("n", 2));
+
+        Map<String, Object> page = poll(adapter, cursor, Map.of());
+        List<?> events = (List<?>) page.get("events");
+        assertEquals(1, events.size(), page.toString());
+        assertEquals(Map.of("n", 2), ((Map<?, ?>) events.get(0)).get("data"));
+        assertEquals(true, page.get("truncated"));
+    }
+
+    /** A page that can't be cut where the source says is read again, as many as fit. */
+    @Test
+    void aPageWithoutEventCursorsIsReadAgainToFit() throws Exception {
+        McpServerAdapter adapter = adapter();
+        adapter.setMaxMessageBytes(16 * 1024);
+        int count = 10;
+        List<Integer> limits = new ArrayList<>();
+        adapter.getEvents()
+                .setSource(
+                        (type, arguments, cursor, limit, context) -> {
+                            limits.add(limit);
+                            int from = cursor == null ? count : Integer.parseInt(cursor);
+                            List<McpEvent> events = new ArrayList<>();
+                            for (int i = from; i < Math.min(count, from + limit); i++) {
+                                events.add(
+                                        McpEvent.of(
+                                                "e" + i,
+                                                Instant.now(),
+                                                Map.of("n", i, "pad", "y".repeat(3_000))));
+                            }
+                            int next = from + events.size();
+                            McpEventPage page = McpEventPage.of(events, Integer.toString(next));
+                            return Mono.just(next < count ? page.withMore() : page);
+                        });
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        List<Object> seen = new ArrayList<>();
+        String cursor = "0";
+        Map<String, Object> page;
+        do {
+            page = poll(adapter, cursor, Map.of());
+            assertEquals(false, page.get("truncated"), page.toString());
+            for (Object event : (List<?>) page.get("events")) {
+                seen.add(((Map<?, ?>) ((Map<?, ?>) event).get("data")).get("n"));
+            }
+            cursor = (String) page.get("cursor");
+        } while (Boolean.TRUE.equals(page.get("hasMore")));
+        assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), seen);
+        assertTrue(limits.stream().anyMatch(limit -> limit < 10), limits.toString());
+    }
+
+    /**
+     * Events the age floor skips at the head of a stream move its fresh cursor past them only, not
+     * past the events kept.
+     */
+    @Test
+    void theAgeFloorKeepsTheFreshCursorBehindTheEventsKept() throws Exception {
+        McpServerAdapter adapter = adapter();
+        Instant old = Instant.now().minus(Duration.ofHours(1));
+        adapter.getEvents()
+                .setSource(
+                        (type, arguments, cursor, limit, context) ->
+                                Mono.just(
+                                        "c2".equals(cursor) || cursor == null
+                                                ? McpEventPage.at("c2")
+                                                : McpEventPage.of(
+                                                        List.of(
+                                                                McpEvent.of(
+                                                                                "old",
+                                                                                old,
+                                                                                Map.of("n", 0))
+                                                                        .withCursor("c1"),
+                                                                McpEvent.of(
+                                                                                "new",
+                                                                                Instant.now(),
+                                                                                Map.of("n", 1))
+                                                                        .withCursor("c2")),
+                                                        "c2")));
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        EventStreamReader reader = stream(adapter, Map.of("cursor", "c0", "maxAgeMs", 60_000));
+        Map<String, Object> active = McpListenNotificationsTestCase.next(reader);
+        assertEquals("notifications/events/active", active.get("method"), active.toString());
+        Map<?, ?> params = (Map<?, ?>) active.get("params");
+        assertEquals("c1", params.get("cursor"), active.toString());
+        assertEquals(true, params.get("truncated"));
+        assertEquals(
+                Map.of("n", 1), event(McpListenNotificationsTestCase.next(reader)).get("data"));
+    }
+
     /** An event too large for a message is reported on the stream, which goes on. */
     @Test
     void anOversizeEventIsSkippedOnAStream() throws Exception {

@@ -158,7 +158,7 @@ final class McpEventStream {
             boolean skipped = queue(first, cursor, notBefore);
             truncated = first.truncated() || skipped;
             more = first.hasMore();
-            start = truncated ? first.gapCursor() : cursor;
+            start = truncated ? McpEventsRuntime.freshCursor(first, cursor, notBefore) : cursor;
         }
         cursor = first.cursor();
         send("notifications/events/active", active(start, truncated));
