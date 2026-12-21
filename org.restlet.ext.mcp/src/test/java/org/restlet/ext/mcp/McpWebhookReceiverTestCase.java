@@ -28,6 +28,7 @@ import org.restlet.Response;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
+import org.restlet.ext.crypto.DigestUtils;
 import org.restlet.ext.crypto.StandardWebhooks;
 import org.restlet.ext.mcp.internal.McpWebhookSignature;
 import org.restlet.representation.StringRepresentation;
@@ -260,6 +261,27 @@ class McpWebhookReceiverTestCase {
         altered.setEntity(new StringRepresentation(body + " ", MediaType.APPLICATION_JSON));
         assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, handle(receiver, altered).getStatus());
         assertEquals(3, received.size());
+    }
+
+    /**
+     * A message with an empty {@code webhook-id}, which Standard Webhooks doesn't sign, is refused
+     * even when its HMAC is right.
+     */
+    @Test
+    void refusesAnEmptyWebhookId() {
+        McpWebhookReceiver receiver = receiver();
+        String body = "{\"name\":\"order.created\"}";
+        long timestamp = NOW.getEpochSecond();
+        byte[] hmac =
+                DigestUtils.toHMacSha256(
+                        ("." + timestamp + "." + body).getBytes(StandardCharsets.UTF_8),
+                        StandardWebhooks.decodeSecret(SECRET));
+        Request request = signed(SECRET, NOW, body);
+        request.getHeaders().set("webhook-id", "");
+        request.getHeaders()
+                .set("webhook-signature", "v1," + Base64.getEncoder().encodeToString(hmac));
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, handle(receiver, request).getStatus());
+        assertTrue(received.isEmpty());
     }
 
     private McpWebhookReceiver receiver() {

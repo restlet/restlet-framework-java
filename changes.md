@@ -238,7 +238,10 @@ Changes log
         - The MCP extension now depends on the Crypto extension, whose `StandardWebhooks` signs the
           MCP Events webhook deliveries and checks the signatures that `McpWebhookReceiver`
           receives, in place of an HMAC of its own. The headers, signatures and secrets are
-          unchanged (#1894).
+          unchanged, but the receiver now refuses (401) a message with an empty `webhook-id`,
+          which Standard Webhooks doesn't sign. The authenticator helpers of the Crypto extension
+          (HTTP Digest, AWS, Azure Shared Key) are now on the class path of MCP applications too
+          (#1894).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements
