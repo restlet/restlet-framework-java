@@ -318,7 +318,7 @@ public final class McpEventsClient {
                                 return Flux.empty();
                             }
                             if (message instanceof JsonRpc.JSONRPCNotification notification) {
-                                McpEventNotice notice = notice(notification);
+                                McpEventNotice notice = notice(notification, state);
                                 if (notice == null) {
                                     return Flux.empty();
                                 }
@@ -383,17 +383,13 @@ public final class McpEventsClient {
                 // Ends the stream, as stream() takes until it.
             }
             case McpEventNotice.Failure failure -> {
-                // The stream goes on, past an event that can't be read.
-                if (failure.error().error().data() instanceof Map<?, ?> data
-                        && data.get(CURSOR) instanceof String cursor) {
-                    state.cursor = cursor;
-                }
+                // The stream goes on; past an event that can't be read, eventNotice moved it.
             }
         }
     }
 
     /** A notification of the stream, or null for another. */
-    private McpEventNotice notice(JsonRpc.JSONRPCNotification notification) {
+    private McpEventNotice notice(JsonRpc.JSONRPCNotification notification, Resume state) {
         Map<String, Object> params =
                 notification.params() == null
                         ? Map.of()
@@ -404,7 +400,7 @@ public final class McpEventsClient {
                             (String) params.get(CURSOR),
                             Boolean.TRUE.equals(params.get("truncated")),
                             params.get("heartbeatMs") instanceof Number ms ? ms.longValue() : 0);
-            case "notifications/events/event" -> eventNotice(params);
+            case "notifications/events/event" -> eventNotice(params, state);
             case "notifications/events/heartbeat" ->
                     new McpEventNotice.Heartbeat((String) params.get(CURSOR));
             case "notifications/events/error" -> new McpEventNotice.Failure(error(params));
@@ -426,18 +422,18 @@ public final class McpEventsClient {
      * An event notice, or a failure for an event that can't be read, which still moves the stream's
      * cursor past it, so that it isn't replayed again and again.
      */
-    private static McpEventNotice eventNotice(Map<String, Object> params) {
+    private static McpEventNotice eventNotice(Map<String, Object> params, Resume state) {
         McpEvent event = event(params);
         if (event != null && params.get(NAME) instanceof String name) {
             return new McpEventNotice.Event(name, event);
         }
+        if (params.get(CURSOR) instanceof String cursor) {
+            state.cursor = cursor;
+        }
         return new McpEventNotice.Failure(
                 new McpException(
                         McpSchema.ErrorCodes.INTERNAL_ERROR,
-                        "Skipped an event that can't be read",
-                        params.get(CURSOR) instanceof String cursor
-                                ? Map.of(CURSOR, cursor)
-                                : null));
+                        "Skipped an event that can't be read"));
     }
 
     /** An event, or null when the envelope isn't one. */
