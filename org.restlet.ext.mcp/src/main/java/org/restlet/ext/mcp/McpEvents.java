@@ -186,7 +186,7 @@ public final class McpEvents {
      * @return True if it was there.
      */
     public boolean remove(String name) {
-        boolean removed = types.removeIf(type -> type.name().equals(name));
+        boolean removed = removeVersioned(name);
         if (removed) {
             buffer.clear(name);
             terminate(name, null, McpEventErrors.eventRemoved());
@@ -195,11 +195,14 @@ public final class McpEvents {
         return removed;
     }
 
-    /** A type as read with its generation, which each {@link #replace} of its name moves on. */
+    /**
+     * A type as read with its generation, which each {@link #replace} or {@link #remove} of its
+     * name moves on.
+     */
     record Versioned(McpEventType type, long generation) {}
 
-    /** The last replacement of a name. */
-    private record Replacement(long generation, String feature) {}
+    /** The last replacement or removal of a name, with the error ending what it missed. */
+    private record Replacement(long generation, McpException error) {}
 
     /** The last replacement of each replaced name, guarded by this. */
     private final Map<String, Replacement> replacements = new java.util.HashMap<>();
@@ -218,16 +221,25 @@ public final class McpEvents {
      */
     synchronized McpException replacedSince(String name, long generation) {
         Replacement last = replacements.get(name);
-        return last != null && last.generation() != generation
-                ? McpEventErrors.schemaChanged(last.feature())
-                : null;
+        return last != null && last.generation() != generation ? last.error() : null;
     }
 
     private synchronized void swapReplacing(McpEventType type, String feature) {
         swap(type);
-        Replacement last = replacements.get(type.name());
-        replacements.put(
-                type.name(), new Replacement(last == null ? 1 : last.generation() + 1, feature));
+        nextGeneration(type.name(), McpEventErrors.schemaChanged(feature));
+    }
+
+    private synchronized boolean removeVersioned(String name) {
+        boolean removed = types.removeIf(type -> type.name().equals(name));
+        if (removed) {
+            nextGeneration(name, McpEventErrors.eventRemoved());
+        }
+        return removed;
+    }
+
+    private void nextGeneration(String name, McpException error) {
+        Replacement last = replacements.get(name);
+        replacements.put(name, new Replacement(last == null ? 1 : last.generation() + 1, error));
     }
 
     private synchronized McpEventType swap(McpEventType type) {

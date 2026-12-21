@@ -177,7 +177,10 @@ final class McpEventsRuntime {
     }
 
     void stop() {
-        stopped = true;
+        synchronized (reservations) {
+            // Ordered with run(): a stream either is closed here, or never starts.
+            stopped = true;
+        }
         for (McpEventStream stream : streams) {
             stream.close();
         }
@@ -528,7 +531,7 @@ final class McpEventsRuntime {
                         // Read before the stream opens, so that a failure is the request's error.
                         first = check(type, arguments, cursor, PAGE, context);
                     } catch (RuntimeException e) {
-                        reservations.remove(slot);
+                        release(slot);
                         throw e;
                     }
                     long max = settings.heartbeat().toMillis();
@@ -587,6 +590,12 @@ final class McpEventsRuntime {
             Object slot = new Object();
             reservations.put(slot, System.nanoTime());
             return slot;
+        }
+    }
+
+    private void release(Object slot) {
+        synchronized (reservations) {
+            reservations.remove(slot);
         }
     }
 

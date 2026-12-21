@@ -723,6 +723,53 @@ class McpEventsTestCase {
         assertEquals("schema_changed", ((Map<?, ?>) error.get("data")).get("reason"));
     }
 
+    /** A remove and put back while a stream is opening ends that stream too. */
+    @Test
+    void aRemoveWhileOpeningEndsTheStream() throws Exception {
+        McpServerAdapter adapter = adapter();
+        McpEventBuffer buffer = new McpEventBuffer();
+        java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        AtomicBoolean first = new AtomicBoolean(true);
+        adapter.getEvents()
+                .setSource(
+                        (type, args, cursor, limit, ctx) ->
+                                Mono.fromCallable(
+                                                () -> {
+                                                    if (first.getAndSet(false)) {
+                                                        reading.countDown();
+                                                        release.await(
+                                                                10,
+                                                                java.util.concurrent.TimeUnit
+                                                                        .SECONDS);
+                                                    }
+                                                    return true;
+                                                })
+                                        .then(buffer.check(type, args, cursor, limit, ctx)));
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        var opening =
+                java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> call(adapter, "events/stream", Map.of("name", ORDERS), ORDERS),
+                        task -> Thread.ofVirtual().start(task));
+        assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        adapter.getEvents().remove(ORDERS);
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders", REGION, null, null));
+        release.countDown();
+
+        EventStreamReader reader =
+                McpListenNotificationsTestCase.reader(
+                        opening.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(
+                "notifications/events/active",
+                McpListenNotificationsTestCase.next(reader).get("method"));
+        Map<String, Object> terminated = McpListenNotificationsTestCase.next(reader);
+        assertEquals("notifications/events/terminated", terminated.get("method"));
+        Map<?, ?> error = (Map<?, ?>) ((Map<?, ?>) terminated.get("params")).get("error");
+        assertEquals(McpEventErrors.NOT_FOUND, ((Number) error.get("code")).intValue());
+    }
+
     /** Types added at run time are announced on subscriptions/listen. */
     @Test
     void listChangedIsAnnouncedOnListen() throws Exception {
