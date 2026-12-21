@@ -124,6 +124,10 @@ final class McpEventsRuntime {
             Executors.newSingleThreadScheduledExecutor(
                     Thread.ofPlatform().daemon().name("restlet-mcp-events-timer").factory());
     private final Set<McpEventStream> streams = ConcurrentHashMap.newKeySet();
+
+    /** The stream slots reserved by requests not yet streaming, with when, guarded by itself. */
+    private final Map<Object, Long> reservations = new java.util.HashMap<>();
+
     private final Map<String, McpWebhookPump> pumps = new ConcurrentHashMap<>();
     private final Map<String, Status> statuses = new ConcurrentHashMap<>();
     private final Map<String, McpEventSubscription> tombstones = new ConcurrentHashMap<>();
@@ -329,7 +333,10 @@ final class McpEventsRuntime {
     }
 
     private McpEventType knownType(String name, McpEventMode mode) {
-        McpEventType type = type(name);
+        return knownType(type(name), name, mode);
+    }
+
+    private static McpEventType knownType(McpEventType type, String name, McpEventMode mode) {
         if (type == null) {
             throw McpEventErrors.unknownEvent(name);
         }
@@ -503,7 +510,8 @@ final class McpEventsRuntime {
         return Mono.fromCallable(
                 () -> {
                     String name = name(params);
-                    McpEventType type = knownType(name, McpEventMode.PUSH);
+                    McpEvents.Versioned versioned = events.versioned(name);
+                    McpEventType type = knownType(versioned.type(), name, McpEventMode.PUSH);
                     Map<String, Object> arguments = arguments(params, type);
                     String cursor = cursor(params);
                     Long maxAgeMs = count(params, "maxAgeMs");
@@ -514,11 +522,15 @@ final class McpEventsRuntime {
                     McpEventContext context =
                             authorize(
                                     type, arguments, McpEventMode.PUSH, principal, floor, request);
-                    if (streams.size() >= settings.maxStreams()) {
-                        throw McpEventErrors.resourceExhausted("streams", settings.maxStreams());
+                    Object slot = reserve();
+                    McpEventPage first;
+                    try {
+                        // Read before the stream opens, so that a failure is the request's error.
+                        first = check(type, arguments, cursor, PAGE, context);
+                    } catch (RuntimeException e) {
+                        reservations.remove(slot);
+                        throw e;
                     }
-                    // Read before the stream opens, so that a failure is the request's error.
-                    McpEventPage first = check(type, arguments, cursor, PAGE, context);
                     long max = settings.heartbeat().toMillis();
                     long heartbeat =
                             suggested == null
@@ -553,19 +565,55 @@ final class McpEventsRuntime {
                                                                                         .toMillis(),
                                                                                 first);
                                                                 sink.onDispose(stream::cancel);
-                                                                run(stream, sink);
+                                                                run(
+                                                                        stream,
+                                                                        sink,
+                                                                        slot,
+                                                                        versioned.generation());
                                                             })));
                 });
     }
 
-    /** Runs a stream on its own virtual thread, ending the response with its result. */
-    private void run(
-            McpEventStream stream, reactor.core.publisher.MonoSink<McpSchema.Result> sink) {
-        if (stopped) {
-            sink.success(McpJsonResult.complete(Map.of()));
-            return;
+    /**
+     * Reserves one of the {@code maxStreams} slots for a stream about to open.
+     *
+     * @return The reservation, released once the stream runs, fails to open, or never opens.
+     */
+    private Object reserve() {
+        synchronized (reservations) {
+            if (streams.size() + reservations.size() >= settings.maxStreams()) {
+                throw McpEventErrors.resourceExhausted("streams", settings.maxStreams());
+            }
+            Object slot = new Object();
+            reservations.put(slot, System.nanoTime());
+            return slot;
         }
-        streams.add(stream);
+    }
+
+    /**
+     * Runs a stream on its own virtual thread, ending the response with its result.
+     *
+     * @param slot The stream's reservation.
+     * @param generation The generation of its type when it was asked for.
+     */
+    private void run(
+            McpEventStream stream,
+            reactor.core.publisher.MonoSink<McpSchema.Result> sink,
+            Object slot,
+            long generation) {
+        synchronized (reservations) {
+            reservations.remove(slot);
+            if (stopped) {
+                sink.success(McpJsonResult.complete(Map.of()));
+                return;
+            }
+            streams.add(stream);
+        }
+        // A replace since the request missed this stream: it ends as the others did.
+        McpException replaced = events.replacedSince(stream.name(), generation);
+        if (replaced != null) {
+            stream.terminate(replaced);
+        }
         Thread.ofVirtual()
                 .name("restlet-mcp-event-stream")
                 .start(
@@ -598,7 +646,8 @@ final class McpEventsRuntime {
                     "Webhook subscriptions need an authenticated principal");
         }
         String name = name(params);
-        McpEventType type = knownType(name, McpEventMode.WEBHOOK);
+        McpEvents.Versioned versioned = events.versioned(name);
+        McpEventType type = knownType(versioned.type(), name, McpEventMode.WEBHOOK);
         if (!(params.get("delivery") instanceof Map<?, ?> delivery)) {
             throw McpException.invalidParams("delivery is required");
         }
@@ -672,7 +721,13 @@ final class McpEventsRuntime {
                     "cursor",
                     cursor == null ? start.cursor() : truncated ? start.gapCursor() : cursor);
             result.put("truncated", truncated);
-            pump.wake();
+            McpException replaced = events.replacedSince(name, versioned.generation());
+            if (replaced != null) {
+                // A replace since the request missed this subscription: it ends as the others did.
+                terminateSubscription(id, replaced);
+            } else {
+                pump.wake();
+            }
             return McpJsonResult.complete(result);
         }
     }
@@ -1133,6 +1188,11 @@ final class McpEventsRuntime {
         try {
             Instant now = now();
             verified.values().removeIf(at -> !now.isBefore(at.plus(VERIFIED_FOR)));
+            long stale = System.nanoTime() - readTimeout.toNanos() - TimeUnit.MINUTES.toNanos(1);
+            synchronized (reservations) {
+                // A response never subscribed to: its stream never opens.
+                reservations.values().removeIf(at -> at - stale < 0);
+            }
             for (String host : List.copyOf(challenges.keySet())) {
                 challenges.computeIfPresent(
                         host,

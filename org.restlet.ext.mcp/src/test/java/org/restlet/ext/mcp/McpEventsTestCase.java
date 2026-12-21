@@ -633,6 +633,96 @@ class McpEventsTestCase {
         assertEquals("streams", errorData(refused).get("limit"));
     }
 
+    /** A burst of streams, slow to open, gets no more than the limit. */
+    @Test
+    void aBurstOfStreamsIsLimited() throws Exception {
+        McpServerAdapter adapter = adapter();
+        McpEventBuffer buffer = new McpEventBuffer();
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        adapter.getEvents()
+                .setSource(
+                        (type, args, cursor, limit, ctx) ->
+                                Mono.fromCallable(
+                                                () ->
+                                                        release.await(
+                                                                10,
+                                                                java.util.concurrent.TimeUnit
+                                                                        .SECONDS))
+                                        .then(buffer.check(type, args, cursor, limit, ctx)));
+        adapter.getEvents().setMaxStreams(2);
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        List<java.util.concurrent.CompletableFuture<Response>> calls = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            calls.add(
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> call(adapter, "events/stream", Map.of("name", ORDERS), ORDERS),
+                            task -> Thread.ofVirtual().start(task)));
+        }
+        Thread.sleep(300);
+        release.countDown();
+        int refused = 0;
+        int opened = 0;
+        for (var call : calls) {
+            Response response = call.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            if (MediaType.TEXT_EVENT_STREAM.equals(response.getEntity().getMediaType())) {
+                opened++;
+            } else {
+                assertEquals(McpEventErrors.RESOURCE_EXHAUSTED, code(response));
+                refused++;
+            }
+        }
+        assertEquals(2, opened);
+        assertEquals(3, refused);
+    }
+
+    /** A replace while a stream is opening ends that stream too. */
+    @Test
+    void aReplaceWhileOpeningEndsTheStream() throws Exception {
+        McpServerAdapter adapter = adapter();
+        McpEventBuffer buffer = new McpEventBuffer();
+        java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        AtomicBoolean first = new AtomicBoolean(true);
+        adapter.getEvents()
+                .setSource(
+                        (type, args, cursor, limit, ctx) ->
+                                Mono.fromCallable(
+                                                () -> {
+                                                    if (first.getAndSet(false)) {
+                                                        reading.countDown();
+                                                        release.await(
+                                                                10,
+                                                                java.util.concurrent.TimeUnit
+                                                                        .SECONDS);
+                                                    }
+                                                    return true;
+                                                })
+                                        .then(buffer.check(type, args, cursor, limit, ctx)));
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        var opening =
+                java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> call(adapter, "events/stream", Map.of("name", ORDERS), ORDERS),
+                        task -> Thread.ofVirtual().start(task));
+        assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        adapter.getEvents().replace(McpEventType.of(ORDERS, "New orders", REGION, null, null));
+        release.countDown();
+
+        EventStreamReader reader =
+                McpListenNotificationsTestCase.reader(
+                        opening.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(
+                "notifications/events/active",
+                McpListenNotificationsTestCase.next(reader).get("method"));
+        Map<String, Object> terminated = McpListenNotificationsTestCase.next(reader);
+        assertEquals("notifications/events/terminated", terminated.get("method"));
+        Map<?, ?> error = (Map<?, ?>) ((Map<?, ?>) terminated.get("params")).get("error");
+        assertEquals("schema_changed", ((Map<?, ?>) error.get("data")).get("reason"));
+    }
+
     /** Types added at run time are announced on subscriptions/listen. */
     @Test
     void listChangedIsAnnouncedOnListen() throws Exception {

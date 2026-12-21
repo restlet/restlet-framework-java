@@ -171,9 +171,9 @@ public final class McpEvents {
         if (previous == null) {
             throw new IllegalArgumentException("No MCP event type " + type.name());
         }
-        swap(type);
         String feature =
                 previous.inputSchema().equals(type.inputSchema()) ? "payloadSchema" : "inputSchema";
+        swapReplacing(type, feature);
         buffer.clear(type.name());
         terminate(type.name(), null, McpEventErrors.schemaChanged(feature));
         listChanged();
@@ -193,6 +193,41 @@ public final class McpEvents {
             listChanged();
         }
         return removed;
+    }
+
+    /** A type as read with its generation, which each {@link #replace} of its name moves on. */
+    record Versioned(McpEventType type, long generation) {}
+
+    /** The last replacement of a name. */
+    private record Replacement(long generation, String feature) {}
+
+    /** The last replacement of each replaced name, guarded by this. */
+    private final Map<String, Replacement> replacements = new java.util.HashMap<>();
+
+    /** A type and its generation, read together. */
+    synchronized Versioned versioned(String name) {
+        Replacement last = replacements.get(name);
+        return new Versioned(getType(name).orElse(null), last == null ? 0 : last.generation());
+    }
+
+    /**
+     * The error ending a subscription made at a generation of its type, if the type was replaced
+     * since.
+     *
+     * @return The {@code schema_changed} error, or null.
+     */
+    synchronized McpException replacedSince(String name, long generation) {
+        Replacement last = replacements.get(name);
+        return last != null && last.generation() != generation
+                ? McpEventErrors.schemaChanged(last.feature())
+                : null;
+    }
+
+    private synchronized void swapReplacing(McpEventType type, String feature) {
+        swap(type);
+        Replacement last = replacements.get(type.name());
+        replacements.put(
+                type.name(), new Replacement(last == null ? 1 : last.generation() + 1, feature));
     }
 
     private synchronized McpEventType swap(McpEventType type) {
