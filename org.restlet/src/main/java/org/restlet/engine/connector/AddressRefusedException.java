@@ -29,33 +29,16 @@ public class AddressRefusedException extends ConnectException {
     /**
      * Constructor.
      *
+     * <p>The message names the host but not the refused address, so that a caller passing it on,
+     * such as to the subscriber that supplied a webhook URL, doesn't tell which internal address a
+     * name resolves to; {@link #getAddress()} gives it.
+     *
      * @param host The host name, as requested.
      * @param address The refused address.
      */
     public AddressRefusedException(String host, InetSocketAddress address) {
-        super(
-                "The address "
-                        + format(address)
-                        + " of "
-                        + host
-                        + " is refused by the address filter of the client");
+        super("The address of " + host + " is refused by the address filter of the client");
         this.address = address;
-    }
-
-    /**
-     * Formats an address without its host name.
-     *
-     * @param address The address.
-     * @return The formatted address.
-     */
-    private static String format(InetSocketAddress address) {
-        if ((address == null) || address.isUnresolved()) {
-            return String.valueOf(address);
-        }
-        String ip = address.getAddress().getHostAddress();
-        return (ip.indexOf(':') >= 0)
-                ? "[" + ip + "]:" + address.getPort()
-                : ip + ":" + address.getPort();
     }
 
     /**

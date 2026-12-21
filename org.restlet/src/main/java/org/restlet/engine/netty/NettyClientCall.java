@@ -287,6 +287,15 @@ class NettyClientCall {
     }
 
     /**
+     * Indicates whether the call has a deadline.
+     *
+     * @return True if the call has a deadline.
+     */
+    boolean hasDeadline() {
+        return this.deadline != 0;
+    }
+
+    /**
      * Indicates whether the deadline of the call has passed.
      *
      * @return True if the call has a deadline that has passed.
@@ -301,7 +310,7 @@ class NettyClientCall {
      *
      * @return The failure.
      */
-    private SocketTimeoutException newDeadlineException() {
+    SocketTimeoutException newDeadlineException() {
         return new SocketTimeoutException(
                 "The request timeout of " + helper.getRequestTimeout() + " ms elapsed");
     }
@@ -739,7 +748,11 @@ class NettyClientCall {
     private Status handleConnectFailure(ConnectException cause) {
         currentRequest.notifyDisconnect(cause);
         completeEntityRelease();
-        helper.logFailure("Unable to connect to the remote HTTP server", cause);
+        helper.logFailure(
+                (cause instanceof AddressRefusedException refused)
+                        ? "The address filter refused " + refused.getAddress()
+                        : "Unable to connect to the remote HTTP server",
+                cause);
         abort();
         if (cause instanceof AddressRefusedException) {
             // Described by the refusal, not by the generic description of the status.

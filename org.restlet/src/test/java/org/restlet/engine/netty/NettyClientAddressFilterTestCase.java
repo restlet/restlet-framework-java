@@ -372,15 +372,16 @@ class NettyClientAddressFilterTestCase {
     void invalidConfiguration_failsTheStart() {
         Client bogus = new Client(new Context(), Protocol.HTTP);
         bogus.getContext().getParameters().add("addressFilter", "private");
-        assertThrows(IllegalArgumentException.class, () -> new HttpClientHelper(bogus).start());
+        HttpClientHelper bogusHelper = new HttpClientHelper(bogus);
+        assertThrows(IllegalArgumentException.class, bogusHelper::start);
 
         Client notAPredicate = new Client(new Context(), Protocol.HTTP);
         notAPredicate
                 .getContext()
                 .getAttributes()
                 .put(AddressFilters.ATTRIBUTE, "globallyReachable");
-        assertThrows(
-                IllegalArgumentException.class, () -> new HttpClientHelper(notAPredicate).start());
+        HttpClientHelper notAPredicateHelper = new HttpClientHelper(notAPredicate);
+        assertThrows(IllegalArgumentException.class, notAPredicateHelper::start);
     }
 
     @Test

@@ -183,8 +183,10 @@ Changes log
           the addresses that a `NettyClientTransport` route resolves. Through an HTTP or SOCKS
           proxy, including HTTP/3 through CONNECT-UDP, the client resolves the host name of the
           origin server itself and refuses the request if any of its addresses is refused, or if
-          it can't be resolved, before reaching the proxy, which is trusted to connect to the
-          same addresses. A refused address fails the call at once with a 1000 (connection error)
+          it can't be resolved, before reaching the proxy. Behind a proxy, this check is only
+          best-effort: the proxy resolves the name again, so a name answering another address to
+          the proxy (DNS rebinding) gets around it, and the proxy must enforce the egress rules
+          itself. A refused address fails the call at once with a 1000 (connection error)
           status holding an `AddressRefusedException`. The new `requestTimeout` parameter (0, no
           limit, by default) bounds a whole call, from the connection to the end of the response
           entity, redirects included, which the connect and idle timeouts did not bound for a

@@ -382,8 +382,9 @@ public class StandardWebhooks {
         String id = message.getHeaders().getFirstValue(HEADER_ID, true);
         String timestamp = message.getHeaders().getFirstValue(HEADER_TIMESTAMP, true);
         String signatures = message.getHeaders().getFirstValue(HEADER_SIGNATURE, true);
-        // A message without the headers is refused before its entity is read.
+        // A message without the headers, or out of time, is refused before its entity is read.
         checkHeaders(id, timestamp, signatures);
+        checkTimestamp(timestamp);
         verify(id, timestamp, signatures, bufferEntity(message, maxSize));
     }
 
@@ -435,10 +436,11 @@ public class StandardWebhooks {
         long seconds = Long.parseLong(timestamp);
         long now = getClock().instant().getEpochSecond();
         long toleranceSeconds = getTolerance().toSeconds();
-        if (seconds < now - toleranceSeconds) {
+        // Both have at most 18 digits, so their difference can't overflow, whatever the tolerance.
+        if (now - seconds > toleranceSeconds) {
             throw new WebhookVerificationException("Message timestamp too old");
         }
-        if (seconds > now + toleranceSeconds) {
+        if (seconds - now > toleranceSeconds) {
             throw new WebhookVerificationException("Message timestamp too new");
         }
     }

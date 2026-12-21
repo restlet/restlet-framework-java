@@ -88,13 +88,20 @@ public final class AddressFilters {
         new Ipv6Range(bytes(0xff), 8), // ff00::/8 multicast
     };
 
-    /**
-     * An IPv6 range.
-     *
-     * @param start The 16 bytes of its first address.
-     * @param prefix Its prefix length.
-     */
-    private record Ipv6Range(byte[] start, int prefix) {}
+    /** An IPv6 range: its first address and its prefix length. */
+    private static final class Ipv6Range {
+
+        /** The 16 bytes of the first address. */
+        private final byte[] start;
+
+        /** The prefix length. */
+        private final int prefix;
+
+        Ipv6Range(byte[] start, int prefix) {
+            this.start = start;
+            this.prefix = prefix;
+        }
+    }
 
     /**
      * Returns a byte array of up to 16 bytes, padded with zeros.
@@ -216,7 +223,7 @@ public final class AddressFilters {
         }
 
         for (Ipv6Range range : IPV6_RANGES) {
-            if (inRange(bytes, range.start(), range.prefix())) {
+            if (inRange(bytes, range.start, range.prefix)) {
                 return false;
             }
         }

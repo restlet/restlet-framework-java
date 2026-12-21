@@ -163,9 +163,8 @@ class NettyClientRequestTimeoutTestCase {
         Response response = client.handle(new Request(Method.GET, uri("/trickle")));
         assertEquals(Status.SUCCESS_OK, response.getStatus());
 
-        IOException failure =
-                assertThrows(
-                        IOException.class, () -> response.getEntity().getStream().readAllBytes());
+        java.io.InputStream body = response.getEntity().getStream();
+        IOException failure = assertThrows(IOException.class, body::readAllBytes);
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         assertTrue(elapsed >= 750, "Not before the timeout: " + elapsed);
         assertTrue(elapsed < 5800, "Promptly after the timeout: " + elapsed);

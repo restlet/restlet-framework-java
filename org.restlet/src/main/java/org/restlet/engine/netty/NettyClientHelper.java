@@ -115,8 +115,10 @@ import org.restlet.representation.Representation;
  * resolving elsewhere later (DNS rebinding) can't get around it. Through an HTTP or SOCKS proxy,
  * including HTTP/3 through CONNECT-UDP, the proxy resolves the host name of the origin server: the
  * client resolves it too, and refuses the request if any of its addresses is refused or if it
- * can't be resolved, but the proxy is trusted to connect to the same addresses (the proxy itself
- * is not checked). Over a {@link NettyClientTransport} route, the addresses that the route
+ * can't be resolved (the proxy itself is not checked). This check is only best-effort: the proxy
+ * resolves the name again, also for each request sent on a pooled forward proxy connection, so a
+ * name answering another address to the proxy (DNS rebinding) gets around it, and the proxy must
+ * enforce the egress rules itself. Over a {@link NettyClientTransport} route, the addresses that the route
  * resolves to IP addresses are checked, while the names that it resolves itself, such as those of
  * an overlay network, are not. A refused address fails the call at once with a
  * {@link Status#CONNECTOR_ERROR_CONNECTION} status holding an {@link AddressRefusedException},
@@ -698,7 +700,7 @@ public abstract class NettyClientHelper extends ClientHelper {
         if (getTransportMode() == TransportMode.HTTP1_1) {
             channel = connect(pool, call);
         } else {
-            pool.connectLock.lock();
+            lock(pool.connectLock, call);
             try {
                 channel = openPooledStream(pool.http2, call);
                 if (channel != null) {
@@ -856,7 +858,7 @@ public abstract class NettyClientHelper extends ClientHelper {
             throws IOException {
         while (true) {
             ReentrantLock lock = http3Locks.computeIfAbsent(key, k -> new ReentrantLock());
-            lock.lock();
+            lock(lock, call);
             try {
                 if (http3Locks.get(key) != lock) {
                     // Forgotten while this call waited for it.
@@ -1168,6 +1170,8 @@ public abstract class NettyClientHelper extends ClientHelper {
 
         boolean acquired = true;
         try {
+            // What the wait for a permit left of the deadline.
+            timeout = call.timeout(getConnectTimeout());
             final SslContext ssl = pool.secure ? getSslContext() : null;
             // A transport route (e.g. an overlay network) replaces TCP and the proxies.
             final NettyClientTransport.Route route = pool.route;
@@ -1793,6 +1797,30 @@ public abstract class NettyClientHelper extends ClientHelper {
             if (!AddressFilters.test(filter, socketAddress)) {
                 throw new AddressRefusedException(host, socketAddress);
             }
+        }
+    }
+
+    /**
+     * Takes a lock serializing the opening of connections, waiting no longer than the deadline of a
+     * call, if it has one.
+     *
+     * @param lock The lock.
+     * @param call The call.
+     * @throws IOException If the deadline passed or the wait was interrupted.
+     */
+    private static void lock(ReentrantLock lock, NettyClientCall call) throws IOException {
+        if (!call.hasDeadline()) {
+            lock.lock();
+            return;
+        }
+
+        try {
+            if (!lock.tryLock(call.timeout(0), TimeUnit.MILLISECONDS)) {
+                throw call.newDeadlineException();
+            }
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted while waiting for a connection");
         }
     }
 

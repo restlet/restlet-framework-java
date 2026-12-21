@@ -159,7 +159,7 @@ class StandardWebhooksFilterTestCase {
     void constructorWithoutNext() {
         StandardWebhooksFilter alone = new StandardWebhooksFilter(new Context(), webhooks);
         assertEquals(StandardWebhooksFilter.DEFAULT_MAX_ENTITY_SIZE, alone.getMaxEntitySize());
-        assertThrows(
-                NullPointerException.class, () -> new StandardWebhooksFilter(new Context(), null));
+        Context context = new Context();
+        assertThrows(NullPointerException.class, () -> new StandardWebhooksFilter(context, null));
     }
 }

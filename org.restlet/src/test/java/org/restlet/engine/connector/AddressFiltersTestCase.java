@@ -170,20 +170,12 @@ class AddressFiltersTestCase {
     }
 
     @Test
-    void refusal_describesTheAddress() throws Exception {
-        AddressRefusedException e =
-                new AddressRefusedException(
-                        "localhost", new InetSocketAddress(InetAddress.getByName("::1"), 8080));
+    void refusal_namesTheHostButNotTheAddress() throws Exception {
+        InetSocketAddress refused = new InetSocketAddress(InetAddress.getByName("10.1.2.3"), 8080);
+        AddressRefusedException e = new AddressRefusedException("internal.example", refused);
         assertEquals(
-                "The address [0:0:0:0:0:0:0:1]:8080 of localhost is refused by the address filter"
-                        + " of the client",
+                "The address of internal.example is refused by the address filter of the client",
                 e.getMessage());
-        assertEquals(8080, e.getAddress().getPort());
-        assertTrue(
-                new AddressRefusedException(
-                                "example",
-                                new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 80))
-                        .getMessage()
-                        .startsWith("The address 127.0.0.1:80 of example is refused"));
+        assertSame(refused, e.getAddress());
     }
 }

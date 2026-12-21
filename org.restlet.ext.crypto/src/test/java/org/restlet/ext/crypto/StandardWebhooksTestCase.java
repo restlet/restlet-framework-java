@@ -11,6 +11,7 @@ package org.restlet.ext.crypto;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -201,9 +202,8 @@ class StandardWebhooksTestCase {
         assertDoesNotThrow(
                 () -> webhooks.verify(MSG_ID, Long.toString(TIMESTAMP), SIGNATURE, PAYLOAD));
         assertThrows(IllegalArgumentException.class, () -> webhooks.setTolerance(null));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> webhooks.setTolerance(Duration.ofSeconds(-1)));
+        Duration negative = Duration.ofSeconds(-1);
+        assertThrows(IllegalArgumentException.class, () -> webhooks.setTolerance(negative));
     }
 
     @Test
@@ -341,14 +341,39 @@ class StandardWebhooksTestCase {
     }
 
     @Test
-    void verify_messageWithoutHeaders_doesNotReadTheEntity() throws Exception {
+    void verify_messageWithoutHeaders_doesNotReadTheEntity() {
         Request request = new Request(Method.POST, "https://example.com/hook");
         InputRepresentation entity =
                 new InputRepresentation(new java.io.ByteArrayInputStream(PAYLOAD));
         request.setEntity(entity);
         assertThrows(
                 WebhookVerificationException.class, () -> at(TIMESTAMP, SECRET).verify(request));
-        assertTrue(request.getEntity() == entity);
+        assertSame(entity, request.getEntity());
         assertTrue(entity.isAvailable());
+    }
+
+    @Test
+    void verify_messageOutOfTime_doesNotReadTheEntity() {
+        Request request = new Request(Method.POST, "https://example.com/hook");
+        InputRepresentation entity =
+                new InputRepresentation(new java.io.ByteArrayInputStream(PAYLOAD));
+        request.setEntity(entity);
+        request.getHeaders().add("webhook-id", MSG_ID);
+        request.getHeaders().add("webhook-timestamp", Long.toString(TIMESTAMP));
+        request.getHeaders().add("webhook-signature", SIGNATURE);
+        assertThrows(
+                WebhookVerificationException.class,
+                () -> at(TIMESTAMP + 3600, SECRET).verify(request));
+        assertSame(entity, request.getEntity());
+    }
+
+    @Test
+    void verify_withAnUnboundedTolerance_acceptsAnyTimestamp() {
+        StandardWebhooks webhooks = at(TIMESTAMP, SECRET);
+        webhooks.setTolerance(Duration.ofSeconds(Long.MAX_VALUE));
+        String signature = webhooks.sign(MSG_ID, 999_999_999_999L, PAYLOAD);
+        assertDoesNotThrow(() -> webhooks.verify(MSG_ID, "999999999999", signature, PAYLOAD));
+        assertDoesNotThrow(
+                () -> webhooks.verify(MSG_ID, Long.toString(TIMESTAMP), SIGNATURE, PAYLOAD));
     }
 }
