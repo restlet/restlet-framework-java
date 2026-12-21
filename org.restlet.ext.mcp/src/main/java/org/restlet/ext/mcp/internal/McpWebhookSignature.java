@@ -10,7 +10,9 @@ package org.restlet.ext.mcp.internal;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.List;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
@@ -71,6 +73,42 @@ public final class McpWebhookSignature {
             header.append("v1,").append(sign(secret, webhookId, timestamp, body));
         }
         return header.toString();
+    }
+
+    /**
+     * The secret under which a {@code webhook-signature} header holds a {@code v1} signature of a
+     * message, compared in constant time.
+     *
+     * @param header The header value, or null.
+     * @param secrets The secrets to try, valid ones.
+     * @param webhookId The {@code webhook-id}.
+     * @param timestamp The {@code webhook-timestamp}, in seconds.
+     * @param body The raw body.
+     * @return The first secret that verifies, or null.
+     */
+    public static String match(
+            String header,
+            Collection<String> secrets,
+            String webhookId,
+            long timestamp,
+            byte[] body) {
+        if (header == null) {
+            return null;
+        }
+        String[] signatures = header.trim().split(" +");
+        for (String secret : secrets) {
+            byte[] expected =
+                    sign(secret, webhookId, timestamp, body).getBytes(StandardCharsets.US_ASCII);
+            for (String signature : signatures) {
+                if (signature.startsWith("v1,")
+                        && MessageDigest.isEqual(
+                                expected,
+                                signature.substring(3).getBytes(StandardCharsets.US_ASCII))) {
+                    return secret;
+                }
+            }
+        }
+        return null;
     }
 
     private static String sign(String secret, String webhookId, long timestamp, byte[] body) {

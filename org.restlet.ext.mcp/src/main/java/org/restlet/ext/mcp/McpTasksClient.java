@@ -453,7 +453,7 @@ public final class McpTasksClient {
      * An argument as a header value: a number in plain decimal notation, such as 10000000 rather
      * than 1.0E7, as the server expects; a string or boolean as is; else null.
      */
-    private static String headerValue(Object value) {
+    static String headerValue(Object value) {
         return switch (value) {
             case String text -> text;
             case Boolean flag -> flag.toString();
@@ -468,7 +468,7 @@ public final class McpTasksClient {
         };
     }
 
-    private static Object argument(Map<String, Object> arguments, List<String> path) {
+    static Object argument(Map<String, Object> arguments, List<String> path) {
         Object value = arguments;
         for (String step : path) {
             if (!(value instanceof Map<?, ?> map)) {

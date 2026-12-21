@@ -57,7 +57,10 @@ import java.util.logging.Logger;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
+import org.restlet.data.MediaType;
+import org.restlet.data.Status;
 import org.restlet.ext.websocket.WebSocketSession;
+import org.restlet.util.UnexpectedResponseException;
 
 /**
  * Netty implementation of the WebSocket client: one connection per session, HTTP/1.1 upgrade.
@@ -339,8 +342,14 @@ public final class NettyWebSocketConnector implements AutoCloseable {
             try {
                 handshaker.finishHandshake(channel, response);
             } catch (RuntimeException e) {
-                ready.tryFailure(
-                        new IOException("WebSocket handshake rejected: " + response.status(), e));
+                String type = response.headers().get("Content-Type");
+                UnexpectedResponseException rejected =
+                        new UnexpectedResponseException(
+                                "WebSocket handshake rejected: " + response.status(),
+                                Status.valueOf(response.status().code()),
+                                type == null ? null : MediaType.valueOf(type),
+                                e);
+                ready.tryFailure(rejected);
                 ctx.close();
                 return;
             }

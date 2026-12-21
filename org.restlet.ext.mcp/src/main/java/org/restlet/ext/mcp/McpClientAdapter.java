@@ -591,10 +591,14 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * The {@code 2026-07-28} clients over one transport: the SDK's and, over HTTP, the Tasks
-     * extension's.
+     * The {@code 2026-07-28} clients over one transport: the SDK's and, over HTTP, the Tasks and
+     * Events extensions'.
      */
-    private record Modern(McpAsyncClient client, McpTasksClient tasks, AutoCloseable transport) {
+    private record Modern(
+            McpAsyncClient client,
+            McpTasksClient tasks,
+            McpEventsClient events,
+            AutoCloseable transport) {
 
         /** Ends the exchanges in flight and listen streams. */
         void close() {
@@ -624,7 +628,7 @@ public final class McpClientAdapter implements AutoCloseable {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            return new Modern(modernBuilder(transport).build(), null, transport);
+            return new Modern(modernBuilder(transport).build(), null, null, transport);
         }
         if (!client.isStarted()
                 || client.getContext() == null
@@ -650,6 +654,7 @@ public final class McpClientAdapter implements AutoCloseable {
                 modernBuilder(transport).build(),
                 new McpTasksClient(
                         transport, jsonMapper, formElicitation, urlElicitation, maxInputRounds),
+                new McpEventsClient(transport, jsonMapper),
                 transport::close);
     }
 
@@ -720,6 +725,22 @@ public final class McpClientAdapter implements AutoCloseable {
                     "The MCP Tasks extension client supports HTTP only for now");
         }
         return tasks;
+    }
+
+    /**
+     * The client of the Events extension, once {@link McpProtocol#MODERN_VERSION} is the revision
+     * spoken, over HTTP only for now.
+     *
+     * @return The client.
+     * @throws UnsupportedOperationException Over stdio.
+     */
+    public synchronized McpEventsClient getEventsClient() {
+        McpEventsClient events = modern().events();
+        if (events == null) {
+            throw new UnsupportedOperationException(
+                    "The MCP Events extension client supports HTTP only for now");
+        }
+        return events;
     }
 
     private Modern modern() {

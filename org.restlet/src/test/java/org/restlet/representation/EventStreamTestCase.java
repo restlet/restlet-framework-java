@@ -21,6 +21,7 @@ import java.io.FilterReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
+import java.io.SequenceInputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -29,8 +30,16 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.Restlet;
 import org.restlet.data.MediaType;
+import org.restlet.data.Method;
 import org.restlet.data.ServerSentEvent;
+import org.restlet.data.Status;
+import org.restlet.util.ReconnectListener;
+import org.restlet.util.ReconnectPolicy;
+import org.restlet.util.UnexpectedResponseException;
 
 class EventStreamTestCase {
 
@@ -247,6 +256,213 @@ class EventStreamTestCase {
         assertThrows(IllegalArgumentException.class, () -> builder.id("bad\nid"));
         assertThrows(IllegalArgumentException.class, () -> builder.event("bad\nevent"));
         assertThrows(IllegalArgumentException.class, () -> builder.retry(-1L));
+    }
+
+    private static final ReconnectPolicy AT_ONCE =
+            ReconnectPolicy.DEFAULT.withInitialDelay(Duration.ZERO).withJitter(0);
+
+    @Test
+    void aPolicyReconnectsAfterAReadFailureWithTheLastEventId() throws IOException {
+        List<String> ids = new ArrayList<>();
+        List<String> told = new ArrayList<>();
+        int[] attempts = {0};
+        EventStreamReader reader =
+                new EventStreamReader(
+                        lastEventId -> {
+                            ids.add(lastEventId);
+                            return switch (attempts[0]++) {
+                                case 0 -> broken("id:1\ndata:a\n\n");
+                                case 1 -> stream("data:b\n\n");
+                                default -> null;
+                            };
+                        },
+                        AT_ONCE,
+                        recorder(told));
+
+        assertEquals("a", reader.readEvent().getData());
+        assertEquals("b", reader.readEvent().getData());
+        assertNull(reader.readEvent());
+        assertEquals(List.of("", "1", "1"), ids);
+        assertEquals(
+                List.of(
+                        "connect 0",
+                        "disconnect IOException",
+                        "connect 1",
+                        "disconnect null",
+                        "give up null"),
+                told);
+        reader.close();
+    }
+
+    @Test
+    void aPolicyGivesUpOnAClientError() {
+        List<String> told = new ArrayList<>();
+        int[] attempts = {0};
+        UnexpectedResponseException refused =
+                assertThrows(
+                        UnexpectedResponseException.class,
+                        () ->
+                                new EventStreamReader(
+                                        _ -> {
+                                            attempts[0]++;
+                                            throw new UnexpectedResponseException(
+                                                    "refused",
+                                                    Status.CLIENT_ERROR_UNAUTHORIZED,
+                                                    null);
+                                        },
+                                        AT_ONCE,
+                                        recorder(told)));
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, refused.getStatus());
+        assertEquals(1, attempts[0]);
+        assertEquals(List.of("give up UnexpectedResponseException"), told);
+    }
+
+    @Test
+    void aPolicyStopsAfterItsMaximumAttempts() throws IOException {
+        List<String> told = new ArrayList<>();
+        int[] attempts = {0};
+        EventStreamReader reader =
+                new EventStreamReader(
+                        _ -> {
+                            if (attempts[0]++ == 0) {
+                                return stream("data:a\n\n");
+                            }
+                            throw new IOException("down");
+                        },
+                        AT_ONCE.withMaxAttempts(2),
+                        recorder(told));
+
+        assertEquals("a", reader.readEvent().getData());
+        IOException down = assertThrows(IOException.class, reader::readEvent);
+        assertEquals("down", down.getMessage());
+        assertEquals(3, attempts[0]);
+        assertEquals(List.of("connect 0", "disconnect null", "give up IOException"), told);
+        reader.close();
+    }
+
+    @Test
+    void aPolicyHonoursTheServerRetryAfterANormalEnd() throws IOException {
+        int[] attempts = {0};
+        EventStreamReader reader =
+                new EventStreamReader(
+                        _ ->
+                                switch (attempts[0]++) {
+                                    case 0 -> stream("retry:0\ndata:a\n\n");
+                                    case 1 -> stream("data:b\n\n");
+                                    default -> null;
+                                },
+                        ReconnectPolicy.DEFAULT.withInitialDelay(Duration.ofMinutes(10)),
+                        null);
+        long start = System.nanoTime();
+        assertEquals("a", reader.readEvent().getData());
+        assertEquals("b", reader.readEvent().getData());
+        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30));
+        reader.close();
+    }
+
+    @Test
+    void aClientSourceSendsTheLastEventIdAndStopsOnNoContent() throws IOException {
+        List<Request> requests = new ArrayList<>();
+        Restlet client =
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        requests.add(request);
+                        if (requests.size() == 1) {
+                            response.setEntity(
+                                    new StringRepresentation(
+                                            "id:7\nretry:0\ndata:x\n\n",
+                                            MediaType.TEXT_EVENT_STREAM));
+                        } else {
+                            response.setStatus(Status.SUCCESS_NO_CONTENT);
+                        }
+                    }
+                };
+        EventStreamReader reader =
+                new EventStreamReader(
+                        EventStreamReader.EventStreamSource.of(
+                                client, () -> new Request(Method.GET, "http://localhost/events")),
+                        AT_ONCE,
+                        null);
+
+        assertEquals("x", reader.readEvent().getData());
+        assertNull(reader.readEvent());
+        assertEquals(2, requests.size());
+        assertNull(requests.get(0).getHeaders().getFirstValue("Last-Event-ID", true));
+        assertEquals("7", requests.get(1).getHeaders().getFirstValue("Last-Event-ID", true));
+        assertEquals(
+                MediaType.TEXT_EVENT_STREAM,
+                requests.get(0).getClientInfo().getAcceptedMediaTypes().get(0).getMetadata());
+        reader.close();
+    }
+
+    @Test
+    void aClientSourceChecksTheResponse() {
+        assertEquals(
+                Status.CLIENT_ERROR_FORBIDDEN,
+                assertThrows(
+                                UnexpectedResponseException.class,
+                                () -> open(Status.CLIENT_ERROR_FORBIDDEN, MediaType.TEXT_HTML))
+                        .getStatus());
+        UnexpectedResponseException html =
+                assertThrows(
+                        UnexpectedResponseException.class,
+                        () -> open(Status.SUCCESS_OK, MediaType.TEXT_HTML));
+        assertEquals(MediaType.TEXT_HTML, html.getMediaType());
+        IOException down =
+                assertThrows(
+                        IOException.class,
+                        () -> open(Status.CONNECTOR_ERROR_CONNECTION, MediaType.TEXT_HTML));
+        assertFalse(down instanceof UnexpectedResponseException);
+    }
+
+    private static InputStream open(Status status, MediaType type) throws IOException {
+        Restlet client =
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        response.setStatus(status);
+                        response.setEntity(new StringRepresentation("x", type));
+                    }
+                };
+        return EventStreamReader.EventStreamSource.of(
+                        client, () -> new Request(Method.GET, "http://localhost/events"))
+                .open("");
+    }
+
+    private static ReconnectListener recorder(List<String> told) {
+        return new ReconnectListener() {
+            @Override
+            public void onConnect(int attempt) {
+                told.add("connect " + attempt);
+            }
+
+            @Override
+            public void onDisconnect(Throwable cause) {
+                told.add("disconnect " + name(cause));
+            }
+
+            @Override
+            public void onGiveUp(Throwable cause) {
+                told.add("give up " + name(cause));
+            }
+        };
+    }
+
+    private static String name(Throwable cause) {
+        return cause == null ? "null" : cause.getClass().getSimpleName();
+    }
+
+    /** A stream failing after its content, as a dropped connection does. */
+    private static InputStream broken(String content) {
+        return new SequenceInputStream(
+                stream(content),
+                new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        throw new IOException("reset");
+                    }
+                });
     }
 
     private static InputStream stream(String content) {
