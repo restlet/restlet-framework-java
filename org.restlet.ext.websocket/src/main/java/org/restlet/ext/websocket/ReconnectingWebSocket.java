@@ -271,7 +271,7 @@ public final class ReconnectingWebSocket implements AutoCloseable {
                 return false;
             }
             try {
-                if (!install(open(true))) {
+                if (!install(open(connected))) {
                     return false;
                 }
                 listener.onConnect(attempt);

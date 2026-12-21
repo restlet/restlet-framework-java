@@ -127,6 +127,44 @@ class ReconnectingWebSocketTestCase {
     }
 
     @Test
+    void retriesAFirstHandshakeRefusedForNow() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        WebSocketUpgrader upgrader =
+                upgrader(
+                        session -> {
+                            session.sendText("hello");
+                            session.receive();
+                        });
+        URI uri =
+                start(
+                        new Restlet() {
+                            @Override
+                            public void handle(Request request, Response response) {
+                                if (requests.incrementAndGet() == 1) {
+                                    response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+                                } else {
+                                    upgrader.handle(request, response);
+                                }
+                            }
+                        });
+        List<Boolean> opened = new CopyOnWriteArrayList<>();
+
+        try (ReconnectingWebSocket socket =
+                ReconnectingWebSocket.connect(
+                        client,
+                        uri,
+                        List.of(),
+                        Map::of,
+                        AT_ONCE,
+                        recorder(),
+                        (session, reconnected) -> opened.add(reconnected))) {
+            assertEquals("hello", socket.receive().getText());
+            assertEquals(List.of(false), opened);
+            assertEquals(List.of("connect 1"), told);
+        }
+    }
+
+    @Test
     void doesNotRetryARefusedHandshake() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         URI uri =

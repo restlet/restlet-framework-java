@@ -20,8 +20,8 @@ public interface ReconnectListener {
     /**
      * The connection opened.
      *
-     * @param attempt 0 for the first connection, else the attempt that succeeded, counted from 1
-     *     after the last drop.
+     * @param attempt 0 when the first attempt connected, else the attempt that succeeded, counted
+     *     from 1 after the first failure or the last drop.
      */
     default void onConnect(int attempt) {}
 

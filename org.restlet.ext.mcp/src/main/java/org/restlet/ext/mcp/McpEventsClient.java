@@ -50,6 +50,9 @@ public final class McpEventsClient {
     private static final String CURSOR = "cursor";
     private static final String ARGUMENTS = "arguments";
 
+    /** The most pages of {@code events/list} followed, against a server cycling its cursors. */
+    private static final int MAX_LIST_PAGES = 1_000;
+
     private final McpModernHttpTransport transport;
     private final McpJsonMapper mapper;
     private final Map<String, Object> capabilities;
@@ -82,13 +85,20 @@ public final class McpEventsClient {
     }
 
     /**
-     * Lists the event types the server offers this client, with {@code events/list}.
+     * Lists the event types the server offers this client, with {@code events/list}, following its
+     * {@code nextCursor} through every page.
      *
      * @return The types, each with the delivery modes offered.
      */
     public Mono<List<McpEventType>> list() {
-        return result("events/list", Map.of(), null, false)
-                .map(
+        return page(null)
+                .expand(
+                        listed ->
+                                listed.get("nextCursor") instanceof String next && !next.isEmpty()
+                                        ? page(next)
+                                        : Mono.empty())
+                .take(MAX_LIST_PAGES)
+                .concatMapIterable(
                         listed -> {
                             List<McpEventType> types = new ArrayList<>();
                             if (listed.get("events") instanceof List<?> descriptors) {
@@ -96,8 +106,18 @@ public final class McpEventsClient {
                                     types.add(type(mapper.convertValue(descriptor, MAP)));
                                 }
                             }
-                            return List.copyOf(types);
-                        });
+                            return types;
+                        })
+                .collectList()
+                .map(List::copyOf);
+    }
+
+    private Mono<Map<String, Object>> page(String cursor) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        if (cursor != null) {
+            params.put(CURSOR, cursor);
+        }
+        return result("events/list", params, null, false);
     }
 
     @SuppressWarnings("unchecked")
@@ -140,15 +160,22 @@ public final class McpEventsClient {
                 .map(
                         page -> {
                             List<McpEvent> events = new ArrayList<>();
+                            boolean malformed = false;
                             if (page.get("events") instanceof List<?> listed) {
                                 for (Object each : listed) {
-                                    events.add(event(mapper.convertValue(each, MAP)));
+                                    McpEvent event = event(mapper.convertValue(each, MAP));
+                                    if (event == null) {
+                                        // Skipped as a gap rather than failing every poll.
+                                        malformed = true;
+                                    } else {
+                                        events.add(event);
+                                    }
                                 }
                             }
                             return new McpEventPage(
                                     events,
                                     (String) page.get(CURSOR),
-                                    Boolean.TRUE.equals(page.get("truncated")),
+                                    malformed || Boolean.TRUE.equals(page.get("truncated")),
                                     Boolean.TRUE.equals(page.get("hasMore")),
                                     page.get("nextPollMs") instanceof Number next
                                             ? next.longValue()
@@ -356,7 +383,11 @@ public final class McpEventsClient {
                 // Ends the stream, as stream() takes until it.
             }
             case McpEventNotice.Failure failure -> {
-                // The stream goes on.
+                // The stream goes on, past an event that can't be read.
+                if (failure.error().error().data() instanceof Map<?, ?> data
+                        && data.get(CURSOR) instanceof String cursor) {
+                    state.cursor = cursor;
+                }
             }
         }
     }
@@ -373,8 +404,7 @@ public final class McpEventsClient {
                             (String) params.get(CURSOR),
                             Boolean.TRUE.equals(params.get("truncated")),
                             params.get("heartbeatMs") instanceof Number ms ? ms.longValue() : 0);
-            case "notifications/events/event" ->
-                    new McpEventNotice.Event((String) params.get(NAME), event(params));
+            case "notifications/events/event" -> eventNotice(params);
             case "notifications/events/heartbeat" ->
                     new McpEventNotice.Heartbeat((String) params.get(CURSOR));
             case "notifications/events/error" -> new McpEventNotice.Failure(error(params));
@@ -392,17 +422,41 @@ public final class McpEventsClient {
                 mapper.convertValue(error, JsonRpc.JSONRPCResponse.JSONRPCError.class));
     }
 
+    /**
+     * An event notice, or a failure for an event that can't be read, which still moves the stream's
+     * cursor past it, so that it isn't replayed again and again.
+     */
+    private static McpEventNotice eventNotice(Map<String, Object> params) {
+        McpEvent event = event(params);
+        if (event != null && params.get(NAME) instanceof String name) {
+            return new McpEventNotice.Event(name, event);
+        }
+        return new McpEventNotice.Failure(
+                new McpException(
+                        McpSchema.ErrorCodes.INTERNAL_ERROR,
+                        "Skipped an event that can't be read",
+                        params.get(CURSOR) instanceof String cursor
+                                ? Map.of(CURSOR, cursor)
+                                : null));
+    }
+
+    /** An event, or null when the envelope isn't one. */
     @SuppressWarnings("unchecked")
     private static McpEvent event(Map<String, Object> envelope) {
-        Object timestamp = envelope.get("timestamp");
-        return new McpEvent(
-                (String) envelope.get("eventId"),
-                timestamp instanceof String text ? Instant.parse(text) : null,
-                envelope.get("data") instanceof Map<?, ?> data
-                        ? (Map<String, Object>) data
-                        : Map.of(),
-                envelope.get(META) instanceof Map<?, ?> meta ? (Map<String, Object>) meta : null,
-                (String) envelope.get(CURSOR));
+        try {
+            return new McpEvent(
+                    (String) envelope.get("eventId"),
+                    Instant.parse((String) envelope.get("timestamp")),
+                    envelope.get("data") instanceof Map<?, ?> data
+                            ? (Map<String, Object>) data
+                            : Map.of(),
+                    envelope.get(META) instanceof Map<?, ?> meta
+                            ? (Map<String, Object>) meta
+                            : null,
+                    envelope.get(CURSOR) instanceof String cursor ? cursor : null);
+        } catch (RuntimeException _) {
+            return null;
+        }
     }
 
     /**
