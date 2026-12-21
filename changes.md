@@ -67,6 +67,24 @@ Changes log
           before. A `LogRecord` with both parameters and a throwable no longer loses its parameters
           (#1822).
     - Enhancements
+        - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
+          (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
+          `events/list`, `events/poll`, `events/stream`, `events/subscribe` and
+          `events/unsubscribe` methods, with the `Mcp-Name` check, the `Mcp-Param-*` check of the
+          arguments an event type annotates with `x-mcp-header`, opaque cursors and the error
+          codes of the extension (#1876). Event types (`McpEventType`) can be added, replaced and
+          removed at run time, announced by `notifications/events/list_changed` when
+          `setListChanged(true)`. Events come from the default in-memory `McpEventBuffer`, fed by
+          `emit`, or from the application's `McpEventSource`, which says what changed since a
+          cursor and which `signal` wakes. An `events/stream` reads its source only as fast as the
+          client takes its notifications, and drops nothing: it has its own worker pool and quota
+          (`setMaxStreams`), apart from the request limit and `subscriptions/listen`. Webhook
+          subscriptions, for an authenticated principal only, are kept by an
+          `McpEventSubscriptionStore` (in memory by default) and delivered by an
+          `McpWebhookDelivery` (in memory with retries by default): the endpoint is verified with
+          a challenge before its first delivery, each POST is signed as Standard Webhooks specify,
+          redirects are never followed, and callback URLs must be `https` and resolve to globally
+          routable addresses, unless their origin is in `getAllowedCallbackOrigins()`.
         - The experimental `SmithyServerAdapter` of the Smithy extension serves operations with
           event streams, which it answered with a 501 (Not Implemented) response, for the
           restJson1, RPCv2 CBOR and RPCv2 JSON protocols (#1559). As the server protocols of
