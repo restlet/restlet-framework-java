@@ -177,9 +177,21 @@ final class McpEventStream {
             }
             Pending next = pending.poll();
             if (next != null) {
-                send(
-                        "notifications/events/event",
-                        runtime.pushEnvelope(name, next.event(), next.position()));
+                Map<String, Object> envelope =
+                        runtime.pushEnvelope(name, next.event(), next.position());
+                if (runtime.size(envelope) > runtime.eventBudget()) {
+                    // Never deliverable: told and skipped, so that it doesn't block the others.
+                    send(
+                            "notifications/events/error",
+                            error(
+                                    new McpException(
+                                            -32603,
+                                            "Skipped event "
+                                                    + next.event().eventId()
+                                                    + ": too large to send")));
+                } else {
+                    send("notifications/events/event", envelope);
+                }
                 lastWrite = System.nanoTime();
                 continue;
             }

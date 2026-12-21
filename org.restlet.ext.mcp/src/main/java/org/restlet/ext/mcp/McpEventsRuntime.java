@@ -297,6 +297,20 @@ final class McpEventsRuntime {
         return envelope;
     }
 
+    /** The most bytes an event envelope may take, leaving room for its JSON-RPC message. */
+    int eventBudget() {
+        return Math.max(1024, adapter.getMaxMessageBytes() - 4096);
+    }
+
+    /** The size of an envelope in JSON. */
+    int size(Map<String, Object> envelope) {
+        try {
+            return mapper.writeValueAsBytes(envelope).length;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("An MCP event can't be written as JSON", e);
+        }
+    }
+
     Map<String, Object> webhookEnvelope(String name, McpEvent event, String cursor) {
         return pushEnvelope(name, event, cursor);
     }
@@ -472,22 +486,33 @@ final class McpEventsRuntime {
         boolean hasMore = page.hasMore();
         if (cursor != null) {
             List<McpEvent> found = page.events();
+            int budget = eventBudget();
+            int used = 0;
             for (int i = 0; i < found.size(); i++) {
                 McpEvent event = found.get(i);
-                if (envelopes.size() == limit) {
-                    // More than asked for: cut where the source says the position is.
-                    McpEvent last = found.get(i - 1);
-                    if (last.cursor() != null) {
-                        position = last.cursor();
-                        hasMore = true;
-                        break;
-                    }
-                }
                 if (floor != null && event.timestamp().isBefore(floor)) {
                     truncated = true;
                     continue;
                 }
-                envelopes.add(envelope(name, event));
+                Map<String, Object> envelope = envelope(name, event);
+                int size = size(envelope);
+                if (size > budget) {
+                    // Never deliverable: skipped as a gap, so that it doesn't block the others.
+                    LOGGER.warning(() -> "Skipping an MCP event too large to send: " + name);
+                    truncated = true;
+                    continue;
+                }
+                McpEvent last = i == 0 ? null : found.get(i - 1);
+                if ((envelopes.size() == limit || used + size > budget)
+                        && last != null
+                        && last.cursor() != null) {
+                    // More than asked for, or than a message holds: cut where the source says.
+                    position = last.cursor();
+                    hasMore = true;
+                    break;
+                }
+                used += size;
+                envelopes.add(envelope);
             }
         } else {
             // Null starts from now: nothing is replayed.

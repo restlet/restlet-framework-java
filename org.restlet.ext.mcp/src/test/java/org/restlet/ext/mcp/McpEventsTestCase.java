@@ -770,6 +770,56 @@ class McpEventsTestCase {
         assertEquals(McpEventErrors.NOT_FOUND, ((Number) error.get("code")).intValue());
     }
 
+    /** An event too large for a message is skipped as a gap, and doesn't block the others. */
+    @Test
+    void anOversizeEventIsSkippedOnPoll() throws Exception {
+        McpServerAdapter adapter = adapter();
+        adapter.setMaxMessageBytes(16 * 1024);
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+        String cursor = (String) poll(adapter, null, Map.of()).get("cursor");
+        adapter.getEvents().emit(ORDERS, Map.of("n", 1));
+        adapter.getEvents().emit(ORDERS, Map.of("n", "x".repeat(20_000)));
+        for (int i = 2; i < 6; i++) {
+            adapter.getEvents().emit(ORDERS, Map.of("n", i, "pad", "y".repeat(3_000)));
+        }
+
+        List<Object> seen = new ArrayList<>();
+        boolean truncated = false;
+        Map<String, Object> page;
+        int polls = 0;
+        do {
+            page = poll(adapter, cursor, Map.of());
+            truncated |= Boolean.TRUE.equals(page.get("truncated"));
+            for (Object event : (List<?>) page.get("events")) {
+                seen.add(((Map<?, ?>) ((Map<?, ?>) event).get("data")).get("n"));
+            }
+            cursor = (String) page.get("cursor");
+            polls++;
+        } while (Boolean.TRUE.equals(page.get("hasMore")));
+        assertEquals(List.of(1, 2, 3, 4, 5), seen);
+        assertTrue(truncated);
+        assertTrue(polls > 1, "the page was not cut to fit a message");
+    }
+
+    /** An event too large for a message is reported on the stream, which goes on. */
+    @Test
+    void anOversizeEventIsSkippedOnAStream() throws Exception {
+        McpServerAdapter adapter = adapter();
+        adapter.setMaxMessageBytes(16 * 1024);
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+        EventStreamReader reader = stream(adapter, Map.of());
+        McpListenNotificationsTestCase.next(reader);
+
+        adapter.getEvents().emit(ORDERS, Map.of("n", "x".repeat(20_000)));
+        adapter.getEvents().emit(ORDERS, Map.of("n", 2));
+        Map<String, Object> error = McpListenNotificationsTestCase.next(reader);
+        assertEquals("notifications/events/error", error.get("method"), error.toString());
+        assertEquals(
+                Map.of("n", 2), event(McpListenNotificationsTestCase.next(reader)).get("data"));
+    }
+
     /** Types added at run time are announced on subscriptions/listen. */
     @Test
     void listChangedIsAnnouncedOnListen() throws Exception {

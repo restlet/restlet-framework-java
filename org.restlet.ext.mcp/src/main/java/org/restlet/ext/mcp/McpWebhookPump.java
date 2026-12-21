@@ -208,15 +208,18 @@ final class McpWebhookPump {
                 }
                 // An event's own position only once everything before it settled.
                 String cursor = inFlight.isEmpty() ? at : watermark;
+                Map<String, Object> envelope = runtime.webhookEnvelope(name, event, cursor);
+                if (runtime.size(envelope) > runtime.eventBudget()) {
+                    // Never deliverable: skipped, so that it doesn't block the others.
+                    LOGGER.warning(() -> "Skipping an MCP event too large to deliver to " + id);
+                    if (inFlight.isEmpty()) {
+                        watermark = at;
+                    }
+                    continue;
+                }
                 String webhookId = McpEventsRuntime.messageId(null);
                 inFlight.put(webhookId, new Slot(at));
-                messages.add(
-                        new McpWebhookMessage(
-                                id,
-                                webhookId,
-                                null,
-                                runtime.webhookEnvelope(name, event, cursor),
-                                at));
+                messages.add(new McpWebhookMessage(id, webhookId, null, envelope, at));
             }
             quietGap = false;
             position = page.cursor();
