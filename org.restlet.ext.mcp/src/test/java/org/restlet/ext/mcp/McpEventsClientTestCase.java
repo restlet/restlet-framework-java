@@ -285,6 +285,8 @@ class McpEventsClientTestCase {
         assertEquals(listed + 1, lists.get());
 
         // Headers that never match: listed again once, then the mismatch reaches the caller.
+        subscription.dispose();
+        subscription = null;
         stripParams = true;
         listed = lists.get();
         McpException mismatch =

@@ -69,6 +69,11 @@ public final class McpEventsClient {
     private final Map<String, Object> capabilities;
     private final AtomicLong ids = new AtomicLong();
 
+    /** The annotations of a type that annotates nothing, or that the server no longer lists. */
+    private static final ToolParamHeaderAnnotations NO_ANNOTATIONS =
+            ToolParamHeaderAnnotations.parse(
+                    McpSchema.Tool.builder("event", Map.of("type", "object")).build());
+
     /** The {@code x-mcp-header} annotations of each event type listed, by name. */
     private final Map<String, ToolParamHeaderAnnotations> annotations = new ConcurrentHashMap<>();
 
@@ -264,11 +269,11 @@ public final class McpEventsClient {
     /**
      * Streams events with {@code events/stream}, opening it again from the last cursor received
      * when it drops or the server ends it gracefully, as a policy says. A JSON-RPC error answering
-     * the request ends the stream, ResourceExhausted excepted, which is retried as a drop, and a
-     * first HeaderMismatch on opening, which is opened again after listing the types again. The
-     * cursor moves as notices are handed to the subscriber, so that a drop never loses one waiting
-     * for demand; a subscriber slower than three heartbeats makes the stream reconnect, without
-     * loss. Cancelling the stream closes it.
+     * the request ends the stream, ResourceExhausted excepted, which is retried as a drop. After a
+     * HeaderMismatch, each connection is opened once more with the types listed afresh. The cursor
+     * moves as notices are handed to the subscriber, so that a drop never loses one waiting for
+     * demand; a subscriber slower than three heartbeats makes the stream reconnect, without loss.
+     * Cancelling the stream closes it.
      *
      * @param name The event name.
      * @param arguments The subscription arguments, or null.
@@ -632,15 +637,16 @@ public final class McpEventsClient {
 
     /**
      * Lists the types again after a {@code HeaderMismatch}, as SEP-3415 advises, so that the retry
-     * sends the headers the current {@code inputSchema} calls for. A type no longer listed loses
-     * its annotations; a failed listing leaves them as they were.
+     * sends the headers the current {@code inputSchema} calls for. A type no longer listed is
+     * marked as annotating nothing, so that the retry doesn't list the types a second time; a
+     * failed listing leaves the annotations as they were.
      */
     private Mono<Void> refresh(String name) {
         LOGGER.fine(() -> "Listing the MCP event types again after a header mismatch on " + name);
         return list().doOnNext(
                         types -> {
                             if (types.stream().noneMatch(type -> name.equals(type.name()))) {
-                                annotations.remove(name);
+                                annotations.put(name, NO_ANNOTATIONS);
                             }
                         })
                 .onErrorResume(_ -> Mono.empty())
