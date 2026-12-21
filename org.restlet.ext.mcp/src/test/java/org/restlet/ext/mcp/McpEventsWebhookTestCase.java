@@ -301,6 +301,34 @@ class McpEventsWebhookTestCase {
                 ((Number) ((Map<?, ?>) body.get("error")).get("code")).intValue());
     }
 
+    /**
+     * A subscription from a cursor past the buffer is answered truncated, with the fresh cursor the
+     * deliveries follow, and gets the events still held.
+     */
+    @Test
+    void aStaleCursorIsTruncatedWithAFreshOne() throws Exception {
+        String url = startReceiver();
+        McpServerAdapter adapter = adapter(url);
+        adapter.getEvents().setTrustedCallbacks((principal, uri) -> true);
+        adapter.start();
+        adapter.getEvents().emit(ORDERS, Map.of("n", 1));
+        Map<String, Object> params = webhook(url, SECRET);
+        params.put("cursor", "e00000000.0");
+
+        Map<String, Object> result =
+                McpEventsTestCase.result(
+                        adapter.handle(
+                                as(
+                                        "alice",
+                                        McpEventsTestCase.request(
+                                                "events/subscribe", params, ORDERS))));
+        assertEquals(true, result.get("truncated"));
+        assertNotEquals("e00000000.0", result.get("cursor"));
+        Received delivery = next();
+        assertEquals(Map.of("n", 1), delivery.json().get("data"));
+        assertNull(received.poll(300, TimeUnit.MILLISECONDS), "the gap was told twice");
+    }
+
     /** The TTL asked for is clamped to the minimum. */
     @Test
     void theTtlIsClamped() throws Exception {

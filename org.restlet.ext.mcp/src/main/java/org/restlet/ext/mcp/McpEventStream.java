@@ -54,6 +54,7 @@ final class McpEventStream {
     private final McpStreamCredit credit;
     private final long heartbeatMillis;
     private final long checkMillis;
+    private final McpEventPage first;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition woken = lock.newCondition();
     private final ArrayDeque<Pending> pending = new ArrayDeque<>();
@@ -79,7 +80,8 @@ final class McpEventStream {
             McpAsyncNotifier notifier,
             McpStreamCredit credit,
             long heartbeatMillis,
-            long checkMillis) {
+            long checkMillis,
+            McpEventPage first) {
         this.runtime = runtime;
         this.name = name;
         this.arguments = arguments;
@@ -92,6 +94,7 @@ final class McpEventStream {
         this.credit = credit;
         this.heartbeatMillis = heartbeatMillis;
         this.checkMillis = checkMillis;
+        this.first = first;
     }
 
     String name() {
@@ -135,7 +138,7 @@ final class McpEventStream {
     }
 
     /**
-     * Runs the stream until it ends.
+     * Runs the stream until it ends, from the first page read before the stream was confirmed.
      *
      * @return The final result.
      * @throws CancellationException When the client went away.
@@ -147,33 +150,18 @@ final class McpEventStream {
         }
         McpEventContext context =
                 new McpEventContext(McpEventMode.PUSH, principal, notBefore, request);
-        McpEventType type = runtime.type(name);
-        if (type == null) {
-            send("notifications/events/terminated", error(McpEventErrors.eventRemoved()));
-            return result();
-        }
         boolean truncated = false;
         boolean more = false;
-        try {
-            McpEventPage page =
-                    runtime.check(type, arguments, cursor, McpEventsRuntime.PAGE, context);
-            if (cursor != null && page.cursor() != null) {
-                boolean skipped = queue(page, cursor, notBefore);
-                truncated = page.truncated() || skipped;
-                more = page.hasMore();
-            }
-            cursor = page.cursor();
-        } catch (McpException e) {
-            if (McpEventErrors.isTerminal(e.error().code())) {
-                send("notifications/events/terminated", error(e));
-                return result();
-            }
-            // Confirmed from the cursor given, the failure reported; read again later.
-            send("notifications/events/active", active(truncated));
-            send("notifications/events/error", error(e));
-            return loop(context, false);
+        // The active cursor comes before the replayed events: resuming from it replays them.
+        String start = first.cursor();
+        if (cursor != null && first.cursor() != null) {
+            boolean skipped = queue(first, cursor, notBefore);
+            truncated = first.truncated() || skipped;
+            more = first.hasMore();
+            start = truncated ? first.gapCursor() : cursor;
         }
-        send("notifications/events/active", active(truncated));
+        cursor = first.cursor();
+        send("notifications/events/active", active(start, truncated));
         return loop(context, more);
     }
 
@@ -222,7 +210,7 @@ final class McpEventStream {
                     McpEventPage page =
                             runtime.check(type, arguments, from, McpEventsRuntime.PAGE, read);
                     if (page.truncated() && page.cursor() != null && from != null) {
-                        send("notifications/events/active", active(true));
+                        send("notifications/events/active", active(page.gapCursor(), true));
                         lastWrite = System.nanoTime();
                     }
                     queue(page, from, null);
@@ -234,6 +222,15 @@ final class McpEventStream {
                         return result();
                     }
                     send("notifications/events/error", error(e));
+                    lastWrite = System.nanoTime();
+                    hasMore = false;
+                } catch (RuntimeException e) {
+                    // A transient failure of the source or authorizer: told, then read again.
+                    LOGGER.log(
+                            Level.FINE, e, () -> "MCP event source failed for a stream of " + name);
+                    send(
+                            "notifications/events/error",
+                            error(new McpException(-32603, "The event source failed")));
                     lastWrite = System.nanoTime();
                     hasMore = false;
                 }
@@ -254,7 +251,7 @@ final class McpEventStream {
             lock.lock();
             try {
                 if (!signaled && !closing && terminated == null && wait > 0) {
-                    woken.awaitNanos(wait);
+                    wait = woken.awaitNanos(wait);
                 }
             } finally {
                 lock.unlock();
@@ -325,10 +322,10 @@ final class McpEventStream {
         }
     }
 
-    private Map<String, Object> active(boolean truncated) {
+    private Map<String, Object> active(String position, boolean truncated) {
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("cursor", cursor);
-        params.put("truncated", cursor != null && truncated);
+        params.put("cursor", position);
+        params.put("truncated", position != null && truncated);
         params.put("heartbeatMs", heartbeatMillis);
         return params;
     }

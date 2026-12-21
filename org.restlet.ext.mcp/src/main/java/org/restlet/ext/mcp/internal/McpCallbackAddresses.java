@@ -86,9 +86,10 @@ public final class McpCallbackAddresses {
             return false;
         }
         int second = b[1] & 0xff;
-        // 64:ff9b:1::/48 local-use translation, 100::/64 discard, 2001:db8::/32 documentation,
-        // 2001::/23 IETF protocol assignments, 2002::/16 6to4.
+        // 64:ff9b::/32 NAT64 (well-known and local-use prefixes), 100::/64 discard, 2001:db8::/32
+        // and 3fff::/20 documentation, 2001::/23 IETF protocol assignments, 2002::/16 6to4.
         return !((first == 0x00 && second == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b)
+                || (first == 0x3f && second == 0xff && (b[2] & 0xf0) == 0)
                 || (first == 0x01 && second == 0x00 && b[2] == 0 && b[3] == 0)
                 || (first == 0x20
                         && second == 0x01

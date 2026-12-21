@@ -26,9 +26,17 @@ import java.util.Objects;
  *     at once.
  * @param nextPollMs How long a polling client should wait before its next poll, or null for the
  *     adapter's default.
+ * @param start For a truncated page, the position its events follow: where the client resumes after
+ *     the gap, sent as the fresh cursor of the gap. Null when unknown, and then the gap is told
+ *     with the position after the page.
  */
 public record McpEventPage(
-        List<McpEvent> events, String cursor, boolean truncated, boolean hasMore, Long nextPollMs) {
+        List<McpEvent> events,
+        String cursor,
+        boolean truncated,
+        boolean hasMore,
+        Long nextPollMs,
+        String start) {
 
     /** Creates a page. */
     public McpEventPage {
@@ -46,7 +54,7 @@ public record McpEventPage(
      * @return The page.
      */
     public static McpEventPage of(List<McpEvent> events, String cursor) {
-        return new McpEventPage(events, cursor, false, false, null);
+        return new McpEventPage(events, cursor, false, false, null, null);
     }
 
     /**
@@ -65,7 +73,7 @@ public record McpEventPage(
      * @return A copy of this page.
      */
     public McpEventPage asTruncated() {
-        return new McpEventPage(events, cursor, true, hasMore, nextPollMs);
+        return new McpEventPage(events, cursor, true, hasMore, nextPollMs, start);
     }
 
     /**
@@ -74,7 +82,7 @@ public record McpEventPage(
      * @return A copy of this page.
      */
     public McpEventPage withMore() {
-        return new McpEventPage(events, cursor, truncated, true, nextPollMs);
+        return new McpEventPage(events, cursor, truncated, true, nextPollMs, start);
     }
 
     /**
@@ -84,6 +92,25 @@ public record McpEventPage(
      * @return A copy of this page.
      */
     public McpEventPage withNextPoll(Duration value) {
-        return new McpEventPage(events, cursor, truncated, hasMore, value.toMillis());
+        return new McpEventPage(events, cursor, truncated, hasMore, value.toMillis(), start);
+    }
+
+    /**
+     * This page, truncated, with the position its events follow.
+     *
+     * @param value The position, a fresh cursor from which the page's events are next.
+     * @return A copy of this page.
+     */
+    public McpEventPage asTruncatedFrom(String value) {
+        return new McpEventPage(events, cursor, true, hasMore, nextPollMs, value);
+    }
+
+    /**
+     * The fresh cursor of a gap at this page: its start, else the position after it.
+     *
+     * @return The cursor.
+     */
+    String gapCursor() {
+        return start != null ? start : cursor;
     }
 }

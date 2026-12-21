@@ -450,7 +450,7 @@ final class McpEventsRuntime {
         int limit =
                 maxEvents == null
                         ? settings.defaultPollEvents()
-                        : (int) Math.max(1, Math.min(maxEvents, settings.maxPollEvents()));
+                        : Math.clamp(maxEvents, 1, settings.maxPollEvents());
         McpRequestContext request = requestContext(ctx);
         Instant floor = notBefore(cursor, maxAgeMs);
         McpEventContext context =
@@ -511,17 +511,20 @@ final class McpEventsRuntime {
                     McpRequestContext request = requestContext(ctx);
                     String principal = principal(request);
                     Instant floor = notBefore(cursor, maxAgeMs);
-                    authorize(type, arguments, McpEventMode.PUSH, principal, floor, request);
+                    McpEventContext context =
+                            authorize(
+                                    type, arguments, McpEventMode.PUSH, principal, floor, request);
                     if (streams.size() >= settings.maxStreams()) {
                         throw McpEventErrors.resourceExhausted("streams", settings.maxStreams());
                     }
+                    // Read before the stream opens, so that a failure is the request's error.
+                    McpEventPage first = check(type, arguments, cursor, PAGE, context);
                     long max = settings.heartbeat().toMillis();
                     long heartbeat =
                             suggested == null
                                     ? max
-                                    : Math.max(
-                                            settings.minHeartbeat().toMillis(),
-                                            Math.min(suggested, max));
+                                    : Math.clamp(
+                                            suggested, settings.minHeartbeat().toMillis(), max);
                     Object id = ctx.requestId();
                     return McpAsyncResponse.<McpSchema.Result>streaming(
                             notifier ->
@@ -547,7 +550,8 @@ final class McpEventsRuntime {
                                                                                                 null),
                                                                                 heartbeat,
                                                                                 settings.checkInterval()
-                                                                                        .toMillis());
+                                                                                        .toMillis(),
+                                                                                first);
                                                                 sink.onDispose(stream::cancel);
                                                                 run(stream, sink);
                                                             })));
@@ -568,9 +572,12 @@ final class McpEventsRuntime {
                         () -> {
                             try {
                                 sink.success(stream.run());
-                            } catch (CancellationException | InterruptedException _) {
+                            } catch (CancellationException _) {
                                 // The client went away: nobody reads the result.
-                            } catch (Throwable e) {
+                            } catch (InterruptedException _) {
+                                // Likewise, interrupted on the way out.
+                                Thread.currentThread().interrupt();
+                            } catch (RuntimeException | Error e) {
                                 sink.error(e);
                             } finally {
                                 streams.remove(stream);
@@ -612,50 +619,37 @@ final class McpEventsRuntime {
         Instant floor = notBefore(cursor, maxAgeMs);
         authorize(type, arguments, McpEventMode.WEBHOOK, principal, floor, request);
         String id = subscriptionId(principal, url.toString(), name, arguments);
-        synchronized (lock(id)) {
-            Instant now = now();
-            Instant expiresAt = expiry(now, forever, ttlMs);
-            McpEventSubscriptionStore store = settings.store();
-            McpEventSubscription existing = store.get(id).block(readTimeout);
-            if (existing != null && existing.isExpired(now)) {
-                forget(id);
-                existing = null;
+        McpJsonResult refreshed = refresh(id, whsec, forever, ttlMs, cursor);
+        if (refreshed != null) {
+            return refreshed;
+        }
+        if (pumps.size() >= settings.maxSubscriptions()) {
+            throw McpEventErrors.resourceExhausted("subscriptions", settings.maxSubscriptions());
+        }
+        // The endpoint and the source are called outside the lock, then the store checked again.
+        verify(principal, url, id, whsec);
+        McpEventContext context =
+                new McpEventContext(McpEventMode.WEBHOOK, principal, floor, request);
+        McpEventPage start = check(type, arguments, cursor, PAGE, context);
+        boolean truncated = cursor != null && start.cursor() != null && start.truncated();
+        if (floor != null) {
+            for (McpEvent event : start.events()) {
+                truncated |= start.cursor() != null && event.timestamp().isBefore(floor);
             }
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("id", id);
-            result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());
-            if (existing != null) {
-                McpEventSubscription refreshed =
-                        existing.withSecret(whsec, now.plus(ROTATION_GRACE)).withExpiry(expiresAt);
-                store.put(refreshed).block(readTimeout);
-                McpWebhookPump pump = pumps.get(id);
-                if (pump == null) {
-                    pump = pump(refreshed, refreshed.cursor(), null, false);
-                }
-                pump.setExpiresAt(expiresAt);
-                pump.wake();
-                result.put("cursor", pump.watermark());
-                result.put("truncated", false);
-                result.put(
-                        "deliveryStatus",
-                        deliveryStatus(statuses.getOrDefault(id, new Status(null, null, null))));
-                return McpJsonResult.complete(result);
+        }
+        // Delivery starts from the cursor given, or the head; a gap is told here, not again.
+        String position = cursor == null ? start.cursor() : cursor;
+        synchronized (lock(id)) {
+            refreshed = refresh(id, whsec, forever, ttlMs, cursor);
+            if (refreshed != null) {
+                return refreshed;
             }
             if (pumps.size() >= settings.maxSubscriptions()) {
                 throw McpEventErrors.resourceExhausted(
                         "subscriptions", settings.maxSubscriptions());
             }
-            verify(principal, url, id, whsec);
-            McpEventContext context =
-                    new McpEventContext(McpEventMode.WEBHOOK, principal, floor, request);
-            McpEventPage start = check(type, arguments, cursor, PAGE, context);
-            boolean truncated = cursor != null && start.cursor() != null && start.truncated();
-            if (floor != null) {
-                for (McpEvent event : start.events()) {
-                    truncated |= start.cursor() != null && event.timestamp().isBefore(floor);
-                }
-            }
-            String position = cursor == null ? start.cursor() : cursor;
+            Instant now = now();
+            Instant expiresAt = expiry(now, forever, ttlMs);
             McpEventSubscription subscription =
                     new McpEventSubscription(
                             id,
@@ -669,15 +663,58 @@ final class McpEventsRuntime {
                             expiresAt,
                             now,
                             position);
-            store.put(subscription).block(readTimeout);
+            settings.store().put(subscription).block(readTimeout);
             McpWebhookPump pump = pump(subscription, position, floor, truncated);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("id", id);
+            result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());
             result.put(
                     "cursor",
-                    cursor == null || start.events().isEmpty() && !truncated
-                            ? start.cursor()
-                            : cursor);
+                    cursor == null ? start.cursor() : truncated ? start.gapCursor() : cursor);
             result.put("truncated", truncated);
             pump.wake();
+            return McpJsonResult.complete(result);
+        }
+    }
+
+    /**
+     * Refreshes a subscription that exists: extends it, rotates its secret, and answers with its
+     * delivery position and status; or null when there is none.
+     *
+     * @param cursor The cursor the client gave, to resume from when no pump delivers it.
+     */
+    private McpJsonResult refresh(
+            String id, String secret, boolean forever, Long ttlMs, String cursor) {
+        synchronized (lock(id)) {
+            Instant now = now();
+            McpEventSubscriptionStore store = settings.store();
+            McpEventSubscription existing = store.get(id).block(readTimeout);
+            if (existing != null && existing.isExpired(now)) {
+                forget(id);
+                existing = null;
+            }
+            if (existing == null) {
+                return null;
+            }
+            Instant expiresAt = expiry(now, forever, ttlMs);
+            McpEventSubscription refreshed =
+                    existing.withSecret(secret, now.plus(ROTATION_GRACE)).withExpiry(expiresAt);
+            store.put(refreshed).block(readTimeout);
+            McpWebhookPump pump = pumps.get(id);
+            if (pump == null) {
+                // Not delivered here yet, such as after a restart: from the client's cursor.
+                pump = pump(refreshed, cursor != null ? cursor : refreshed.cursor(), null, false);
+            }
+            pump.setExpiresAt(expiresAt);
+            pump.wake();
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("id", id);
+            result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());
+            result.put("cursor", pump.watermark());
+            result.put("truncated", false);
+            result.put(
+                    "deliveryStatus",
+                    deliveryStatus(statuses.getOrDefault(id, new Status(null, null, null))));
             return McpJsonResult.complete(result);
         }
     }
@@ -818,18 +855,26 @@ final class McpEventsRuntime {
 
     /** Refuses a verification past the per-host rate. */
     private void throttle(String host, Instant now) {
-        List<Instant> recent = challenges.computeIfAbsent(host, _ -> new ArrayList<>());
-        synchronized (recent) {
-            recent.removeIf(each -> each.isBefore(now.minus(Duration.ofMinutes(1))));
-            if (recent.size() >= VERIFICATIONS_PER_HOST) {
-                throw McpEventErrors.resourceExhausted("verification", VERIFICATIONS_PER_HOST);
-            }
-            recent.add(now);
+        boolean[] refused = {false};
+        challenges.compute(
+                host,
+                (key, recent) -> {
+                    List<Instant> kept = recent == null ? new ArrayList<>() : recent;
+                    kept.removeIf(each -> each.isBefore(now.minus(Duration.ofMinutes(1))));
+                    if (kept.size() >= VERIFICATIONS_PER_HOST) {
+                        refused[0] = true;
+                    } else {
+                        kept.add(now);
+                    }
+                    return kept;
+                });
+        if (refused[0]) {
+            throw McpEventErrors.resourceExhausted("verification", VERIFICATIONS_PER_HOST);
         }
     }
 
     /** Whether an answer echoes a challenge, compared in constant time. */
-    private boolean echoes(byte[] body, String challenge) {
+    private boolean echoes(String body, String challenge) {
         if (body == null) {
             return false;
         }
@@ -1087,6 +1132,16 @@ final class McpEventsRuntime {
     private void tick() {
         try {
             Instant now = now();
+            verified.values().removeIf(at -> !now.isBefore(at.plus(VERIFIED_FOR)));
+            for (String host : List.copyOf(challenges.keySet())) {
+                challenges.computeIfPresent(
+                        host,
+                        (key, recent) -> {
+                            recent.removeIf(
+                                    each -> each.isBefore(now.minus(Duration.ofMinutes(1))));
+                            return recent.isEmpty() ? null : recent;
+                        });
+            }
             for (McpWebhookPump pump : List.copyOf(pumps.values())) {
                 if (pump.isExpired(now)) {
                     synchronized (lock(pump.id())) {
@@ -1117,11 +1172,20 @@ final class McpEventsRuntime {
                 if (listed == null) {
                     continue;
                 }
-                for (McpEventSubscription subscription : listed) {
-                    if (!subscription.isExpired(now)
-                            && !pumps.containsKey(subscription.id())
-                            && pumps.size() < settings.maxSubscriptions()) {
-                        pump(subscription, subscription.cursor(), null, false).wake();
+                for (McpEventSubscription listedOne : listed) {
+                    if (pumps.containsKey(listedOne.id())) {
+                        continue;
+                    }
+                    synchronized (lock(listedOne.id())) {
+                        // Read again under the lock, so that one just dropped stays dropped.
+                        McpEventSubscription subscription =
+                                settings.store().get(listedOne.id()).block(readTimeout);
+                        if (subscription != null
+                                && !subscription.isExpired(now)
+                                && !pumps.containsKey(subscription.id())
+                                && pumps.size() < settings.maxSubscriptions()) {
+                            pump(subscription, subscription.cursor(), null, false).wake();
+                        }
                     }
                 }
             }

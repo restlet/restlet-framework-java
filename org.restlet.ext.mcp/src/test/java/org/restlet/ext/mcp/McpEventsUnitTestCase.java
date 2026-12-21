@@ -59,7 +59,8 @@ class McpEventsUnitTestCase {
                         "ff02::1",
                         "::ffff:127.0.0.1",
                         "64:ff9b::a00:1",
-                        "2001:db8::1")) {
+                        "2001:db8::1",
+                        "3fff::1")) {
             assertFalse(McpCallbackAddresses.isGlobal(InetAddress.getByName(local)), local);
         }
         for (String global : List.of("8.8.8.8", "1.1.1.1", "2606:4700::1111")) {
@@ -270,6 +271,8 @@ class McpEventsUnitTestCase {
         assertTrue(page.hasMore());
         assertEquals(5000L, page.nextPollMs());
         assertEquals(List.of(), page.events());
+        assertEquals("c", page.gapCursor());
+        assertEquals("s", McpEventPage.at("c").asTruncatedFrom("s").gapCursor());
 
         McpEvent event = McpEvent.of("e1", Instant.EPOCH, Map.of("a", 1));
         assertEquals("c9", event.withCursor("c9").cursor());

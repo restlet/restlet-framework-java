@@ -48,7 +48,7 @@ final class McpWebhookSender {
     private static final int MAX_ANSWER_BYTES = 64 * 1024;
 
     /** The answer to one POST. */
-    record Answer(int status, String error, byte[] body) {
+    record Answer(int status, String error, String body) {
         static Answer failed(String error) {
             return new Answer(-1, error, null);
         }
@@ -176,7 +176,7 @@ final class McpWebhookSender {
             if (status.isConnectorError() || status.getCode() >= 1000) {
                 return Answer.failed(category(status.getThrowable()));
             }
-            byte[] read = null;
+            String read = null;
             if (readAnswer && status.isSuccess() && response.getEntity() != null) {
                 read = read(response.getEntity());
             }
@@ -188,13 +188,15 @@ final class McpWebhookSender {
         }
     }
 
-    private static byte[] read(Representation entity) {
+    private static String read(Representation entity) {
         try (InputStream input = entity.getStream()) {
             if (input == null) {
                 return null;
             }
             byte[] bytes = input.readNBytes(MAX_ANSWER_BYTES + 1);
-            return bytes.length > MAX_ANSWER_BYTES ? null : bytes;
+            return bytes.length > MAX_ANSWER_BYTES
+                    ? null
+                    : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
         } catch (IOException _) {
             return null;
         }

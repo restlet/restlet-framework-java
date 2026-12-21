@@ -182,6 +182,8 @@ public final class McpEventBuffer implements McpEventSource {
                 truncated = true;
             }
             List<McpEvent> events = new ArrayList<>();
+            // The position the page's events follow, past the events skipped before the first.
+            long start = position;
             for (Entry entry : entries) {
                 if (entry.sequence() <= position) {
                     continue;
@@ -193,6 +195,9 @@ public final class McpEventBuffer implements McpEventSource {
                 if (context.notBefore() != null
                         && entry.event().timestamp().isBefore(context.notBefore())) {
                     truncated = true;
+                    if (events.isEmpty()) {
+                        start = position;
+                    }
                     continue;
                 }
                 McpEvent event = entry.event();
@@ -207,7 +212,7 @@ public final class McpEventBuffer implements McpEventSource {
             }
             McpEventPage page = McpEventPage.of(events, cursor(position));
             if (truncated) {
-                page = page.asTruncated();
+                page = page.asTruncatedFrom(cursor(start));
             }
             return position < last ? page.withMore() : page;
         }

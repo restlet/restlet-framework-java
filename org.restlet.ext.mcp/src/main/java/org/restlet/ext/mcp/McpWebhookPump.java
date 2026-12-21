@@ -133,7 +133,7 @@ final class McpWebhookPump {
                 // A full page, or a wake during the read: read again.
             }
         } catch (RuntimeException e) {
-            LOGGER.log(Level.WARNING, "Unable to feed the MCP webhook subscription " + id, e);
+            LOGGER.log(Level.WARNING, e, () -> "Unable to feed the MCP webhook subscription " + id);
             synchronized (this) {
                 running = false;
             }
@@ -174,18 +174,28 @@ final class McpWebhookPump {
             if (McpEventErrors.isTerminal(e.error().code())) {
                 runtime.terminateSubscription(id, e);
             } else {
-                LOGGER.log(Level.FINE, "MCP event source failed for " + id, e);
+                LOGGER.log(Level.FINE, e, () -> "MCP event source failed for " + id);
             }
             return finish(false);
         }
         List<McpWebhookMessage> messages = new ArrayList<>();
         boolean more;
+        String safe;
         synchronized (this) {
             if (stopped) {
                 running = false;
                 return false;
             }
             notBefore = null;
+            if (page.truncated() && page.cursor() != null && !quietGap) {
+                // Before the events after the gap, with the cursor they follow.
+                Map<String, Object> gap = new LinkedHashMap<>();
+                gap.put("type", "gap");
+                gap.put("cursor", inFlight.isEmpty() ? page.gapCursor() : watermark);
+                messages.add(
+                        new McpWebhookMessage(
+                                id, McpEventsRuntime.messageId("gap"), "gap", gap, null));
+            }
             List<McpEvent> events = page.events();
             for (int i = 0; i < events.size(); i++) {
                 McpEvent event = events.get(i);
@@ -208,14 +218,6 @@ final class McpWebhookPump {
                                 runtime.webhookEnvelope(name, event, cursor),
                                 at));
             }
-            if (page.truncated() && page.cursor() != null && !quietGap) {
-                Map<String, Object> gap = new LinkedHashMap<>();
-                gap.put("type", "gap");
-                gap.put("cursor", inFlight.isEmpty() ? page.cursor() : watermark);
-                messages.add(
-                        new McpWebhookMessage(
-                                id, McpEventsRuntime.messageId("gap"), "gap", gap, null));
-            }
             quietGap = false;
             position = page.cursor();
             if (inFlight.isEmpty()) {
@@ -223,8 +225,10 @@ final class McpWebhookPump {
             }
             // Only while the position moves, so that a source stuck on a page isn't spun on.
             more = page.hasMore() && !java.util.Objects.equals(page.cursor(), from);
+            safe = watermark;
         }
-        runtime.persistCursor(id, page.cursor());
+        // Only what is settled: a restart delivers again what was in flight.
+        runtime.persistCursor(id, safe);
         for (McpWebhookMessage message : messages) {
             runtime.schedule(message);
         }
@@ -249,7 +253,10 @@ final class McpWebhookPump {
      */
     void settled(String webhookId) {
         boolean resume;
+        String before;
+        String safe;
         synchronized (this) {
+            before = watermark;
             Slot slot = inFlight.get(webhookId);
             if (slot == null) {
                 return;
@@ -268,6 +275,10 @@ final class McpWebhookPump {
                 watermark = position;
             }
             resume = full && inFlight.size() < MAX_IN_FLIGHT;
+            safe = watermark;
+        }
+        if (!java.util.Objects.equals(before, safe)) {
+            runtime.persistCursor(id, safe);
         }
         if (resume) {
             wake();

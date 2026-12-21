@@ -385,6 +385,8 @@ class McpEventsTestCase {
         assertEquals("notifications/events/active", active.get("method"), active.toString());
         Map<?, ?> params = (Map<?, ?>) active.get("params");
         assertEquals(false, params.get("truncated"));
+        // Confirmed at the cursor given, before the replayed event: resuming from it replays it.
+        assertEquals(cursor, params.get("cursor"));
         assertEquals(30_000, ((Number) params.get("heartbeatMs")).intValue());
         assertEquals(
                 1,
@@ -488,6 +490,88 @@ class McpEventsTestCase {
         assertEquals(true, active.get("truncated"));
         assertEquals(
                 Map.of("n", 3), event(McpListenNotificationsTestCase.next(reader)).get("data"));
+        // The fresh cursor of the gap resumes at the first event after it.
+        List<?> resumed =
+                (List<?>) poll(adapter, (String) active.get("cursor"), Map.of()).get("events");
+        assertEquals(Map.of("n", 3), ((Map<?, ?>) resumed.get(0)).get("data"));
+    }
+
+    /** A gap while streaming is told by a fresh active, with the cursor the next events follow. */
+    @Test
+    void aGapWhileStreamingIsAFreshActive() throws Exception {
+        McpServerAdapter adapter = adapter();
+        McpEventBuffer buffer = new McpEventBuffer(Duration.ofMinutes(1), 2);
+        adapter.getEvents().setSource(buffer);
+        adapter.getEvents().setCheckInterval(Duration.ofHours(1));
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+        EventStreamReader reader = stream(adapter, Map.of());
+        McpListenNotificationsTestCase.next(reader);
+
+        for (int i = 0; i < 5; i++) {
+            buffer.append(ORDERS, Map.of("n", i));
+        }
+        adapter.getEvents().signal(ORDERS);
+        Map<String, Object> gap = McpListenNotificationsTestCase.next(reader);
+        assertEquals("notifications/events/active", gap.get("method"), gap.toString());
+        Map<?, ?> params = (Map<?, ?>) gap.get("params");
+        assertEquals(true, params.get("truncated"));
+        assertEquals(30_000, ((Number) params.get("heartbeatMs")).intValue());
+        assertEquals(
+                Map.of("n", 3), event(McpListenNotificationsTestCase.next(reader)).get("data"));
+        List<?> resumed =
+                (List<?>) poll(adapter, (String) params.get("cursor"), Map.of()).get("events");
+        assertEquals(Map.of("n", 3), ((Map<?, ?>) resumed.get(0)).get("data"));
+    }
+
+    /** A source failing with any exception is reported on the stream, which carries on. */
+    @Test
+    void anUnexpectedSourceFailureIsReportedOnTheStream() throws Exception {
+        McpServerAdapter adapter = adapter();
+        AtomicBoolean failing = new AtomicBoolean();
+        McpEventBuffer buffer = new McpEventBuffer();
+        adapter.getEvents()
+                .setSource(
+                        (type, args, cursor, limit, ctx) -> {
+                            if (failing.get()) {
+                                throw new IllegalStateException("broken");
+                            }
+                            return buffer.check(type, args, cursor, limit, ctx);
+                        });
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        EventStreamReader reader = stream(adapter, Map.of());
+        McpListenNotificationsTestCase.next(reader);
+        failing.set(true);
+        adapter.getEvents().signal(ORDERS);
+        Map<String, Object> error = McpListenNotificationsTestCase.next(reader);
+        assertEquals("notifications/events/error", error.get("method"), error.toString());
+        Map<?, ?> detail = (Map<?, ?>) ((Map<?, ?>) error.get("params")).get("error");
+        assertEquals(-32603, ((Number) detail.get("code")).intValue());
+        assertFalse(detail.toString().contains("broken"), detail.toString());
+
+        failing.set(false);
+        buffer.append(ORDERS, Map.of("n", 1));
+        adapter.getEvents().signal(ORDERS);
+        assertEquals(
+                Map.of("n", 1), event(McpListenNotificationsTestCase.next(reader)).get("data"));
+    }
+
+    /** A source refusing a stream from the start answers a JSON-RPC error, and opens no stream. */
+    @Test
+    void aStreamRefusedAtOnceIsAnError() throws Exception {
+        McpServerAdapter adapter = adapter();
+        adapter.getEvents()
+                .setSource(
+                        (type, args, cursor, limit, ctx) ->
+                                Mono.error(McpEventErrors.forbidden("No access")));
+        adapter.getEvents().put(McpEventType.of(ORDERS, "New orders"));
+        adapter.start();
+
+        Response response = call(adapter, "events/stream", Map.of("name", ORDERS), ORDERS);
+        assertEquals(MediaType.APPLICATION_JSON, response.getEntity().getMediaType());
+        assertEquals(McpEventErrors.FORBIDDEN, code(response));
     }
 
     /** Replacing a type's schema ends its streams with schema_changed. */
@@ -636,6 +720,9 @@ class McpEventsTestCase {
         adapter.start();
 
         assertThrows(IllegalStateException.class, () -> events.setMaxStreams(5));
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> events.getTypes().add(McpEventType.of("direct", null)));
         assertThrows(IllegalStateException.class, () -> events.setListChanged(true));
         // Types may still change.
         events.put(McpEventType.of("later", null));

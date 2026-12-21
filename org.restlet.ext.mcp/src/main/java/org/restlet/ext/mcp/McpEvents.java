@@ -118,13 +118,13 @@ public final class McpEvents {
 
     /**
      * The event types, in {@code events/list} order. Modifiable until the adapter starts; after
-     * that, change them through {@link #put}, {@link #replace} and {@link #remove}, which tell
-     * clients.
+     * that, a read-only view: change them through {@link #put}, {@link #replace} and {@link
+     * #remove}, which tell clients.
      *
      * @return The types.
      */
-    public List<McpEventType> getTypes() {
-        return types;
+    public synchronized List<McpEventType> getTypes() {
+        return configured ? java.util.Collections.unmodifiableList(types) : types;
     }
 
     /**
