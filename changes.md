@@ -89,7 +89,9 @@ Changes log
           Events extension (#1878): `McpEventsClient` reads the extension from `server/discover`,
           lists the event types, polls, streams with `events/stream`, opening it again from the
           last cursor received when it drops or stays silent for three heartbeats, as a
-          `ReconnectPolicy` says, and subscribes and unsubscribes webhook endpoints.
+          `ReconnectPolicy` says, and subscribes and unsubscribes webhook endpoints. Arguments
+          annotated with `x-mcp-header` are mirrored into `Mcp-Param-*` headers, and a request
+          answered with `HeaderMismatch` is sent once more after listing the types again.
           `McpWebhookReceiver` is such an endpoint: it checks the Standard Webhooks signature and
           timestamp of each delivery with the secrets of its subscription, generates secrets
           (`newSecret()`), binds a registered secret to its subscription on its first message, and

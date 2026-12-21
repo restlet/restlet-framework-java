@@ -44,6 +44,11 @@ import reactor.util.retry.Retry;
  * events/stream} resumed from its cursor after a drop, and webhook subscriptions, whose deliveries
  * an {@link McpWebhookReceiver} verifies and answers.
  *
+ * <p>Arguments the event types annotate with {@code x-mcp-header} are mirrored into {@code
+ * Mcp-Param-*} headers. A request the server answers with {@code HeaderMismatch} is sent once more
+ * after listing the types again, as SEP-3415 advises, with the headers the current {@code
+ * inputSchema} calls for; a second mismatch fails the request.
+ *
  * <p>Obtained from {@link McpClientAdapter#getEventsClient()}, which owns its lifecycle; over HTTP
  * only. Experimental.
  */
@@ -259,7 +264,8 @@ public final class McpEventsClient {
     /**
      * Streams events with {@code events/stream}, opening it again from the last cursor received
      * when it drops or the server ends it gracefully, as a policy says. A JSON-RPC error answering
-     * the request ends the stream, ResourceExhausted excepted, which is retried as a drop. The
+     * the request ends the stream, ResourceExhausted excepted, which is retried as a drop, and a
+     * first HeaderMismatch on opening, which is opened again after listing the types again. The
      * cursor moves as notices are handed to the subscriber, so that a drop never loses one waiting
      * for demand; a subscriber slower than three heartbeats makes the stream reconnect, without
      * loss. Cancelling the stream closes it.
@@ -286,6 +292,16 @@ public final class McpEventsClient {
                 () -> {
                     Resume state = new Resume(cursor);
                     return Flux.defer(() -> once(name, arguments, state, told))
+                            .onErrorResume(
+                                    McpEventsClient::isHeaderMismatch,
+                                    _ ->
+                                            refresh(name)
+                                                    .thenMany(
+                                                            Flux.defer(
+                                                                    () ->
+                                                                            once(
+                                                                                    name, arguments,
+                                                                                    state, told))))
                             .retryWhen(
                                     Retry.from(
                                             signals ->
@@ -604,8 +620,48 @@ public final class McpEventsClient {
         return params;
     }
 
-    /** Sends a request and returns its result; an error response fails with an McpException. */
+    /**
+     * Whether a failure is the server's {@code HeaderMismatch}: the {@code Mcp-Param-*} headers
+     * didn't match the annotations it checks, which may have changed since they were listed.
+     */
+    private static boolean isHeaderMismatch(Throwable failure) {
+        return failure instanceof McpException e
+                && !(failure instanceof McpServerErrorException)
+                && e.error().code() == McpEventErrors.HEADER_MISMATCH;
+    }
+
+    /**
+     * Lists the types again after a {@code HeaderMismatch}, as SEP-3415 advises, so that the retry
+     * sends the headers the current {@code inputSchema} calls for. A type no longer listed loses
+     * its annotations; a failed listing leaves them as they were.
+     */
+    private Mono<Void> refresh(String name) {
+        LOGGER.fine(() -> "Listing the MCP event types again after a header mismatch on " + name);
+        return list().doOnNext(
+                        types -> {
+                            if (types.stream().noneMatch(type -> name.equals(type.name()))) {
+                                annotations.remove(name);
+                            }
+                        })
+                .onErrorResume(_ -> Mono.empty())
+                .then();
+    }
+
+    /**
+     * Sends a request and returns its result; an error response fails with an McpException. A
+     * request about an event type answered with {@code HeaderMismatch} is sent once more after
+     * listing the types again; a second mismatch fails.
+     */
     private Mono<Map<String, Object>> result(
+            String method, Map<String, Object> params, String name, boolean longLived) {
+        Mono<Map<String, Object>> once = attempt(method, params, name, longLived);
+        return name == null
+                ? once
+                : once.onErrorResume(
+                        McpEventsClient::isHeaderMismatch, _ -> refresh(name).then(once));
+    }
+
+    private Mono<Map<String, Object>> attempt(
             String method, Map<String, Object> params, String name, boolean longLived) {
         return Mono.defer(
                 () -> {

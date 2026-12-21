@@ -20,12 +20,14 @@ import io.modelcontextprotocol.modern.McpException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.restlet.Client;
@@ -56,6 +58,8 @@ class McpEventsClientTestCase {
     private McpClientAdapter client;
     private Disposable subscription;
     private final List<String> regions = new CopyOnWriteArrayList<>();
+    private final AtomicInteger lists = new AtomicInteger();
+    private volatile boolean stripParams;
 
     @AfterEach
     void cleanup() throws Exception {
@@ -192,10 +196,7 @@ class McpEventsClientTestCase {
         assertFalse(names.contains("order.invalid"), names.toString());
     }
 
-    /**
-     * The Mcp-Param headers the client mirrors pass the server's checks on every events method, and
-     * a server checking an annotation the client didn't list answers HeaderMismatch.
-     */
+    /** The Mcp-Param headers the client mirrors pass the server's checks on every events method. */
     @Test
     void mirroredHeadersPassTheServersChecks() throws Exception {
         BlockingQueue<McpWebhookReceiver.Received> received = new LinkedBlockingQueue<>();
@@ -247,31 +248,65 @@ class McpEventsClientTestCase {
         assertTrue(
                 regions.size() >= 4 && regions.stream().allMatch("eu-west"::equals),
                 regions.toString());
+    }
 
-        // The type gains an annotation the client hasn't listed: its headers no longer match.
-        adapter.getEvents()
-                .put(
-                        McpEventType.of(
+    /**
+     * A HeaderMismatch on a type whose annotations changed since they were listed makes the client
+     * list the types again and retry once, on requests and on streams; a second mismatch fails.
+     */
+    @Test
+    void aHeaderMismatchListsAgainAndRetriesOnce() throws Exception {
+        McpEventsClient events = start();
+        events.list().block(WAIT);
+
+        // The type gains an annotation the client hasn't listed: its first headers don't match.
+        adapter.getEvents().put(annotated(Map.of("region", "Region")));
+        int listed = lists.get();
+        assertTrue(
+                events.poll(ORDERS, Map.of("region", "eu"), null, null)
+                        .block(WAIT)
+                        .events()
+                        .isEmpty());
+        assertEquals(listed + 1, lists.get());
+        assertEquals(List.of("eu"), regions);
+
+        adapter.getEvents().put(annotated(Map.of("region", "Region", "zone", "Zone")));
+        listed = lists.get();
+        BlockingQueue<McpEventNotice> notices = new LinkedBlockingQueue<>();
+        subscription =
+                events.stream(
                                 ORDERS,
-                                "New orders",
-                                Map.of(
-                                        "type",
-                                        "object",
-                                        "properties",
-                                        Map.of(
-                                                "region",
-                                                Map.of(
-                                                        "type",
-                                                        "string",
-                                                        "x-mcp-header",
-                                                        "Region"))),
+                                Map.of("region", "eu", "zone", "z1"),
                                 null,
-                                null));
+                                AT_ONCE,
+                                recorder(new CopyOnWriteArrayList<>()))
+                        .subscribe(notices::add);
+        assertInstanceOf(McpEventNotice.Active.class, next(notices));
+        assertEquals(listed + 1, lists.get());
+
+        // Headers that never match: listed again once, then the mismatch reaches the caller.
+        stripParams = true;
+        listed = lists.get();
         McpException mismatch =
                 assertThrows(
                         McpException.class,
                         () -> events.poll(ORDERS, Map.of("region", "eu"), null, null).block(WAIT));
         assertEquals(McpEventErrors.HEADER_MISMATCH, mismatch.error().code());
+        assertEquals(listed + 1, lists.get());
+    }
+
+    /** The orders type, its string arguments annotated with the given header names. */
+    private static McpEventType annotated(Map<String, String> headers) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        headers.forEach(
+                (argument, header) ->
+                        properties.put(argument, Map.of("type", "string", "x-mcp-header", header)));
+        return McpEventType.of(
+                ORDERS,
+                "New orders",
+                Map.of("type", "object", "properties", properties),
+                null,
+                null);
     }
 
     /** Stopping the client adapter ends its streams, which no attempt can reopen. */
@@ -390,6 +425,13 @@ class McpEventsClientTestCase {
                 new Filter() {
                     @Override
                     protected int beforeHandle(Request request, Response response) {
+                        if ("events/list"
+                                .equals(request.getHeaders().getFirstValue("Mcp-Method", true))) {
+                            lists.incrementAndGet();
+                        }
+                        if (stripParams) {
+                            request.getHeaders().removeAll("Mcp-Param-Region", true);
+                        }
                         String region =
                                 request.getHeaders().getFirstValue("Mcp-Param-Region", true);
                         if (region != null) {
