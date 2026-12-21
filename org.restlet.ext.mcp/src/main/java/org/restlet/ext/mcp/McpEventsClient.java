@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.internal.McpModernHttpTransport;
@@ -322,7 +323,7 @@ public final class McpEventsClient {
     /** The state of a stream across its connections. */
     private static final class Resume {
         private volatile String cursor;
-        private volatile int attempts;
+        private final AtomicInteger attempts = new AtomicInteger();
         private volatile boolean connected;
 
         private Resume(String cursor) {
@@ -362,14 +363,14 @@ public final class McpEventsClient {
             state.connected = false;
             listener.onDisconnect(failure instanceof GracefulEnd ? null : failure);
         }
-        state.attempts++;
+        int attempt = state.attempts.incrementAndGet();
         // A graceful end is judged as a normal end.
         Throwable judged = failure instanceof GracefulEnd ? null : failure;
-        if (!policy.shouldRetry(state.attempts, judged)) {
+        if (!policy.shouldRetry(attempt, judged)) {
             listener.onGiveUp(judged);
             return Mono.error(failure);
         }
-        return Mono.delay(policy.delay(state.attempts));
+        return Mono.delay(policy.delay(attempt));
     }
 
     /** One {@code events/stream} request, from the state's cursor. */
@@ -440,20 +441,20 @@ public final class McpEventsClient {
                 }
                 if (!state.connected) {
                     state.connected = true;
-                    listener.onConnect(state.attempts);
+                    listener.onConnect(state.attempts.get());
                 }
             }
             case McpEventNotice.Event event -> {
                 if (event.event().cursor() != null) {
                     state.cursor = event.event().cursor();
                 }
-                state.attempts = 0;
+                state.attempts.set(0);
             }
             case McpEventNotice.Heartbeat heartbeat -> {
                 if (heartbeat.cursor() != null) {
                     state.cursor = heartbeat.cursor();
                 }
-                state.attempts = 0;
+                state.attempts.set(0);
             }
             case McpEventNotice.Terminated terminated -> {
                 // Ends the stream for good, as stream() takes until it.
