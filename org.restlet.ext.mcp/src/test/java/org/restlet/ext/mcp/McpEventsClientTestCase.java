@@ -192,6 +192,88 @@ class McpEventsClientTestCase {
         assertFalse(names.contains("order.invalid"), names.toString());
     }
 
+    /**
+     * The Mcp-Param headers the client mirrors pass the server's checks on every events method, and
+     * a server checking an annotation the client didn't list answers HeaderMismatch.
+     */
+    @Test
+    void mirroredHeadersPassTheServersChecks() throws Exception {
+        BlockingQueue<McpWebhookReceiver.Received> received = new LinkedBlockingQueue<>();
+        McpWebhookReceiver receiver = new McpWebhookReceiver(null, received::add);
+        receiver.register(SECRET);
+        Server hook = new Server(new Context(), Protocol.HTTP, 0, receiver);
+        servers.add(hook);
+        hook.start();
+        URI url = URI.create("http://127.0.0.1:" + hook.getActualPort() + "/hook");
+        McpEventsClient events = start(url);
+        adapter.getEvents()
+                .put(
+                        McpEventType.of(
+                                "order.shipped",
+                                "Shipped orders",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of(
+                                                "region",
+                                                Map.of("type", "string", "x-mcp-header", "Region"),
+                                                "priority",
+                                                Map.of(
+                                                        "type",
+                                                        "integer",
+                                                        "x-mcp-header",
+                                                        "Priority"))),
+                                null,
+                                null));
+        Map<String, Object> arguments = Map.of("region", "eu-west", "priority", 2);
+
+        String cursor = events.poll("order.shipped", arguments, null, null).block(WAIT).cursor();
+        BlockingQueue<McpEventNotice> notices = new LinkedBlockingQueue<>();
+        subscription =
+                events.stream(
+                                "order.shipped",
+                                arguments,
+                                cursor,
+                                AT_ONCE,
+                                recorder(new CopyOnWriteArrayList<>()))
+                        .subscribe(notices::add);
+        assertInstanceOf(McpEventNotice.Active.class, next(notices));
+        McpWebhookRegistration registration =
+                events.subscribe("order.shipped", arguments, url, SECRET, null, Duration.ofHours(1))
+                        .block(WAIT);
+        assertNotNull(registration.id());
+        events.unsubscribe("order.shipped", arguments, url).block(WAIT);
+        assertTrue(
+                regions.size() >= 4 && regions.stream().allMatch("eu-west"::equals),
+                regions.toString());
+
+        // The type gains an annotation the client hasn't listed: its headers no longer match.
+        adapter.getEvents()
+                .put(
+                        McpEventType.of(
+                                ORDERS,
+                                "New orders",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of(
+                                                "region",
+                                                Map.of(
+                                                        "type",
+                                                        "string",
+                                                        "x-mcp-header",
+                                                        "Region"))),
+                                null,
+                                null));
+        McpException mismatch =
+                assertThrows(
+                        McpException.class,
+                        () -> events.poll(ORDERS, Map.of("region", "eu"), null, null).block(WAIT));
+        assertEquals(McpEventErrors.HEADER_MISMATCH, mismatch.error().code());
+    }
+
     /** Stopping the client adapter ends its streams, which no attempt can reopen. */
     @Test
     void aStreamEndsWhenTheClientStops() throws Exception {
