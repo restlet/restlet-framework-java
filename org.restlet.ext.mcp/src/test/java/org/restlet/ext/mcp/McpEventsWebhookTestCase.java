@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
@@ -44,6 +45,8 @@ import org.restlet.Server;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
+import org.restlet.ext.crypto.StandardWebhooks;
+import org.restlet.ext.crypto.WebhookVerificationException;
 import org.restlet.representation.EventStreamReader;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.security.User;
@@ -246,6 +249,34 @@ class McpEventsWebhookTestCase {
 
         Map<String, Object> other = McpEventsTestCase.result(subscribeAs("bob", adapter, url));
         assertNotEquals(id, other.get("id"));
+    }
+
+    /**
+     * The ext.crypto Standard Webhooks verifier, as any Standard Webhooks receiver, accepts the
+     * deliveries: under the secret of the subscription, then under each secret of a rotation, while
+     * both sign.
+     */
+    @Test
+    void deliveriesVerifyWithTheCryptoVerifier() throws Exception {
+        String url = startReceiver();
+        McpServerAdapter adapter = adapter(url);
+        adapter.getEvents().setTrustedCallbacks((principal, uri) -> true);
+        adapter.start();
+        McpEventsTestCase.result(subscribe(adapter, url, SECRET));
+
+        adapter.getEvents().emit(ORDERS, Map.of("n", 1));
+        Received delivered = next();
+        assertEquals(Map.of("n", 1), delivered.json().get("data"));
+        assertCryptoVerifies(delivered, SECRET);
+        assertThrows(
+                WebhookVerificationException.class, () -> assertCryptoVerifies(delivered, ROTATED));
+
+        McpEventsTestCase.result(subscribe(adapter, url, ROTATED));
+        adapter.getEvents().emit(ORDERS, Map.of("n", 2));
+        Received rotated = next();
+        assertEquals(Map.of("n", 2), rotated.json().get("data"));
+        assertCryptoVerifies(rotated, ROTATED);
+        assertCryptoVerifies(rotated, SECRET);
     }
 
     /** Unsubscribing stops deliveries; a second time the subscription is unknown. */
@@ -477,6 +508,17 @@ class McpEventsWebhookTestCase {
     private static Request as(String user, Request request) {
         request.getClientInfo().setUser(new User(user));
         return request;
+    }
+
+    /** Verifies a delivery with the ext.crypto Standard Webhooks verifier and a secret. */
+    private static void assertCryptoVerifies(Received request, String secret)
+            throws WebhookVerificationException {
+        new StandardWebhooks(secret)
+                .verify(
+                        request.header(StandardWebhooks.HEADER_ID),
+                        request.header(StandardWebhooks.HEADER_TIMESTAMP),
+                        request.header(StandardWebhooks.HEADER_SIGNATURE),
+                        request.body().getBytes(StandardCharsets.UTF_8));
     }
 
     /** Checks one of the {@code v1} signatures against a secret, as a receiver would. */

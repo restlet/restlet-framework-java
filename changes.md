@@ -234,6 +234,11 @@ Changes log
           response sending bytes slowly: the call fails with a 1001 (communication error) status
           holding a `SocketTimeoutException`, or, after the response head, reading the rest of the
           entity fails and the connection is closed.
+    - Misc
+        - The MCP extension now depends on the Crypto extension, whose `StandardWebhooks` signs the
+          MCP Events webhook deliveries and checks the signatures that `McpWebhookReceiver`
+          receives, in place of an HMAC of its own. The headers, signatures and secrets are
+          unchanged (#1894).
 
 - 3.0 Milestone 4 (12-06-2026)
     - Enhancements

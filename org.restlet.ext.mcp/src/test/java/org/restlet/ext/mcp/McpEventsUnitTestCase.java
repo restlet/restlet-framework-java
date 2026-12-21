@@ -89,22 +89,30 @@ class McpEventsUnitTestCase {
         assertFalse(McpWebhookSignature.isValidSecret(null));
     }
 
-    /** The Standard Webhooks test vector. */
+    /** The Standard Webhooks test vector picks its secret, among others, in any position. */
     @Test
     void signaturesFollowStandardWebhooks() {
-        String body = "{\"test\": 2432232314}";
-        String signature =
-                McpWebhookSignature.sign(
-                        List.of(SECRET),
-                        "msg_p5jXN8AQM9LWM0D4loKWxJek",
+        byte[] body = "{\"test\": 2432232314}".getBytes(StandardCharsets.UTF_8);
+        String id = "msg_p5jXN8AQM9LWM0D4loKWxJek";
+        String vector = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
+        String other = "whsec_" + Base64.getEncoder().encodeToString(new byte[32]);
+        assertEquals(
+                SECRET, McpWebhookSignature.match(vector, List.of(SECRET), id, 1614265330, body));
+        assertEquals(
+                SECRET,
+                McpWebhookSignature.match(
+                        "v2a,AAAA  v1,AAAA " + vector + " ",
+                        List.of(other, SECRET),
+                        id,
                         1614265330,
-                        body.getBytes(StandardCharsets.UTF_8));
-        assertEquals("v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=", signature);
-
-        String both =
-                McpWebhookSignature.sign(
-                        List.of(SECRET, SECRET), "id", 1, body.getBytes(StandardCharsets.UTF_8));
-        assertEquals(2, both.split(" ").length);
+                        body));
+        assertNull(McpWebhookSignature.match(vector, List.of(other), id, 1614265330, body));
+        assertNull(McpWebhookSignature.match(vector, List.of(SECRET), id, 1614265331, body));
+        assertNull(
+                McpWebhookSignature.match(
+                        vector.substring(3), List.of(SECRET), id, 1614265330, body));
+        assertNull(McpWebhookSignature.match(null, List.of(SECRET), id, 1614265330, body));
+        assertNull(McpWebhookSignature.match(vector, List.of(SECRET), "", 1614265330, body));
     }
 
     /** Canonical JSON sorts keys at every depth. */

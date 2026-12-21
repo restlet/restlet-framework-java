@@ -30,8 +30,8 @@ import org.restlet.Response;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
+import org.restlet.ext.crypto.StandardWebhooks;
 import org.restlet.ext.mcp.internal.McpCallbackAddresses;
-import org.restlet.ext.mcp.internal.McpWebhookSignature;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
 
@@ -143,12 +143,13 @@ final class McpWebhookSender {
                         Method.POST,
                         url.toString(),
                         new ByteArrayRepresentation(body, MediaType.APPLICATION_JSON));
-        request.getHeaders().set("webhook-id", webhookId);
-        request.getHeaders().set("webhook-timestamp", Long.toString(timestamp));
+        request.getHeaders().set(StandardWebhooks.HEADER_ID, webhookId);
+        request.getHeaders().set(StandardWebhooks.HEADER_TIMESTAMP, Long.toString(timestamp));
+        // One v1 signature per secret: both the current and the previous one during a rotation.
         request.getHeaders()
                 .set(
-                        "webhook-signature",
-                        McpWebhookSignature.sign(secrets, webhookId, timestamp, body));
+                        StandardWebhooks.HEADER_SIGNATURE,
+                        new StandardWebhooks(secrets).sign(webhookId, timestamp, body));
         request.getHeaders().set(McpEvents.SUBSCRIPTION_ID_HEADER, subscriptionId);
         CompletableFuture<Answer> answer =
                 CompletableFuture.supplyAsync(
