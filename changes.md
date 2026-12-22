@@ -108,8 +108,9 @@ Changes log
           (#1898).
     - Enhancements
         - `McpClientAdapter.listResources()`, `listResourceTemplates()` and `listPrompts()` list
-          in both eras, on the modern types, like `listTools()`: a caller no longer needs the SDK
-          client of the modern era, which a legacy server has none of (#1899).
+          in both eras, on the modern types, like `listTools()`: a caller no longer needs the
+          modern era's SDK client, which the adapter doesn't have when the server is legacy
+          (#1899).
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
           `events/list`, `events/poll`, `events/stream`, `events/subscribe` and

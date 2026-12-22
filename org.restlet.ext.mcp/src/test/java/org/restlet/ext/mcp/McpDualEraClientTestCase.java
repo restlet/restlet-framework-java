@@ -945,6 +945,7 @@ class McpDualEraClientTestCase {
             client.setRequestTimeout(WAIT);
             client.setProtocolVersion(revision);
             closing.add(client);
+            cursors.clear();
             assertThrows(IllegalStateException.class, () -> client.listResources(null));
             assertThrows(IllegalStateException.class, () -> client.listResourceTemplates(null));
             assertThrows(IllegalStateException.class, () -> client.listPrompts(null));
@@ -971,6 +972,8 @@ class McpDualEraClientTestCase {
                     prompts.prompts().stream().map(p -> p.name()).toList(),
                     revision);
 
+            assertEquals(List.of(), cursors, revision);
+
             // Neither server pages, so the cursor changes nothing it lists; what matters is that
             // the server gets it.
             cursors.clear();
@@ -986,6 +989,50 @@ class McpDualEraClientTestCase {
                     cursors,
                     revision);
         }
+    }
+
+    /**
+     * Without the {@code resources} capability, the legacy client refuses to list resources and
+     * resource templates without asking the server; a {@code 2026-07-28} server answers with an
+     * error.
+     */
+    @Test
+    void listsNoResourcesFromAServerWithoutThem() throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        List<String> methods = new CopyOnWriteArrayList<>();
+        String target =
+                serve(
+                        new Filter(null, served) {
+                            @Override
+                            protected int beforeHandle(Request request, Response response) {
+                                methods.add(method(request));
+                                return CONTINUE;
+                            }
+                        },
+                        served::stop,
+                        served);
+
+        McpClientAdapter legacy = explicit(target);
+        legacy.start();
+        methods.clear();
+        assertThrows(IllegalStateException.class, () -> legacy.listResources(null));
+        assertThrows(IllegalStateException.class, () -> legacy.listResourceTemplates(null));
+        assertEquals(List.of(), methods);
+
+        McpClientAdapter modern = new McpClientAdapter(connector, target);
+        modern.setRequestTimeout(WAIT);
+        modern.setProtocolVersion(McpProtocol.MODERN_VERSION);
+        closing.add(modern);
+        modern.start();
+        methods.clear();
+        assertThrows(
+                io.modelcontextprotocol.modern.McpException.class,
+                () -> modern.listResources(null));
+        assertThrows(
+                io.modelcontextprotocol.modern.McpException.class,
+                () -> modern.listResourceTemplates(null));
+        assertEquals(List.of("resources/list", "resources/templates/list"), methods);
     }
 
     /** The {@code method:cursor} of a list request carrying a cursor, read without consuming it. */
