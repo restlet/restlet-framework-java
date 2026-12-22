@@ -509,8 +509,9 @@ class McpDualEraClientTestCase {
 
     /**
      * A probe answered with an event stream and an error status is judged as a JSON answer is: a
-     * refusal keeps its status, a modern-only error fails the start, and an unsupported version
-     * error naming a legacy revision leads to the handshake.
+     * refusal keeps its status, a modern-only error or a server error fails the start, a stream
+     * without the response goes by its status, and an unsupported version error naming a legacy
+     * revision leads to the handshake.
      */
     @Test
     void judgesAProbeAnsweredWithAnEventStreamAsAJsonAnswer() throws Exception {
@@ -547,6 +548,31 @@ class McpDualEraClientTestCase {
                 error.toString());
         assertEquals(0, handshakes.get());
         assertNull(McpEras.get(modern));
+
+        String failing =
+                serve(new UnsupportedModern(-32603, null, counted).status(503).events(), () -> {});
+        McpClientAdapter unavailable = adapter(failing);
+
+        assertThrows(RuntimeException.class, unavailable::start);
+        assertEquals(0, handshakes.get());
+        assertNull(McpEras.get(failing));
+
+        Restlet silent =
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+                        response.setEntity(
+                                new StringRepresentation(
+                                        ": no response\n\n", MediaType.TEXT_EVENT_STREAM));
+                    }
+                };
+        String forbidden = serve(silent, () -> {});
+        McpClientAdapter refusedWithoutResponse = adapter(forbidden);
+
+        RuntimeException bare = assertThrows(RuntimeException.class, refusedWithoutResponse::start);
+        assertEquals(403, statusOf(bare), bare.toString());
+        assertNull(McpEras.get(forbidden));
 
         McpServerAdapter served = new McpServerAdapter();
         McpServerAdapterTestCase.addEcho(served);

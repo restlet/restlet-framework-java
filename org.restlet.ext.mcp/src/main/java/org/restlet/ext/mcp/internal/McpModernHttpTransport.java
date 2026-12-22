@@ -468,8 +468,15 @@ public final class McpModernHttpTransport implements McpClientTransport {
                 boolean response = message instanceof JsonRpc.JSONRPCResponse;
                 boolean ours = response && sameId(((JsonRpc.JSONRPCResponse) message).id(), id);
                 if (ours) {
-                    // As for a single reply: a probe's refusal keeps its status.
-                    refused((JsonRpc.JSONRPCResponse) message, answer.getStatus(), rpc);
+                    // As for a single reply: a probe's error keeps the status of its stream.
+                    JsonRpc.JSONRPCResponse reply = (JsonRpc.JSONRPCResponse) message;
+                    if (reply.error() != null
+                            && answer.getStatus().isServerError()
+                            && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())) {
+                        throw new McpServerErrorException(
+                                reply.error(), answer.getStatus().getCode());
+                    }
+                    refused(reply, answer.getStatus(), rpc);
                     release.run(); // As for a single reply: the subscriber may call at once.
                 }
                 if (!response || ours) {
@@ -479,6 +486,11 @@ public final class McpModernHttpTransport implements McpClientTransport {
                     return;
                 }
             }
+        }
+        if (answer.getStatus().isError() && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())) {
+            // As for a single reply without its response: the probe goes by its status.
+            throw new McpHttpStatusException(
+                    "MCP HTTP failure: " + answer.getStatus(), answer.getStatus().getCode(), null);
         }
         throw new IOException("MCP event stream ended without a response");
     }
