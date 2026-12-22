@@ -126,8 +126,8 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     /**
      * Whether a failed start proves the server isn't a legacy one: a JSON-RPC error answering
      * {@code initialize}, or a {@code 4xx} refusing the request itself, as {@link
-     * McpHttpStatusException#isUnsupportedRequest()} tells. A {@code 401}, {@code 403}, {@code 407}
-     * or {@code 429}, a timeout or a {@code 5xx} proves nothing.
+     * McpHttpStatusException#isUnsupportedRequest()} tells. Another {@code 4xx}, such as a {@code
+     * 401}, {@code 403}, {@code 407} or {@code 429}, a timeout or a {@code 5xx} proves nothing.
      *
      * @param failure The failure.
      * @return True if it does.

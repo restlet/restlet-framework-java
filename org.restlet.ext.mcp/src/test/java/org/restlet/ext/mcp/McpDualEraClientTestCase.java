@@ -557,10 +557,12 @@ class McpDualEraClientTestCase {
         assertEquals(0, handshakes.get());
         assertNull(McpEras.get(failing));
 
+        List<String> silenced = new CopyOnWriteArrayList<>();
         Restlet silent =
                 new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
+                        silenced.add(method(request));
                         response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
                         response.setEntity(
                                 new StringRepresentation(
@@ -572,6 +574,7 @@ class McpDualEraClientTestCase {
 
         RuntimeException bare = assertThrows(RuntimeException.class, refusedWithoutResponse::start);
         assertEquals(403, statusOf(bare), bare.toString());
+        assertEquals(List.of("server/discover"), silenced);
         assertNull(McpEras.get(forbidden));
 
         McpServerAdapter behind = new McpServerAdapter();
