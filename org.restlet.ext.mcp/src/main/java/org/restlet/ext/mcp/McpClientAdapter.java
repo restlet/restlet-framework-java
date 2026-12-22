@@ -44,12 +44,15 @@ import reactor.util.context.ContextView;
  * Lifecycle facade of an MCP client, on the SDK's {@code 2026-07-28} types. Borrowed Restlet
  * connectors are never stopped.
  *
- * <p>By default it speaks MCP {@link McpProtocol#VERSION} through the SDK's client, behind a legacy
- * edge. With {@link #setProtocolVersion(String)} set to {@link McpProtocol#MODERN_VERSION}, it
- * speaks {@code 2026-07-28} instead, experimentally, over HTTP or stdio: {@link #start()} discovers
- * the server, and {@link #getModernClient()}, the SDK's client over this adapter's connector or
- * stream, makes the requests, the task-augmented ones excepted, which {@link #getTasksClient()}
- * makes, over HTTP only for now.
+ * <p>By default it speaks a legacy revision through the SDK's client, behind a legacy edge: its
+ * {@code initialize} offers {@link McpProtocol#VERSION}, and accepts any other of {@link
+ * McpProtocol#LEGACY_VERSIONS} that the server answers with, as the version negotiation of MCP
+ * specifies, so it reaches a server speaking an earlier revision only, without a probe. With {@link
+ * #setProtocolVersion(String)} set to {@link McpProtocol#MODERN_VERSION}, it speaks {@code
+ * 2026-07-28} instead, experimentally, over HTTP or stdio: {@link #start()} discovers the server,
+ * and {@link #getModernClient()}, the SDK's client over this adapter's connector or stream, makes
+ * the requests, the task-augmented ones excepted, which {@link #getTasksClient()} makes, over HTTP
+ * only for now.
  *
  * <p>With {@link McpProtocol#AUTO}, also experimental, it speaks whichever era the server does, as
  * the 2026-07-28 revision specifies for a dual-era client. Over HTTP, {@link #start()} sends {@code
@@ -203,7 +206,7 @@ public final class McpClientAdapter implements AutoCloseable {
      * {@linkplain #setRequestCustomizer(Consumer) request customizer}: the Reactor context the call
      * was subscribed with, so a caller passes per-call state, such as credentials rendered from the
      * call's parameters, with {@code contextWrite} on the call, as the customizer runs on a worker
-     * thread of the transport. A legacy (2025-11-25) request is not given it.
+     * thread of the transport. A legacy request is not given it.
      *
      * @param value The customizer, which gets the request and the context of its call.
      */
@@ -218,9 +221,10 @@ public final class McpClientAdapter implements AutoCloseable {
 
     /**
      * Sets the MCP revision spoken: {@link McpProtocol#VERSION}, the default, through the SDK's
-     * client; {@link McpProtocol#MODERN_VERSION} through {@link #getModernClient()}, over HTTP or
-     * stdio; or {@link McpProtocol#AUTO}, whichever the server speaks. Experimental for {@code
-     * 2026-07-28} and {@code auto}.
+     * client, which also accepts an earlier revision of {@link McpProtocol#LEGACY_VERSIONS} that a
+     * legacy server answers its {@code initialize} with; {@link McpProtocol#MODERN_VERSION} through
+     * {@link #getModernClient()}, over HTTP or stdio; or {@link McpProtocol#AUTO}, whichever the
+     * server speaks. Experimental for {@code 2026-07-28} and {@code auto}.
      *
      * @param value The revision, or {@link McpProtocol#AUTO}.
      */
@@ -436,7 +440,7 @@ public final class McpClientAdapter implements AutoCloseable {
             } else if (McpProtocol.AUTO.equals(protocolVersion)) {
                 startAuto();
             } else {
-                startLegacy(List.of(McpProtocol.VERSION));
+                startLegacy(McpProtocol.LEGACY_VERSIONS);
             }
         } catch (RuntimeException e) {
             try {

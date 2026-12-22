@@ -14,6 +14,11 @@ import java.util.List;
  * The explicitly supported, sessionless MCP profile. No Ikanos compatibility profile is implied.
  */
 public final class McpProtocol {
+    /**
+     * The legacy revision a {@link McpClientAdapter} offers in its {@code initialize}, by default:
+     * it accepts any of {@link #LEGACY_VERSIONS} that the server answers with. The revision {@link
+     * McpServerAdapter} answers a legacy client with.
+     */
     public static final String VERSION = "2025-11-25";
 
     /**
@@ -30,8 +35,8 @@ public final class McpProtocol {
     public static final String AUTO = "auto";
 
     /**
-     * The handshake-based revisions an {@link #AUTO} client accepts from a legacy server, newest
-     * first.
+     * The handshake-based revisions a {@link McpClientAdapter} accepts from a legacy server, newest
+     * first, whether set to {@link #VERSION} or {@link #AUTO}.
      */
     public static final List<String> LEGACY_VERSIONS =
             List.of(VERSION, "2025-06-18", "2025-03-26", "2024-11-05");

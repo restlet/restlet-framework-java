@@ -885,6 +885,49 @@ class McpDualEraClientTestCase {
     }
 
     /**
+     * An explicit legacy client, {@link McpProtocol#VERSION}, sends no probe: its {@code
+     * initialize} offers that revision, and it accepts each earlier one a legacy server answers
+     * with, sent with the requests that follow, without remembering an era. A revision it doesn't
+     * know fails the start.
+     */
+    @Test
+    void anExplicitLegacyClientNegotiatesEachLegacyRevision() throws Exception {
+        for (String revision : McpProtocol.LEGACY_VERSIONS) {
+            Legacy legacy = legacy();
+            legacy.host.negotiate = revision;
+
+            McpClientAdapter client = explicit(legacy.target);
+            client.start();
+
+            assertEquals(revision, client.getNegotiatedVersion());
+            assertEquals(List.of("initialize"), legacy.host.methods.subList(0, 1));
+            assertFalse(legacy.host.methods.contains("server/discover"));
+            assertEquals(McpProtocol.VERSION, legacy.host.versions.getFirst());
+            assertEquals(
+                    "echo:" + revision, text(client.callTool("echo", Map.of("text", revision))));
+            assertEquals(revision, legacy.host.versions.getLast(), legacy.host.versions.toString());
+            assertNull(McpEras.get(legacy.target));
+        }
+
+        Legacy unlisted = legacy();
+        unlisted.host.negotiate = "2024-10-07";
+        McpClientAdapter client = explicit(unlisted.target);
+
+        assertThrows(RuntimeException.class, client::start);
+        assertFalse(client.isStarted());
+    }
+
+    /** A client set to {@link McpProtocol#VERSION}, keeping legacy sessions, not started. */
+    private McpClientAdapter explicit(String target) {
+        McpClientAdapter client = new McpClientAdapter(connector, target);
+        client.setRequestTimeout(WAIT);
+        client.setProtocolVersion(McpProtocol.VERSION);
+        client.setLegacySessions(true);
+        closing.add(client);
+        return client;
+    }
+
+    /**
      * The revision reported follows the handshake made after an expired session, which may
      * negotiate another one.
      */
