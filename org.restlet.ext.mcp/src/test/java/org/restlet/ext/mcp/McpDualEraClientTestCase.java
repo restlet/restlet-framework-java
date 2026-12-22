@@ -545,6 +545,23 @@ class McpDualEraClientTestCase {
         assertEquals("server/discover", methods.getFirst());
         assertEquals(McpEras.MODERN, McpEras.get(target));
         assertEquals("echo:" + code, text(next.callTool("echo", Map.of("text", "" + code))));
+
+        // Past the probe, a refusal reaches the caller as before: a JSON-RPC error by its code,
+        // not as a refused probe.
+        refuse.set(true);
+        RuntimeException call =
+                assertThrows(RuntimeException.class, () -> next.callTool("echo", Map.of()));
+        if (correlated) {
+            Throwable cause = reactor.core.Exceptions.unwrap(call);
+            assertTrue(
+                    cause instanceof io.modelcontextprotocol.modern.McpException mcp
+                            && !(cause instanceof McpClientRefusedException)
+                            && mcp.error().code() == -32001
+                            && "Refused".equals(mcp.error().message()),
+                    label + ": " + cause);
+        } else {
+            assertEquals(code, statusOf(call), label + ": " + call);
+        }
     }
 
     /**

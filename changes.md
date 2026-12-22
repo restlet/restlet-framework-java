@@ -18,6 +18,10 @@ Changes log
           (#1844). Each cookie has its own key, derived from the secret key of the application,
           which must have at least 16 bytes. Cookies of the former format are rejected, unless
           `setEncryptAlgorithm("AES")` selects the former algorithm.
+        - An MCP client in the experimental `McpProtocol.AUTO` mode now fails to start with a legacy
+          server that refuses `server/discover` with a `4xx` other than `400`, `404`, `405`, `406`
+          or `415`, such as a `403` from a gateway allowing known methods only, where it fell back
+          to the `initialize` handshake. Select `McpProtocol.VERSION` for such a server (#1900).
     - Bugs fixed
         - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
           was still arriving when the server closed the connection, such as an error answered
@@ -86,9 +90,7 @@ Changes log
           `400`, `404`, `405`, `406` or `415`, as a server answers a method or a message shape it
           does not know, now marks a legacy server. Another `4xx` now fails the start with its
           status and remembers no era, so the next start probes again. Answering the first request
-          of a remembered era, it no longer makes the client forget that era. A legacy server that
-          refuses `server/discover` with such a status now fails the start in `AUTO` mode: select
-          `McpProtocol.VERSION` for it (#1900).
+          of a remembered era, such a status no longer makes the client forget that era (#1900).
     - Enhancements
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
