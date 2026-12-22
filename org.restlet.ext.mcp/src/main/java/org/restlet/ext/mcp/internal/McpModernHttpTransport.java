@@ -69,7 +69,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
 
     /**
      * The JSON-RPC errors the SDK's client, or a dual-era client, acts on by their code, whatever
-     * the HTTP status: an unsupported version, a header mismatch, a missing client capability.
+     * their {@code 4xx} status: an unsupported version, a header mismatch, a missing client
+     * capability. Keep in step with the modern errors of {@code McpClientAdapter.isLegacy}.
      */
     private static final Set<Integer> SDK_ERRORS =
             Set.of(
