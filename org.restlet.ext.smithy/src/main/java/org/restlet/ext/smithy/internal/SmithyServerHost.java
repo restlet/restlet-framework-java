@@ -399,23 +399,7 @@ public final class SmithyServerHost implements AutoCloseable {
     private static void write(HttpJob job, Response response, Exchange exchange) {
         var smithyResponse = job.response();
         response.setStatus(Status.valueOf(smithyResponse.getStatusCode()));
-        // The body decides of the type and of the encoding of the entity, the connector of the
-        // framing: the other headers are written as serialized.
-        smithyResponse
-                .headers()
-                .forEachEntry(
-                        (name, value) -> {
-                            if (CONTENT_TYPE.equalsIgnoreCase(name)
-                                    || CONTENT_ENCODING.equalsIgnoreCase(name)) {
-                                org.restlet.Context.getCurrentLogger()
-                                        .log(
-                                                java.util.logging.Level.FINE,
-                                                "The header \"{0}\" of the Smithy response is not written: the body decides of it.",
-                                                name);
-                            } else {
-                                response.getHeaders().add(name, value);
-                            }
-                        });
+        copyHeaders(smithyResponse, response);
         DataStream body = smithyResponse.getSerializedValue();
         if (body == null || body.contentLength() == 0) {
             close(body);
@@ -457,6 +441,29 @@ public final class SmithyServerHost implements AutoCloseable {
     }
 
     /**
+     * Copies the headers of a Smithy response to the Restlet response. The body decides of the
+     * type and of the encoding of the entity, the connector of the framing: the other headers are
+     * written as serialized.
+     */
+    private static void copyHeaders(HttpResponse smithyResponse, Response response) {
+        smithyResponse
+                .headers()
+                .forEachEntry(
+                        (name, value) -> {
+                            if (CONTENT_TYPE.equalsIgnoreCase(name)
+                                    || CONTENT_ENCODING.equalsIgnoreCase(name)) {
+                                org.restlet.Context.getCurrentLogger()
+                                        .log(
+                                                java.util.logging.Level.FINE,
+                                                "The header \"{0}\" of the Smithy response is not written: the body decides of it.",
+                                                name);
+                            } else {
+                                response.getHeaders().add(name, value);
+                            }
+                        });
+    }
+
+    /**
      * Writes a response whose body is an output event stream, each event as soon as the operation
      * writes it. The stream holds the call's slot until it ends, and the server's stop ends it.
      */
@@ -464,9 +471,7 @@ public final class SmithyServerHost implements AutoCloseable {
             HttpJob job, EventStreams events, Response response, Exchange exchange) {
         var smithyResponse = job.response();
         response.setStatus(Status.valueOf(smithyResponse.getStatusCode()));
-        var raw = new Series<Header>(Header.class);
-        smithyResponse.headers().forEachEntry(raw::add);
-        response.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS, raw);
+        copyHeaders(smithyResponse, response);
         EventBody body = (EventBody) smithyResponse.getSerializedValue();
         exchange.body.set(body);
         streams.add(body);
