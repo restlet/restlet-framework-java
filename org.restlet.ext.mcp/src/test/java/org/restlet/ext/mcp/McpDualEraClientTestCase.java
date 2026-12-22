@@ -507,34 +507,57 @@ class McpDualEraClientTestCase {
     }
 
     /**
-     * A refusal answering the probe with an event stream goes by its status too: a {@code 429}
-     * carrying a JSON-RPC error fails the start without a handshake, and no era is remembered.
+     * A probe answered with an event stream and an error status is judged as a JSON answer is: a
+     * refusal keeps its status, a modern-only error fails the start, and an unsupported version
+     * error naming a legacy revision leads to the handshake.
      */
     @Test
-    void doesNotFallBackOnARefusedClientAnsweringAnEventStream() throws Exception {
-        List<String> methods = new CopyOnWriteArrayList<>();
-        Restlet limited =
+    void judgesAProbeAnsweredWithAnEventStreamAsAJsonAnswer() throws Exception {
+        var handshakes = new AtomicInteger();
+        Restlet counted =
                 new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
-                        methods.add(method(request));
-                        response.setStatus(Status.CLIENT_ERROR_TOO_MANY_REQUESTS);
-                        response.setEntity(
-                                new StringRepresentation(
-                                        "event: message\ndata: "
-                                                + error(request, -32001, "Slow down").getText()
-                                                + "\n\n",
-                                        MediaType.TEXT_EVENT_STREAM));
+                        handshakes.incrementAndGet();
+                        response.setStatus(Status.SERVER_ERROR_INTERNAL);
                     }
                 };
-        String target = serve(limited, () -> {});
+        String limited =
+                serve(new UnsupportedModern(-32001, null, counted).status(429).events(), () -> {});
+        McpClientAdapter refused = adapter(limited);
 
-        McpClientAdapter client = adapter(target);
-
-        RuntimeException failure = assertThrows(RuntimeException.class, client::start);
+        RuntimeException failure = assertThrows(RuntimeException.class, refused::start);
         assertEquals(429, statusOf(failure), failure.toString());
-        assertEquals(List.of("server/discover"), methods);
-        assertNull(McpEras.get(target));
+        assertEquals(0, handshakes.get());
+        assertNull(McpEras.get(limited));
+
+        int mismatch = io.modelcontextprotocol.modern.McpSchema.ErrorCodes.HEADER_MISMATCH;
+        String modern =
+                serve(
+                        new UnsupportedModern(mismatch, null, counted).status(400).events(),
+                        () -> {});
+        McpClientAdapter modernOnly = adapter(modern);
+
+        RuntimeException error = assertThrows(RuntimeException.class, modernOnly::start);
+        assertTrue(
+                error instanceof io.modelcontextprotocol.modern.McpException mcp
+                        && !(error instanceof McpClientRefusedException)
+                        && mcp.error().code() == mismatch,
+                error.toString());
+        assertEquals(0, handshakes.get());
+        assertNull(McpEras.get(modern));
+
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        String offering =
+                serve(
+                        new UnsupportedModern(List.of(McpProtocol.VERSION), served)
+                                .status(403)
+                                .events(),
+                        served::stop,
+                        served);
+
+        assertEquals(McpProtocol.VERSION, auto(offering).getNegotiatedVersion());
     }
 
     /** Checks the starts against a server refusing the client with a status, then answering. */
@@ -965,6 +988,7 @@ class McpDualEraClientTestCase {
         private final Object data;
         private final Restlet legacy;
         private int status = 400;
+        private boolean events;
 
         private UnsupportedModern(List<String> supported, Restlet legacy) {
             this(
@@ -978,6 +1002,12 @@ class McpDualEraClientTestCase {
             this.code = code;
             this.data = data;
             this.legacy = legacy;
+        }
+
+        /** Answers modern requests with an event stream, rather than JSON. */
+        private UnsupportedModern events() {
+            events = true;
+            return this;
         }
 
         /** Refuses modern requests with this HTTP status, 400 by default. */
@@ -1004,9 +1034,13 @@ class McpDualEraClientTestCase {
                 }
                 var error = Map.of("jsonrpc", "2.0", "id", rpc.get("id"), "error", failure);
                 response.setStatus(Status.valueOf(status));
+                String json = MAPPER.writeValueAsString(error);
                 response.setEntity(
-                        new StringRepresentation(
-                                MAPPER.writeValueAsString(error), MediaType.APPLICATION_JSON));
+                        events
+                                ? new StringRepresentation(
+                                        "event: message\ndata: " + json + "\n\n",
+                                        MediaType.TEXT_EVENT_STREAM)
+                                : new StringRepresentation(json, MediaType.APPLICATION_JSON));
             } catch (IOException e) {
                 response.setStatus(Status.SERVER_ERROR_INTERNAL, e);
             }

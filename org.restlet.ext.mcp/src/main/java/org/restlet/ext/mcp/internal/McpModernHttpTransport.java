@@ -310,18 +310,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
             response = client.handle(request);
             Representation entity = response.getEntity();
             MediaType type = entity == null ? null : entity.getMediaType();
-            if (type != null
-                    && MediaType.TEXT_EVENT_STREAM.isCompatible(type)
-                    && response.getStatus().isError()
-                    && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())) {
-                // A probe's answer goes by its status, as a JSON one would: an event stream
-                // answering with an error isn't a discovery result.
-                throw new McpHttpStatusException(
-                        "MCP HTTP failure: " + response.getStatus(),
-                        response.getStatus().getCode(),
-                        null);
-            } else if (type != null && MediaType.TEXT_EVENT_STREAM.isCompatible(type)) {
-                stream(entity, rpc.id(), sink, release);
+            if (type != null && MediaType.TEXT_EVENT_STREAM.isCompatible(type)) {
+                stream(entity, response, rpc, sink, release);
             } else if (type != null && MediaType.APPLICATION_JSON.isCompatible(type)) {
                 JsonRpc.JSONRPCMessage message = single(entity, response, rpc);
                 // Before the answer is handed over: its subscriber may answer it with a call of its
@@ -412,17 +402,25 @@ public final class McpModernHttpTransport implements McpClientTransport {
             // Keeps the status, which tells a failing server from a legacy one.
             throw new McpServerErrorException(reply.error(), response.getStatus().getCode());
         }
+        refused(reply, response.getStatus(), rpc);
+        return message;
+    }
+
+    /**
+     * Throws the JSON-RPC error answering {@code server/discover} with a {@code 4xx} that refuses
+     * the client, such as a 401 or 429, keeping that status, which tells a refused client from a
+     * legacy server. Other requests, and the errors the SDK's client acts on, go to the SDK's
+     * client as before.
+     */
+    private static void refused(
+            JsonRpc.JSONRPCResponse reply, Status status, JsonRpc.JSONRPCRequest rpc) {
         if (reply.error() != null
                 && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())
-                && response.getStatus().isClientError()
-                && !McpHttpStatusException.isUnsupportedRequest(response.getStatus().getCode())
+                && status.isClientError()
+                && !McpHttpStatusException.isUnsupportedRequest(status.getCode())
                 && !SDK_ERRORS.contains(reply.error().code())) {
-            // Keeps the status of the probe's answer, which tells a refused client, such as a 401
-            // or 429, from a legacy server. Other requests, and the errors the SDK's client acts
-            // on, go to the SDK's client as before.
-            throw new McpClientRefusedException(reply.error(), response.getStatus().getCode());
+            throw new McpClientRefusedException(reply.error(), status.getCode());
         }
-        return message;
     }
 
     /**
@@ -430,8 +428,14 @@ public final class McpModernHttpTransport implements McpClientTransport {
      * other requests are dropped. The stream must be valid UTF-8, and each message within the
      * message size limit, in bytes.
      */
-    private void stream(Representation entity, Object id, Emitter sink, Runnable release)
+    private void stream(
+            Representation entity,
+            Response answer,
+            JsonRpc.JSONRPCRequest rpc,
+            Emitter sink,
+            Runnable release)
             throws IOException {
+        Object id = rpc.id();
         InputStream stream = entity.getStream();
         if (stream == null) {
             throw new IOException("MCP event stream without content");
@@ -464,6 +468,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
                 boolean response = message instanceof JsonRpc.JSONRPCResponse;
                 boolean ours = response && sameId(((JsonRpc.JSONRPCResponse) message).id(), id);
                 if (ours) {
+                    // As for a single reply: a probe's refusal keeps its status.
+                    refused((JsonRpc.JSONRPCResponse) message, answer.getStatus(), rpc);
                     release.run(); // As for a single reply: the subscriber may call at once.
                 }
                 if (!response || ours) {
