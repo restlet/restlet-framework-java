@@ -103,7 +103,9 @@ Changes log
           server answers with, as the version negotiation of MCP specifies, without a probe, and
           `getNegotiatedVersion()` tells which one. Over HTTP, the client speaks the Streamable HTTP
           transport only: a `2024-11-05` server on the HTTP+SSE transport of that revision is still
-          not reached (#1898).
+          not reached. JSON-RPC batches, which a `2025-03-26` server may send, are not read. A
+          caller that needs exactly `2025-11-25` checks `getNegotiatedVersion()` after `start()`
+          (#1898).
     - Enhancements
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the

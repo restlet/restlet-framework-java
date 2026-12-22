@@ -903,6 +903,7 @@ class McpDualEraClientTestCase {
             assertEquals(List.of("initialize"), legacy.host.methods.subList(0, 1));
             assertFalse(legacy.host.methods.contains("server/discover"));
             assertEquals(McpProtocol.VERSION, legacy.host.versions.getFirst());
+            assertEquals(List.of(McpProtocol.VERSION), legacy.host.offered);
             assertEquals(
                     "echo:" + revision, text(client.callTool("echo", Map.of("text", revision))));
             assertEquals(revision, legacy.host.versions.getLast(), legacy.host.versions.toString());
