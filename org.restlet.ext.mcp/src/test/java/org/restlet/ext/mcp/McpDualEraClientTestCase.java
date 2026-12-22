@@ -495,7 +495,8 @@ class McpDualEraClientTestCase {
      * A {@code 401}, {@code 403}, {@code 407} or {@code 429} answering the probe refuses the
      * client, not the request, bare or with a JSON-RPC error answering the request: the start fails
      * with it, without a handshake, and remembers no era, so the next start probes again and finds
-     * the modern server. An era remembered for the endpoint stays.
+     * the modern server. With an era remembered, the start fails after the era's first request, and
+     * forgets it.
      */
     @Test
     void doesNotFallBackOnARefusedClient() throws Exception {
@@ -602,9 +603,8 @@ class McpDualEraClientTestCase {
             RuntimeException again = assertThrows(RuntimeException.class, cached::start);
             assertEquals(code, statusOf(again), era + ", " + label + ": " + again);
             assertEquals(1, methods.size(), era + ", " + label + ": " + methods);
-            assertEquals(era, McpEras.get(target));
+            assertNull(McpEras.get(target), era + ", " + label);
         }
-        McpEras.remove(target);
 
         refuse.set(false);
         methods.clear();

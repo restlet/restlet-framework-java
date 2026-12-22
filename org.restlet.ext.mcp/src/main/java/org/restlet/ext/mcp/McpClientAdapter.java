@@ -75,9 +75,10 @@ import reactor.util.context.ContextView;
  * <p>The era found is remembered for the endpoint URI, for the life of the JVM: a later start skips
  * the probe, and probes again only if the server contradicts that era, with one of those five
  * {@code 4xx} or a JSON-RPC error that the other era would answer with, not with another {@code
- * 4xx}, a timeout or a {@code 5xx}. A start that fails remembers no new era: when none was
- * remembered, the next start probes again. A started client keeps its era: requests are never
- * replayed on the other one, so when a server changes era, stop the client and start a new one.
+ * 4xx}, a timeout or a {@code 5xx}. A start that fails remembers no new era, and one refused with
+ * another {@code 4xx} forgets the era remembered, without probing: the next start probes again. A
+ * started client keeps its era: requests are never replayed on the other one, so when a server
+ * changes era, stop the client and start a new one.
  *
  * <p>Over stdio, whether its own stream or a {@code stdio:} connector's, {@link McpProtocol#AUTO}
  * probes the same way, within the request timeout, on the stream it then keeps using: a discovery
@@ -520,8 +521,12 @@ public final class McpClientAdapter implements AutoCloseable {
             } catch (RuntimeException e) {
                 // A timeout, a server error or a refused client says nothing of the era: probing
                 // again would only add requests, and might repeat a handshake that opened a
-                // session.
+                // session. A refused client forgets the era though, so that the next start probes:
+                // a gateway refusing the remembered era's requests may let the other era's through.
                 if (!contradicts(cached, e)) {
+                    if (refusesClient(e)) {
+                        McpEras.remove(target);
+                    }
                     throw e;
                 }
                 McpEras.remove(target);
@@ -556,6 +561,25 @@ public final class McpClientAdapter implements AutoCloseable {
         } catch (IllegalStateException noSharedRevision) {
             return true;
         }
+    }
+
+    /**
+     * Whether a failure refuses the client, such as a 401 or 429: a {@code 4xx} other than those a
+     * server answers an unknown method or message shape with.
+     */
+    private static boolean refusesClient(Throwable failure) {
+        int depth = 0;
+        for (Throwable cause = failure; cause != null && depth < 16; cause = cause.getCause()) {
+            if (cause instanceof McpClientRefusedException) {
+                return true;
+            }
+            if (cause instanceof McpHttpStatusException status) {
+                int code = status.getStatusCode();
+                return code >= 400 && code < 500 && !status.isUnsupportedRequest();
+            }
+            depth++;
+        }
+        return false;
     }
 
     /** A discovery result not naming {@code 2026-07-28}. */
