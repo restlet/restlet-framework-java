@@ -59,10 +59,12 @@ import reactor.util.context.ContextView;
  * unsupported version, unless its status is another {@code 4xx} or a {@code 5xx}, marks a legacy
  * server, which gets an {@code initialize} handshake offering {@link McpProtocol#LEGACY_VERSIONS}.
  * Other failures are thrown without falling back: a {@code 5xx}, a timeout, or another {@code 4xx},
- * with or without a JSON-RPC error. A {@code 401}, {@code 403}, {@code 407} or {@code 429}, for
- * instance, refuses the client or its credentials, or slows it down, whatever the era. The era
- * found is remembered for the endpoint URI, for the life of the JVM: a later start skips the probe,
- * and probes again only if the server contradicts that era, with one of those five {@code 4xx} or a
+ * with or without a JSON-RPC error, unless that error is one the SDK's client acts on by its code,
+ * such as an unsupported version error naming a legacy revision, which leads to the handshake
+ * whatever the status. A {@code 401}, {@code 403}, {@code 407} or {@code 429}, for instance,
+ * refuses the client or its credentials, or slows it down, whatever the era. The era found is
+ * remembered for the endpoint URI, for the life of the JVM: a later start skips the probe, and
+ * probes again only if the server contradicts that era, with one of those five {@code 4xx} or a
  * JSON-RPC error that the other era would answer with, not with another {@code 4xx}, a timeout or a
  * {@code 5xx}. A start that fails remembers no new era: when none was remembered, the next start
  * probes again. A started client keeps its era: requests are never replayed on the other one, so
@@ -608,10 +610,10 @@ public final class McpClientAdapter implements AutoCloseable {
      * Whether a failed {@code server/discover} marks a legacy server: a JSON-RPC error that isn't a
      * recognized modern one, or a {@code 4xx} without a response, unless the status is a {@code
      * 5xx} or a {@code 4xx} other than 400, 404, 405, 406 or 415, such as 401, 403, 407 or 429,
-     * which says nothing of the era, whatever comes with it. A header mismatch or a missing client
-     * capability error comes from a modern server, whose failure is kept. An unsupported version
-     * error comes from a modern server too, which is legacy-compatible only if it offers a legacy
-     * revision.
+     * which says nothing of the era, unless a JSON-RPC error the SDK's client acts on by its code
+     * comes with it. A header mismatch or a missing client capability error comes from a modern
+     * server, whose failure is kept. An unsupported version error comes from a modern server too,
+     * which is legacy-compatible only if it offers a legacy revision.
      */
     private static boolean isLegacy(Throwable failure) {
         if (failure instanceof McpServerErrorException

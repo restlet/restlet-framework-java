@@ -369,20 +369,26 @@ class McpDualEraClientTestCase {
         assertEquals("echo:ok", text(client.callTool("echo", Map.of("text", "ok"))));
     }
 
-    /** An unsupported version error naming a legacy revision leads to the handshake. */
+    /**
+     * An unsupported version error naming a legacy revision leads to the handshake, even with a
+     * status refusing the client.
+     */
     @Test
     void fallsBackWhenTheModernServerOffersALegacyRevision() throws Exception {
-        McpServerAdapter served = new McpServerAdapter();
-        McpServerAdapterTestCase.addEcho(served);
-        String target =
-                serve(
-                        new UnsupportedModern(List.of(McpProtocol.VERSION), served),
-                        served::stop,
-                        served);
+        for (int status : List.of(400, 403)) {
+            McpServerAdapter served = new McpServerAdapter();
+            McpServerAdapterTestCase.addEcho(served);
+            String target =
+                    serve(
+                            new UnsupportedModern(List.of(McpProtocol.VERSION), served)
+                                    .status(status),
+                            served::stop,
+                            served);
 
-        McpClientAdapter client = auto(target);
+            McpClientAdapter client = auto(target);
 
-        assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
+            assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion(), "status " + status);
+        }
     }
 
     /** An unsupported version error naming no revision the client knows fails the start. */
@@ -401,11 +407,18 @@ class McpDualEraClientTestCase {
     }
 
     /**
-     * A header mismatch or a missing client capability error comes from a modern server: the start
-     * fails with it, without an {@code initialize} handshake.
+     * A header mismatch or a missing client capability error comes from a modern server, whatever
+     * its status: the start fails with it, as the SDK's client reports it, without an {@code
+     * initialize} handshake.
      */
     @Test
     void doesNotFallBackOnAModernOnlyError() throws Exception {
+        for (int status : List.of(400, 403)) {
+            modernOnlyError(status);
+        }
+    }
+
+    private void modernOnlyError(int status) throws Exception {
         for (int code :
                 List.of(
                         io.modelcontextprotocol.modern.McpSchema.ErrorCodes.HEADER_MISMATCH,
@@ -420,15 +433,17 @@ class McpDualEraClientTestCase {
                             response.setStatus(Status.SERVER_ERROR_INTERNAL);
                         }
                     };
-            String target = serve(new UnsupportedModern(code, null, legacy), () -> {});
+            String target =
+                    serve(new UnsupportedModern(code, null, legacy).status(status), () -> {});
 
             McpClientAdapter client = adapter(target);
 
             RuntimeException failure = assertThrows(RuntimeException.class, client::start);
             assertTrue(
                     failure instanceof io.modelcontextprotocol.modern.McpException mcp
+                            && !(failure instanceof McpClientRefusedException)
                             && mcp.error().code() == code,
-                    failure.toString());
+                    "status " + status + ": " + failure);
             assertEquals(0, handshakes.get());
             assertFalse(client.isStarted());
             assertNull(McpEras.get(target));
@@ -566,35 +581,45 @@ class McpDualEraClientTestCase {
 
     /**
      * A {@code 400}, {@code 404}, {@code 405}, {@code 406} or {@code 415} answering the probe, as a
-     * server answers a method or a message shape it doesn't know, marks a legacy server.
+     * server answers a method or a message shape it doesn't know, marks a legacy server, bare or
+     * with a JSON-RPC error answering the request.
      */
     @Test
     void fallsBackOnAnUnsupportedRequestStatus() throws Exception {
-        for (int code : List.of(400, 404, 405, 406, 415)) {
-            McpServerAdapter served = new McpServerAdapter();
-            McpServerAdapterTestCase.addEcho(served);
-            Filter legacyOnly =
-                    new Filter() {
-                        @Override
-                        protected int beforeHandle(Request request, Response response) {
-                            if (McpProtocol.MODERN_VERSION.equals(
-                                    request.getHeaders()
-                                            .getFirstValue(McpProtocol.VERSION_HEADER, true))) {
-                                response.setStatus(Status.valueOf(code));
-                                return STOP;
-                            }
-                            return CONTINUE;
-                        }
-                    };
-            legacyOnly.setNext(served);
-            String target = serve(legacyOnly, served::stop, served);
-
-            McpClientAdapter client = auto(target);
-
-            assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion(), "status " + code);
-            assertEquals("echo:" + code, text(client.callTool("echo", Map.of("text", "" + code))));
-            assertEquals(McpEras.LEGACY, McpEras.get(target));
+        for (boolean correlated : List.of(false, true)) {
+            for (int code : List.of(400, 404, 405, 406, 415)) {
+                unsupportedRequest(code, correlated);
+            }
         }
+    }
+
+    private void unsupportedRequest(int code, boolean correlated) throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        Filter legacyOnly =
+                new Filter() {
+                    @Override
+                    protected int beforeHandle(Request request, Response response) {
+                        if (McpProtocol.MODERN_VERSION.equals(
+                                request.getHeaders()
+                                        .getFirstValue(McpProtocol.VERSION_HEADER, true))) {
+                            response.setStatus(Status.valueOf(code));
+                            if (correlated) {
+                                response.setEntity(error(request, -32601, "Method not found"));
+                            }
+                            return STOP;
+                        }
+                        return CONTINUE;
+                    }
+                };
+        legacyOnly.setNext(served);
+        String target = serve(legacyOnly, served::stop, served);
+
+        McpClientAdapter client = auto(target);
+
+        assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion(), "status " + code);
+        assertEquals("echo:" + code, text(client.callTool("echo", Map.of("text", "" + code))));
+        assertEquals(McpEras.LEGACY, McpEras.get(target));
     }
 
     /** The JSON-RPC method of a request, read without consuming its entity. */
@@ -908,6 +933,7 @@ class McpDualEraClientTestCase {
         private final int code;
         private final Object data;
         private final Restlet legacy;
+        private int status = 400;
 
         private UnsupportedModern(List<String> supported, Restlet legacy) {
             this(
@@ -921,6 +947,12 @@ class McpDualEraClientTestCase {
             this.code = code;
             this.data = data;
             this.legacy = legacy;
+        }
+
+        /** Refuses modern requests with this HTTP status, 400 by default. */
+        private UnsupportedModern status(int value) {
+            status = value;
+            return this;
         }
 
         @Override
@@ -940,7 +972,7 @@ class McpDualEraClientTestCase {
                     failure.put("data", data);
                 }
                 var error = Map.of("jsonrpc", "2.0", "id", rpc.get("id"), "error", failure);
-                response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                response.setStatus(Status.valueOf(status));
                 response.setEntity(
                         new StringRepresentation(
                                 MAPPER.writeValueAsString(error), MediaType.APPLICATION_JSON));
