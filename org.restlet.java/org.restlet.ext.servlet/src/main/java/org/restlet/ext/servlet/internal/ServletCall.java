@@ -130,13 +130,37 @@ public class ServletCall extends ServerCall {
     }
 
     /**
-     * Returns the server domain name.
+     * Returns the server domain name, with an IPv6 literal between brackets
+     * as in a URI.
      * 
      * @return The server domain name.
      */
     @Override
     public String getHostDomain() {
-        return getRequest().getServerName();
+        return toUriHost(getRequest().getServerName());
+    }
+
+    /**
+     * Returns a host name as written in the authority of a URI. Some servlet
+     * containers return an IPv6 literal without its brackets (for example
+     * "::1" for a "Host: [::1]:8080" header), which Restlet would then write
+     * as "http://::1:8080" in the host reference. Such a literal is put
+     * between brackets, and the "%" separating its zone ID, if any, is
+     * written "%25" (RFC 6874). A host name without colon, or already
+     * bracketed, is returned as is.
+     * 
+     * @param host
+     *            The host name returned by the container.
+     * @return The host name as written in the authority of a URI.
+     */
+    static String toUriHost(String host) {
+        if ((host == null) || (host.indexOf(':') == -1)
+                || host.startsWith("[")) {
+            return host;
+        }
+
+        // An unbracketed literal is in its raw form, its zone ID not encoded
+        return '[' + host.replace("%", "%25") + ']';
     }
 
     /**

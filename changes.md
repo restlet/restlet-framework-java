@@ -3,6 +3,7 @@ Changes log
 
 - 2.6.2 (??-??-2026)
     - Bugs fixed
+        - The servlet extension now writes an IPv6 address between brackets in the host reference of a request when the container returns it without, as Jetty 9 does for `getServerName()`: a request to `http://[::1]:8080/` got the host reference `http://::1:8080`, which could not be parsed. The `%` before the zone ID of a link-local address is written `%25`, as RFC 6874 requires. Issue #959.
         - `Request.getOriginalRef()` now honours the `X-Forwarded-Proto` and `X-Forwarded-Port` headers whatever the case of their names (for example `x-forwarded-proto`, as sent over HTTP/2), as the other headers already are (#1261).
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`, the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list of warnings, reads a missing warn-agent as `-`, and ignores a non-numeric warn-code instead of throwing a `NumberFormatException` (#1184).
         - `CookieAuthenticator` let the credentials cookie take precedence over the login form: with a cookie that could not be read, logging in with a right password was answered 401, and with the cookie of another user, that user stayed logged in and the password of the form was not checked. The form now wins on a login request, and an unreadable cookie no longer erases the credentials of the request. Issue #1840.
