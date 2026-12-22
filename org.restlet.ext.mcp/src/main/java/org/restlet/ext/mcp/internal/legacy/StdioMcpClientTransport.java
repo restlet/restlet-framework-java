@@ -31,6 +31,7 @@ import org.restlet.ext.mcp.internal.McpMessages;
 import org.restlet.ext.mcp.internal.McpStdioChannel;
 import org.restlet.ext.mcp.internal.McpWorkers;
 import reactor.core.publisher.Mono;
+import reactor.util.context.Context;
 
 /**
  * Reads its frames from a stdio channel, whose reader it shares with the client that probed the
@@ -135,7 +136,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
         this.maxMessageBytes = maxMessageBytes;
         this.maxPendingCalls = maxPendingCalls;
         this.timeout = timeout;
-        this.answers = new McpLegacyAnswers(answers, timeout);
+        this.answers = new McpLegacyAnswers(answers, timeout, maxPendingCalls);
     }
 
     @Override
@@ -264,13 +265,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
 
     /** Answers a request from the server, or refuses it, off the reader thread. */
     private void answer(McpSchema.JSONRPCRequest request) {
-        answers.answer(request)
-                .flatMap(this::sendMessage)
-                .subscribe(
-                        null,
-                        error ->
-                                Logger.getLogger(StdioMcpClientTransport.class.getName())
-                                        .log(Level.FINE, "MCP server request not answered", error));
+        answers.answer(request, Context.empty(), this::sendMessage);
     }
 
     @Override
@@ -283,6 +278,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
         return Mono.fromCallable(
                         () -> {
                             closed = true;
+                            answers.close();
                             IOException error = null;
                             try {
                                 if (owned) {

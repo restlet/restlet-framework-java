@@ -11,12 +11,17 @@ package org.restlet.ext.mcp.internal.legacy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.spec.McpSchema;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import reactor.core.publisher.Mono;
@@ -38,7 +43,7 @@ class McpLegacyAnswersTestCase {
     /** Nothing declared: every request is refused as not found, handlers or not. */
     @Test
     void refusesEverythingByDefault() {
-        var answers = new McpLegacyAnswers(McpLegacyEdge.Answers.NONE, WAIT);
+        var answers = new McpLegacyAnswers(McpLegacyEdge.Answers.NONE, WAIT, 4);
 
         for (String method :
                 List.of(
@@ -133,7 +138,8 @@ class McpLegacyAnswersTestCase {
                     new McpLegacyAnswers(
                             new McpLegacyEdge.Answers(
                                     FORM_ONLY, null, request -> outcome, null, null),
-                            Duration.ofMillis(200));
+                            Duration.ofMillis(200),
+                            4);
             McpSchema.JSONRPCResponse response =
                     answers.answer(request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling()))
                             .block(WAIT);
@@ -141,6 +147,56 @@ class McpLegacyAnswersTestCase {
             assertNotEquals("secret", response.error().message());
             assertNull(response.error().data());
         }
+    }
+
+    /**
+     * Past the bound, a request is refused at once without running its handler; closing cancels the
+     * handlers still running, and a request answered after is dropped.
+     */
+    @Test
+    void boundsAndCancelsTheAnswers() throws Exception {
+        AtomicInteger started = new AtomicInteger();
+        CountDownLatch cancelled = new CountDownLatch(2);
+        var answers =
+                new McpLegacyAnswers(
+                        new McpLegacyEdge.Answers(
+                                FORM_ONLY,
+                                null,
+                                request ->
+                                        Mono
+                                                .<io.modelcontextprotocol.modern.McpSchema
+                                                                .CreateMessageResult>
+                                                        never()
+                                                .doOnSubscribe(s -> started.incrementAndGet())
+                                                .doOnCancel(cancelled::countDown),
+                                null,
+                                null),
+                        WAIT,
+                        2);
+        List<McpSchema.JSONRPCResponse> sent = new CopyOnWriteArrayList<>();
+        java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> reply =
+                response -> Mono.fromRunnable(() -> sent.add(response));
+
+        for (int i = 0; i < 3; i++) {
+            answers.answer(
+                    request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling()),
+                    Context.empty(),
+                    reply);
+        }
+
+        assertEquals(1, sent.size());
+        assertEquals(McpSchema.ErrorCodes.INTERNAL_ERROR, sent.getFirst().error().code());
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (started.get() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(2, started.get());
+        answers.close();
+        assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+        assertTrue(
+                answers.answer(request(McpSchema.METHOD_PING, Map.of()), Context.empty(), reply)
+                        .isDisposed());
+        assertEquals(1, sent.size());
     }
 
     private static McpLegacyAnswers answers(
@@ -153,7 +209,7 @@ class McpLegacyAnswersTestCase {
                             io.modelcontextprotocol.modern.McpSchema.ElicitFormRequest>
                     form) {
         return new McpLegacyAnswers(
-                new McpLegacyEdge.Answers(declared, null, sampling, form, null), WAIT);
+                new McpLegacyEdge.Answers(declared, null, sampling, form, null), WAIT, 4);
     }
 
     private static int code(McpLegacyAnswers answers, String method, Map<String, Object> params) {

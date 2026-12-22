@@ -45,6 +45,8 @@ import org.restlet.ext.mcp.internal.McpMessages;
 import org.restlet.ext.mcp.internal.McpModernHttpTransport;
 import org.restlet.ext.mcp.internal.McpWorkers;
 import org.restlet.representation.EventStreamReader;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
 import reactor.util.context.ContextView;
 
@@ -166,7 +168,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         this.versions = List.copyOf(versions);
         this.sessions = sessions;
         this.owned = owned;
-        this.answers = new McpLegacyAnswers(answers, timeout);
+        this.answers = new McpLegacyAnswers(answers, timeout, maxConcurrentCalls);
         workers = new McpWorkers(maxConcurrentCalls, timeout);
         replies = new McpWorkers(maxConcurrentCalls, timeout);
     }
@@ -282,6 +284,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             throw new IOException("MCP exchange cancelled");
         }
         Response response = null;
+        Disposable.Composite exchangeAnswers = Disposables.composite();
         try {
             response = client.handle(request);
             if (sent != null && response.getStatus().getCode() == 404) {
@@ -312,8 +315,13 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 return;
             }
             readResponse(
-                    response, ((McpSchema.JSONRPCRequest) message).id(), initializing, context);
+                    response,
+                    ((McpSchema.JSONRPCRequest) message).id(),
+                    initializing,
+                    context,
+                    exchangeAnswers);
         } finally {
+            exchangeAnswers.dispose();
             if (response != null && response.getEntity() != null) {
                 response.getEntity().release();
             }
@@ -355,7 +363,11 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     }
 
     private void readResponse(
-            Response response, Object id, boolean initializing, ContextView context)
+            Response response,
+            Object id,
+            boolean initializing,
+            ContextView context,
+            Disposable.Composite exchangeAnswers)
             throws IOException {
         if (response.getEntity() == null || response.getEntity().getMediaType() == null) {
             throw new IOException("Missing MCP response entity or media type");
@@ -372,18 +384,24 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                                 mapper, McpMessages.utf8(McpMessages.read(input, maxMessageBytes))),
                         id,
                         initializing,
-                        context)) {
+                        context,
+                        exchangeAnswers)) {
                     throw new IOException("MCP JSON response must contain the correlated response");
                 }
             } else if (MediaType.TEXT_EVENT_STREAM.isCompatible(mediaType)) {
-                readEvents(input, id, initializing, context);
+                readEvents(input, id, initializing, context, exchangeAnswers);
             } else {
                 throw new IOException("Unsupported MCP response media type: " + mediaType);
             }
         }
     }
 
-    private void readEvents(InputStream input, Object id, boolean initializing, ContextView context)
+    private void readEvents(
+            InputStream input,
+            Object id,
+            boolean initializing,
+            ContextView context,
+            Disposable.Composite exchangeAnswers)
             throws IOException {
         Reader decoded =
                 new InputStreamReader(
@@ -401,7 +419,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                                 McpSchema.deserializeJsonRpcMessage(mapper, event.getData()),
                                 id,
                                 initializing,
-                                context)) {
+                                context,
+                                exchangeAnswers)) {
                     return;
                 }
             }
@@ -410,7 +429,11 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     }
 
     private boolean deliver(
-            McpSchema.JSONRPCMessage message, Object id, boolean initializing, ContextView context)
+            McpSchema.JSONRPCMessage message,
+            Object id,
+            boolean initializing,
+            ContextView context,
+            Disposable.Composite exchangeAnswers)
             throws IOException {
         if (message instanceof McpSchema.JSONRPCResponse rpc && !Objects.equals(id, rpc.id())) {
             throw new IOException("MCP response id does not match its HTTP request");
@@ -418,14 +441,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         if (message instanceof McpSchema.JSONRPCRequest request) {
             // Answered, or refused, on its own exchange, without holding up the stream: by the
             // handler of a declared capability, with the context of the call this stream answers.
-            answers.answer(request)
-                    .contextWrite(context)
-                    .flatMap(this::sendMessage)
-                    .subscribe(
-                            null,
-                            error ->
-                                    LOGGER.log(
-                                            Level.FINE, "MCP server request not answered", error));
+            // Cancelled when this exchange ends: the server no longer awaits the answer.
+            exchangeAnswers.add(answers.answer(request, context, this::sendMessage));
             return false;
         }
         if (initializing
@@ -449,6 +466,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         return Mono.fromCallable(
                         () -> {
                             closed = true;
+                            answers.close();
                             requests.forEach(Request::abort);
                             try {
                                 workers.close();

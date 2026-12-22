@@ -144,12 +144,12 @@ Changes log
           request sets one. Both work over HTTP only (#1896).
         - `McpClientAdapter.setLegacyCapabilities()` declares client capabilities to a legacy
           server in `initialize`, none by default: `roots`, `sampling` and `elicitation`, in form
-          or URL mode. The requests such a server sends on the response stream of a call
-          (`roots/list`, `sampling/createMessage`, `elicitation/create`) are answered by
-          `setLegacyRoots()`, `setLegacySampling()`, `setFormElicitation()` and
-          `setUrlElicitation()`, which `start()` requires for each capability declared, with the
-          Reactor context of that call, so one adapter answers concurrent calls each for its own
-          caller; over stdio, where a request belongs to no call, with an empty context. A request
+          or URL mode. `setLegacyRoots()`, `setLegacySampling()`, `setFormElicitation()` and
+          `setUrlElicitation()` answer the matching requests (`roots/list`,
+          `sampling/createMessage`, `elicitation/create`), and `start()` requires one for each
+          capability declared. Over HTTP, a handler gets the Reactor context of the call whose
+          response stream carried the request, so one adapter answers concurrent calls each for its
+          own caller; over stdio, where a request belongs to no call, an empty context. A request
           for a capability not declared is still refused as not found. New `callTool()`,
           `readResource()` and `getPrompt()` overloads take the Reactor context of the request, in
           either era (#1905).

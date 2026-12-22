@@ -145,6 +145,7 @@ class McpLegacyClientCapabilitiesTestCase {
         assertEquals("alice:Hello", text(client.callTool("sample", Map.of(), alice)));
         assertEquals("accept:alice", text(client.callTool("ask", Map.of(), alice)));
         assertEquals("accept", text(client.callTool("visit", Map.of(), alice)));
+        assertEquals("decline", text(client.callTool("visit", Map.of())));
         assertEquals("file:///nobody", text(client.callTool("roots", Map.of())));
     }
 
@@ -290,11 +291,17 @@ class McpLegacyClientCapabilitiesTestCase {
                                                 io.modelcontextprotocol.modern.McpSchema
                                                         .ElicitResult.accept(
                                                         Map.of("region", caller(context))))));
+        // Only Alice signs in.
         adapter.setUrlElicitation(
                 request ->
-                        Mono.just(
-                                io.modelcontextprotocol.modern.McpSchema.ElicitResult.accept(
-                                        null)));
+                        Mono.deferContextual(
+                                context ->
+                                        Mono.just(
+                                                "alice".equals(caller(context))
+                                                        ? io.modelcontextprotocol.modern.McpSchema
+                                                                .ElicitResult.accept(null)
+                                                        : io.modelcontextprotocol.modern.McpSchema
+                                                                .ElicitResult.decline())));
     }
 
     private McpClientAdapter client(Consumer<McpClientAdapter> set) {

@@ -16,13 +16,19 @@ import io.modelcontextprotocol.spec.McpSchema;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.context.ContextView;
 
 /**
  * Answers the requests a legacy server sends a client: {@code roots/list}, {@code
@@ -35,6 +41,11 @@ import reactor.core.scheduler.Schedulers;
  * Reactor context the answer is subscribed with. A handler failing with an {@link McpException}
  * answers with its JSON-RPC error; another failure, an empty {@link Mono} or a timeout with an
  * internal error that names no detail, logged at {@code FINE}.
+ *
+ * <p>At most as many requests as the client makes calls at once are answered at a time: past it, a
+ * request is refused at once with an internal error, without running its handler, so a server can't
+ * start handlers (and their model calls) without bound. An answer still running when the exchange
+ * whose stream carried its request ends, or when the client closes, is cancelled with its handler.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());
@@ -49,14 +60,84 @@ final class McpLegacyAnswers {
     private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
     private final McpLegacyEdge.Answers answers;
     private final Duration timeout;
+    private final Semaphore running;
+    private final Disposable.Composite pending = Disposables.composite();
 
     /**
      * @param answers What the client declared, and the handlers.
      * @param timeout The time limit of a handler.
+     * @param maxAnswers The most requests answered at a time.
      */
-    McpLegacyAnswers(McpLegacyEdge.Answers answers, Duration timeout) {
+    McpLegacyAnswers(McpLegacyEdge.Answers answers, Duration timeout, int maxAnswers) {
         this.answers = Objects.requireNonNull(answers, "answers");
         this.timeout = Objects.requireNonNull(timeout, "timeout");
+        running = new Semaphore(maxAnswers);
+    }
+
+    /**
+     * Answers a request of the server, and sends the response, unless too many are being answered
+     * already: the request is then refused at once.
+     *
+     * @param request The request.
+     * @param context The Reactor context the handler gets.
+     * @param reply Sends the response.
+     * @return What cancels the answer, and its handler.
+     */
+    Disposable answer(
+            McpSchema.JSONRPCRequest request,
+            ContextView context,
+            Function<McpSchema.JSONRPCResponse, Mono<Void>> reply) {
+        if (pending.isDisposed()) {
+            // Closing: the request is dropped, as the transport no longer replies.
+            return Disposables.disposed();
+        }
+        Mono<Void> answered;
+        if (running.tryAcquire()) {
+            answered =
+                    answer(request)
+                            .contextWrite(context)
+                            .flatMap(reply)
+                            .doFinally(signal -> running.release());
+        } else {
+            answered =
+                    reply.apply(
+                            new McpSchema.JSONRPCResponse(
+                                    McpSchema.JSONRPC_VERSION,
+                                    request.id(),
+                                    null,
+                                    new McpSchema.JSONRPCResponse.JSONRPCError(
+                                            McpSchema.ErrorCodes.INTERNAL_ERROR,
+                                            "Too many requests at once",
+                                            null)));
+        }
+        var self = new AtomicReference<Disposable>();
+        Disposable subscription =
+                answered.doFinally(
+                                signal -> {
+                                    Disposable done = self.get();
+                                    if (done != null) {
+                                        pending.remove(done);
+                                    }
+                                })
+                        .subscribe(
+                                null,
+                                error ->
+                                        LOGGER.log(
+                                                Level.FINE,
+                                                "MCP server request not answered",
+                                                error));
+        self.set(subscription);
+        if (!pending.add(subscription) || subscription.isDisposed()) {
+            // Closed already, or done already
+            pending.remove(subscription);
+            subscription.dispose();
+        }
+        return subscription;
+    }
+
+    /** Cancels the answers still running, and refuses none after: the client is closing. */
+    void close() {
+        pending.dispose();
     }
 
     /**

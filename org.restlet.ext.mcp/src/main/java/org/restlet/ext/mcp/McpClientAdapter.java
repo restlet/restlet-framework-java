@@ -309,7 +309,9 @@ public final class McpClientAdapter implements AutoCloseable {
 
     /**
      * Sets what answers the URL elicitations of {@link McpProtocol#MODERN_VERSION} requests, as
-     * {@link #setFormElicitation} does for forms, legacy servers included.
+     * {@link #setFormElicitation} does for forms, legacy servers included. The modern request has
+     * no {@code elicitationId}: a legacy server's is dropped, so the handler can't match it with
+     * the server's {@code notifications/elicitation/complete}, which the client ignores anyway.
      *
      * @param value The handler, or null for none.
      */
@@ -464,7 +466,13 @@ public final class McpClientAdapter implements AutoCloseable {
      * adapter's, shared by its calls, and carry no caller's identity. A handler runs on a thread of
      * its own, within the request timeout; failing with an {@link
      * io.modelcontextprotocol.modern.McpException} answers with its JSON-RPC error, any other
-     * failure with an internal error.
+     * failure with an internal error. At most {@link #setMaxConcurrentCalls(int)} requests are
+     * answered at a time, others refused at once with an internal error. A handler still running
+     * when its call's exchange ends, or when the adapter stops, is cancelled.
+     *
+     * <p>The capabilities are declared before a revision is negotiated: a server speaking a
+     * revision before {@code 2025-11-25} knows no URL elicitation, and reads any {@code
+     * elicitation} capability as form mode, so declare form mode too for such a server.
      *
      * <p><b>Legacy only.</b> A {@link McpProtocol#MODERN_VERSION} request declares its capabilities
      * in its own {@code _meta}, and 2026-07-28 deprecates roots and sampling: this property goes
@@ -1099,8 +1107,12 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Calls a tool, in either era, with a Reactor context, which the call customizer, the log
-     * handler and the handlers answering a server's requests during the call get.
+     * Calls a tool, in either era, with a Reactor context. With a {@link
+     * McpProtocol#MODERN_VERSION} server, the elicitation handlers answering the call's {@code
+     * input_required} rounds run within it, and over HTTP the call customizer and the log handler
+     * get it. With a legacy server, only the handlers answering the requests the server sends
+     * during the call get it, over HTTP only (see {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)}).
      *
      * @param name The tool.
      * @param arguments Its arguments.
