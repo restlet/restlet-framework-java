@@ -91,7 +91,9 @@ Changes log
           does not know, now marks a legacy server. Another `4xx` now fails the start with its
           status and remembers no era, so the next start probes again. Answering the first request
           of a remembered era, such a status now fails the start without a probe, and forgets the
-          era, so the next start probes (#1900).
+          era, so the next start probes. The same holds when the probe is answered with an event
+          stream, whose `5xx` or refusing `4xx` with a JSON-RPC error no longer marks a legacy
+          server either (#1900).
     - Enhancements
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the

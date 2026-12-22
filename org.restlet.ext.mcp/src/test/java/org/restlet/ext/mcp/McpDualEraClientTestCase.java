@@ -574,6 +574,30 @@ class McpDualEraClientTestCase {
         assertEquals(403, statusOf(bare), bare.toString());
         assertNull(McpEras.get(forbidden));
 
+        McpServerAdapter behind = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(behind);
+        Filter unknown =
+                new Filter() {
+                    @Override
+                    protected int beforeHandle(Request request, Response response) {
+                        if (McpProtocol.MODERN_VERSION.equals(
+                                request.getHeaders()
+                                        .getFirstValue(McpProtocol.VERSION_HEADER, true))) {
+                            response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+                            response.setEntity(
+                                    new StringRepresentation(
+                                            ": no response\n\n", MediaType.TEXT_EVENT_STREAM));
+                            return STOP;
+                        }
+                        return CONTINUE;
+                    }
+                };
+        unknown.setNext(behind);
+        String legacyOnly = serve(unknown, behind::stop, behind);
+
+        assertEquals(McpProtocol.VERSION, auto(legacyOnly).getNegotiatedVersion());
+        assertEquals(McpEras.LEGACY, McpEras.get(legacyOnly));
+
         McpServerAdapter served = new McpServerAdapter();
         McpServerAdapterTestCase.addEcho(served);
         String offering =
