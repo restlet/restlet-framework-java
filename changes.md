@@ -77,14 +77,15 @@ Changes log
           message without a `{0}`-style placeholder is passed to SLF4J with its parameters, as
           before. A `LogRecord` with both parameters and a throwable no longer loses its parameters
           (#1822).
-        - An MCP client in `McpProtocol.AUTO` mode took any `4xx` answering its `server/discover`
-          probe for a legacy server, and remembered that era for the endpoint until the JVM
-          stopped: a dual-era server refusing the probe with a `401` (missing or expired
-          credentials), `403`, `407` or `429` (rate limit) stayed on the legacy era, without the
-          features of 2026-07-28. Only a `400`, `404`, `405`, `406` or `415`, as a server answers a
-          method or a message shape it does not know, now marks a legacy server. Another `4xx` fails
-          the start with its status and remembers no era, so the next start probes again; it no
-          longer makes a remembered era be probed again either (#1900).
+        - An MCP client in `McpProtocol.AUTO` mode took any `4xx` without a JSON-RPC response
+          answering its `server/discover` probe for a legacy server, and remembered that era for
+          the endpoint until the JVM stopped: a dual-era server refusing the probe with a `401`
+          (missing or expired credentials), `403`, `407` or `429` (rate limit) stayed on the
+          legacy era, without the features of 2026-07-28. Only a `400`, `404`, `405`, `406` or
+          `415`, as a server answers a method or a message shape it does not know, now marks a
+          legacy server. Another such `4xx` now fails the start with its status and remembers no
+          era, so the next start probes again. Answering the first request of a remembered era, it
+          no longer makes the client forget that era (#1900).
     - Enhancements
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
