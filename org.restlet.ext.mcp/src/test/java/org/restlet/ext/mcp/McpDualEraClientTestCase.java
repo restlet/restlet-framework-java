@@ -974,13 +974,21 @@ class McpDualEraClientTestCase {
 
             assertEquals(List.of(), cursors, revision);
 
-            // Neither server pages, so the cursor changes nothing it lists; what matters is that
-            // the server gets it.
+            // A server may refuse a cursor it never issued, with a JSON-RPC error: what matters
+            // is that it gets it. Any other failure, such as a timeout, fails the test.
             cursors.clear();
-            assertEquals(1, client.listResources("next").resources().size(), revision);
-            assertEquals(
-                    1, client.listResourceTemplates("next").resourceTemplates().size(), revision);
-            assertEquals(1, client.listPrompts("next").prompts().size(), revision);
+            List<Runnable> pages =
+                    List.of(
+                            () -> client.listResources("next"),
+                            () -> client.listResourceTemplates("next"),
+                            () -> client.listPrompts("next"));
+            for (Runnable page : pages) {
+                try {
+                    page.run();
+                } catch (io.modelcontextprotocol.modern.McpException | McpError refused) {
+                    // Refused, but sent.
+                }
+            }
             assertEquals(
                     List.of(
                             "resources/list:next",

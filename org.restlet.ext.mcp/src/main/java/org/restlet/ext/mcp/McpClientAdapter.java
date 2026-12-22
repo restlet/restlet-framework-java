@@ -896,7 +896,10 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Lists tools, in either era.
+     * Lists tools, in either era. With a legacy server that declares no {@code tools} capability,
+     * the client fails with an {@link IllegalStateException} without asking it; a {@code
+     * 2026-07-28} server answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of tools.
@@ -912,7 +915,8 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Lists resources, in either era. With a legacy server that declares no {@code resources}
      * capability, the client fails with an {@link IllegalStateException} without asking it; a
-     * {@code 2026-07-28} server answers with an error.
+     * {@code 2026-07-28} server answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of resources.
@@ -928,7 +932,8 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Lists resource templates, in either era. With a legacy server that declares no {@code
      * resources} capability, the client fails with an {@link IllegalStateException} without asking
-     * it; a {@code 2026-07-28} server answers with an error.
+     * it; a {@code 2026-07-28} server answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of resource templates.
