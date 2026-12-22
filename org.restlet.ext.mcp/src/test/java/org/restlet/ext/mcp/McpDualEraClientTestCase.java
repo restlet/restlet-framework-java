@@ -774,14 +774,19 @@ class McpDualEraClientTestCase {
 
     /** The JSON-RPC method of a request, read without consuming its entity. */
     private static String method(Request request) {
+        Map<String, Object> rpc = rpc(request);
+        return rpc == null ? request.getMethod().getName() : String.valueOf(rpc.get("method"));
+    }
+
+    /** The JSON-RPC message of a request, or null without one, read without consuming it. */
+    private static Map<String, Object> rpc(Request request) {
         try {
             if (!request.isEntityAvailable()) {
-                return request.getMethod().getName();
+                return null;
             }
             String body = request.getEntity().getText();
             request.setEntity(new StringRepresentation(body, MediaType.APPLICATION_JSON));
-            Map<String, Object> rpc = MAPPER.readValue(body, new TypeRef<>() {});
-            return String.valueOf(rpc.get("method"));
+            return MAPPER.readValue(body, new TypeRef<>() {});
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
@@ -915,6 +920,148 @@ class McpDualEraClientTestCase {
 
         assertThrows(RuntimeException.class, client::start);
         assertFalse(client.isStarted());
+    }
+
+    /**
+     * Resources, resource templates and prompts list in either era, on the modern types, and a
+     * cursor reaches the server.
+     */
+    @Test
+    void listsResourcesTemplatesAndPromptsInEitherEra() throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        served.getResources().add(McpTestFeatures.resource("test://fixed", "text"));
+        served.getResourceTemplates().add(McpTestFeatures.template("test://items/{id}", "text"));
+        served.getPrompts().add(McpTestFeatures.prompt("greet", "greeting", "hello"));
+        List<String> cursors = new CopyOnWriteArrayList<>();
+        String target =
+                serve(
+                        new Filter(null, served) {
+                            @Override
+                            protected int beforeHandle(Request request, Response response) {
+                                cursors.addAll(cursor(request));
+                                return CONTINUE;
+                            }
+                        },
+                        served::stop,
+                        served);
+
+        for (String revision : List.of(McpProtocol.VERSION, McpProtocol.MODERN_VERSION)) {
+            McpClientAdapter client = new McpClientAdapter(connector, target);
+            client.setRequestTimeout(WAIT);
+            client.setProtocolVersion(revision);
+            closing.add(client);
+            cursors.clear();
+            assertThrows(IllegalStateException.class, () -> client.listResources(null));
+            assertThrows(IllegalStateException.class, () -> client.listResourceTemplates(null));
+            assertThrows(IllegalStateException.class, () -> client.listPrompts(null));
+            client.start();
+            assertEquals(revision, client.getNegotiatedVersion());
+
+            io.modelcontextprotocol.modern.McpSchema.ListResourcesResult resources =
+                    client.listResources(null);
+            assertEquals(
+                    List.of("test://fixed"),
+                    resources.resources().stream().map(r -> r.uri()).toList(),
+                    revision);
+            assertNull(resources.nextCursor(), revision);
+            io.modelcontextprotocol.modern.McpSchema.ListResourceTemplatesResult templates =
+                    client.listResourceTemplates(null);
+            assertEquals(
+                    List.of("test://items/{id}"),
+                    templates.resourceTemplates().stream().map(t -> t.uriTemplate()).toList(),
+                    revision);
+            io.modelcontextprotocol.modern.McpSchema.ListPromptsResult prompts =
+                    client.listPrompts(null);
+            assertEquals(
+                    List.of("greet"),
+                    prompts.prompts().stream().map(p -> p.name()).toList(),
+                    revision);
+
+            assertEquals(List.of(), cursors, revision);
+
+            // A server may refuse a cursor it never issued, with a JSON-RPC error: what matters
+            // is that it gets it. Any other failure, such as a timeout, fails the test.
+            cursors.clear();
+            List<Runnable> pages =
+                    List.of(
+                            () -> client.listResources("next"),
+                            () -> client.listResourceTemplates("next"),
+                            () -> client.listPrompts("next"));
+            for (Runnable page : pages) {
+                try {
+                    page.run();
+                } catch (io.modelcontextprotocol.modern.McpException | McpError refused) {
+                    // Refused, but sent.
+                }
+            }
+            assertEquals(
+                    List.of(
+                            "resources/list:next",
+                            "resources/templates/list:next",
+                            "prompts/list:next"),
+                    cursors,
+                    revision);
+        }
+    }
+
+    /**
+     * Without the {@code resources} capability, the legacy client refuses to list resources and
+     * resource templates without asking the server; a {@code 2026-07-28} server answers with an
+     * error. Prompts are asked for in both eras, and refused by a server without them.
+     */
+    @Test
+    void listsNoResourcesFromAServerWithoutThem() throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        List<String> methods = new CopyOnWriteArrayList<>();
+        String target =
+                serve(
+                        new Filter(null, served) {
+                            @Override
+                            protected int beforeHandle(Request request, Response response) {
+                                methods.add(method(request));
+                                return CONTINUE;
+                            }
+                        },
+                        served::stop,
+                        served);
+
+        McpClientAdapter legacy = explicit(target);
+        legacy.start();
+        methods.clear();
+        assertThrows(IllegalStateException.class, () -> legacy.listResources(null));
+        assertThrows(IllegalStateException.class, () -> legacy.listResourceTemplates(null));
+        assertEquals(List.of(), methods);
+        // Prompts have no such check: the server is asked, and refuses.
+        assertThrows(McpError.class, () -> legacy.listPrompts(null));
+        assertEquals(List.of("prompts/list"), methods);
+
+        McpClientAdapter modern = new McpClientAdapter(connector, target);
+        modern.setRequestTimeout(WAIT);
+        modern.setProtocolVersion(McpProtocol.MODERN_VERSION);
+        closing.add(modern);
+        modern.start();
+        methods.clear();
+        assertThrows(
+                io.modelcontextprotocol.modern.McpException.class,
+                () -> modern.listResources(null));
+        assertThrows(
+                io.modelcontextprotocol.modern.McpException.class,
+                () -> modern.listResourceTemplates(null));
+        assertThrows(
+                io.modelcontextprotocol.modern.McpException.class, () -> modern.listPrompts(null));
+        assertEquals(
+                List.of("resources/list", "resources/templates/list", "prompts/list"), methods);
+    }
+
+    /** The {@code method:cursor} of a list request carrying a cursor, read without consuming it. */
+    private static List<String> cursor(Request request) {
+        Map<String, Object> rpc = rpc(request);
+        return rpc != null
+                        && rpc.get("params") instanceof Map<?, ?> params
+                        && params.get("cursor") != null
+                ? List.of(rpc.get("method") + ":" + params.get("cursor"))
+                : List.of();
     }
 
     /** A client set to {@link McpProtocol#VERSION}, keeping legacy sessions, not started. */

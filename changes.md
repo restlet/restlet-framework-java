@@ -107,6 +107,10 @@ Changes log
           caller that needs exactly `2025-11-25` checks `getNegotiatedVersion()` after `start()`
           (#1898).
     - Enhancements
+        - `McpClientAdapter.listResources()`, `listResourceTemplates()` and `listPrompts()` list
+          in both eras, on the modern types, like `listTools()`: a caller no longer needs the
+          modern era's SDK client, which the adapter doesn't have when the server is legacy
+          (#1899).
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
           `events/list`, `events/poll`, `events/stream`, `events/subscribe` and

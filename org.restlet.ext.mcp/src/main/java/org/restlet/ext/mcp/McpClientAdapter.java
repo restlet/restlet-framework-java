@@ -101,8 +101,9 @@ import reactor.util.context.ContextView;
  * through {@link #setLegacySessions(boolean)} or {@link #setLegacySessionId(String)}.
  *
  * <p>{@link #getNegotiatedVersion()} tells the revision in use. {@link #listTools(String)}, {@link
- * #callTool(String, Map)}, {@link #readResource(String)} and {@link #getPrompt(String, Map)} work
- * in both eras, on the modern types.
+ * #listResources(String)}, {@link #listResourceTemplates(String)}, {@link #listPrompts(String)},
+ * {@link #callTool(String, Map)}, {@link #readResource(String)} and {@link #getPrompt(String, Map)}
+ * work in both eras, on the modern types.
  */
 public final class McpClientAdapter implements AutoCloseable {
     /** The default number of {@code input_required} rounds answered for one request. */
@@ -895,7 +896,10 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Lists tools, in either era.
+     * Lists tools, in either era. With a legacy server that declares no {@code tools} capability,
+     * the client fails with an {@link IllegalStateException} without asking it; a {@code
+     * 2026-07-28} server answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of tools.
@@ -906,6 +910,57 @@ public final class McpClientAdapter implements AutoCloseable {
             return current.tools().cursor(cursor).list().block(requestTimeout);
         }
         return legacy().listTools(cursor).block(requestTimeout);
+    }
+
+    /**
+     * Lists resources, in either era. With a legacy server that declares no {@code resources}
+     * capability, the client fails with an {@link IllegalStateException} without asking it; a
+     * {@code 2026-07-28} server answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @return The page of resources.
+     */
+    public McpSchema.ListResourcesResult listResources(String cursor) {
+        McpAsyncClient current = modernOrNull();
+        if (current != null) {
+            return current.resources().cursor(cursor).list().block(requestTimeout);
+        }
+        return legacy().listResources(cursor).block(requestTimeout);
+    }
+
+    /**
+     * Lists resource templates, in either era. With a legacy server that declares no {@code
+     * resources} capability, the client fails with an {@link IllegalStateException} without asking
+     * it; a {@code 2026-07-28} server answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @return The page of resource templates.
+     */
+    public McpSchema.ListResourceTemplatesResult listResourceTemplates(String cursor) {
+        McpAsyncClient current = modernOrNull();
+        if (current != null) {
+            return current.resourceTemplates().cursor(cursor).list().block(requestTimeout);
+        }
+        return legacy().listResourceTemplates(cursor).block(requestTimeout);
+    }
+
+    /**
+     * Lists prompts, in either era. Both eras ask the server: one without the {@code prompts}
+     * capability answers with an error, thrown as the legacy SDK's {@code McpError} with a legacy
+     * server and as an {@link io.modelcontextprotocol.modern.McpException} with a {@code
+     * 2026-07-28} server.
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @return The page of prompts.
+     */
+    public McpSchema.ListPromptsResult listPrompts(String cursor) {
+        McpAsyncClient current = modernOrNull();
+        if (current != null) {
+            return current.prompts().cursor(cursor).list().block(requestTimeout);
+        }
+        return legacy().listPrompts(cursor).block(requestTimeout);
     }
 
     /**
