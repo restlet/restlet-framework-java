@@ -917,6 +917,99 @@ class McpDualEraClientTestCase {
         assertFalse(client.isStarted());
     }
 
+    /**
+     * Resources, resource templates and prompts list in either era, on the modern types, and a
+     * cursor reaches the server.
+     */
+    @Test
+    void listsResourcesTemplatesAndPromptsInEitherEra() throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        served.getResources().add(McpTestFeatures.resource("test://fixed", "text"));
+        served.getResourceTemplates().add(McpTestFeatures.template("test://items/{id}", "text"));
+        served.getPrompts().add(McpTestFeatures.prompt("greet", "greeting", "hello"));
+        List<String> cursors = new CopyOnWriteArrayList<>();
+        String target =
+                serve(
+                        new Filter(null, served) {
+                            @Override
+                            protected int beforeHandle(Request request, Response response) {
+                                cursors.addAll(cursor(request));
+                                return CONTINUE;
+                            }
+                        },
+                        served::stop,
+                        served);
+
+        for (String revision : List.of(McpProtocol.VERSION, McpProtocol.MODERN_VERSION)) {
+            McpClientAdapter client = new McpClientAdapter(connector, target);
+            client.setRequestTimeout(WAIT);
+            client.setProtocolVersion(revision);
+            closing.add(client);
+            assertThrows(IllegalStateException.class, () -> client.listResources(null));
+            client.start();
+            assertEquals(revision, client.getNegotiatedVersion());
+
+            io.modelcontextprotocol.modern.McpSchema.ListResourcesResult resources =
+                    client.listResources(null);
+            assertEquals(
+                    List.of("test://fixed"),
+                    resources.resources().stream().map(r -> r.uri()).toList(),
+                    revision);
+            assertNull(resources.nextCursor(), revision);
+            io.modelcontextprotocol.modern.McpSchema.ListResourceTemplatesResult templates =
+                    client.listResourceTemplates(null);
+            assertEquals(
+                    List.of("test://items/{id}"),
+                    templates.resourceTemplates().stream().map(t -> t.uriTemplate()).toList(),
+                    revision);
+            io.modelcontextprotocol.modern.McpSchema.ListPromptsResult prompts =
+                    client.listPrompts(null);
+            assertEquals(
+                    List.of("greet"),
+                    prompts.prompts().stream().map(p -> p.name()).toList(),
+                    revision);
+
+            // A server may refuse a cursor it never issued: what matters is that it gets it.
+            cursors.clear();
+            List<Runnable> pages =
+                    List.of(
+                            () -> client.listResources("next"),
+                            () -> client.listResourceTemplates("next"),
+                            () -> client.listPrompts("next"));
+            for (Runnable page : pages) {
+                try {
+                    page.run();
+                } catch (RuntimeException refused) {
+                    // Refused or not, the cursor was sent.
+                }
+            }
+            assertEquals(
+                    List.of(
+                            "resources/list:next",
+                            "resources/templates/list:next",
+                            "prompts/list:next"),
+                    cursors,
+                    revision);
+        }
+    }
+
+    /** The {@code method:cursor} of a list request carrying a cursor, read without consuming it. */
+    private static List<String> cursor(Request request) {
+        try {
+            if (!request.isEntityAvailable()) {
+                return List.of();
+            }
+            String text = request.getEntity().getText();
+            request.setEntity(new StringRepresentation(text, MediaType.APPLICATION_JSON));
+            Map<String, Object> rpc = MAPPER.readValue(text, new TypeRef<>() {});
+            return rpc.get("params") instanceof Map<?, ?> params && params.get("cursor") != null
+                    ? List.of(rpc.get("method") + ":" + params.get("cursor"))
+                    : List.of();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** A client set to {@link McpProtocol#VERSION}, keeping legacy sessions, not started. */
     private McpClientAdapter explicit(String target) {
         McpClientAdapter client = new McpClientAdapter(connector, target);
