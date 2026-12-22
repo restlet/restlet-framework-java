@@ -96,6 +96,12 @@ Changes log
           a challenge before its first delivery, each POST is signed as Standard Webhooks specify,
           redirects are never followed, and callback URLs must be `https` and resolve to globally
           routable addresses, unless their origin is in `getAllowedCallbackOrigins()`.
+        - `McpClientAdapter.setLogHandler()` receives the log messages (`notifications/message`) a
+          2026-07-28 server sends on the stream of a request, before its response, which the MCP
+          Java SDK's client dropped: in order, with the request's Reactor context, without failing
+          the request when a message is malformed or the handler fails. `setLogLevel()` asks each
+          request for a level through `io.modelcontextprotocol/logLevel` in its `_meta`, unless the
+          request sets one. Both work over HTTP only (#1896).
         - `McpClientAdapter.getEventsClient()` (experimental, over HTTP) is the client of the MCP
           Events extension (#1878): `McpEventsClient` reads the extension from `server/discover`,
           lists the event types, polls, streams with `events/stream`, opening it again from the
