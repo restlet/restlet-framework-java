@@ -28,6 +28,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import org.restlet.Client;
 import org.restlet.Request;
+import org.restlet.ext.mcp.internal.McpClientRefusedException;
 import org.restlet.ext.mcp.internal.McpEras;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
@@ -52,15 +53,32 @@ import reactor.util.context.ContextView;
  *
  * <p>With {@link McpProtocol#AUTO}, also experimental, it speaks whichever era the server does, as
  * the 2026-07-28 revision specifies for a dual-era client. Over HTTP, {@link #start()} sends {@code
- * server/discover}: a discovery result naming {@code 2026-07-28} selects the modern client; a
- * {@code 4xx} without a JSON-RPC response, or a JSON-RPC error other than an unsupported version,
- * marks a legacy server, which gets an {@code initialize} handshake offering {@link
- * McpProtocol#LEGACY_VERSIONS}. Other failures, such as a {@code 5xx} or a timeout, are thrown
- * without falling back. The era found is remembered for the endpoint URI, for the life of the JVM:
- * a later start skips the probe, and probes again only if the server contradicts that era, with a
- * {@code 4xx} or a JSON-RPC error that the other era would answer with, not with a timeout or a
- * {@code 5xx}. A started client keeps its era: requests are never replayed on the other one, so
- * when a server changes era, stop the client and start a new one.
+ * server/discover}, and tells the era by its answer:
+ *
+ * <ul>
+ *   <li>a discovery result naming {@code 2026-07-28} selects the modern client;
+ *   <li>a {@code 400}, {@code 404}, {@code 405}, {@code 406} or {@code 415} without a JSON-RPC
+ *       response, as a server answers a method or a message shape it doesn't know, marks a legacy
+ *       server, which gets an {@code initialize} handshake offering {@link
+ *       McpProtocol#LEGACY_VERSIONS};
+ *   <li>a JSON-RPC error, with a {@code 2xx} or one of those five statuses, marks a legacy server
+ *       too, unless it is a header mismatch or a missing client capability error, which only a
+ *       modern server sends, or an unsupported version error naming no legacy revision;
+ *   <li>an unsupported version error naming a legacy revision marks a legacy server with any {@code
+ *       4xx};
+ *   <li>other failures are thrown without falling back: a {@code 5xx}, a timeout, or another {@code
+ *       4xx}, with or without a JSON-RPC error. A {@code 401}, {@code 403}, {@code 407} or {@code
+ *       429}, for instance, refuses the client or its credentials, or slows it down, whatever the
+ *       era.
+ * </ul>
+ *
+ * <p>The era found is remembered for the endpoint URI, for the life of the JVM: a later start skips
+ * the probe, and probes again only if the server contradicts that era, with one of those five
+ * {@code 4xx} or a JSON-RPC error that the other era would answer with, not with another {@code
+ * 4xx}, a timeout or a {@code 5xx}. A start that fails remembers no new era, and one refused with
+ * another {@code 4xx} forgets the era remembered, without probing: the next start probes again. A
+ * started client keeps its era: requests are never replayed on the other one, so when a server
+ * changes era, stop the client and start a new one.
  *
  * <p>Over stdio, whether its own stream or a {@code stdio:} connector's, {@link McpProtocol#AUTO}
  * probes the same way, within the request timeout, on the stream it then keeps using: a discovery
@@ -83,7 +101,10 @@ public final class McpClientAdapter implements AutoCloseable {
     /** The default number of {@code input_required} rounds answered for one request. */
     public static final int DEFAULT_MAX_INPUT_ROUNDS = 8;
 
-    /** JSON-RPC errors only a {@code 2026-07-28} server answers {@code server/discover} with. */
+    /**
+     * JSON-RPC errors only a {@code 2026-07-28} server answers {@code server/discover} with. Keep
+     * in step with the errors {@code McpModernHttpTransport} leaves to the SDK's client.
+     */
     private static final Set<Integer> MODERN_ERRORS =
             Set.of(
                     McpSchema.ErrorCodes.HEADER_MISMATCH,
@@ -498,9 +519,14 @@ public final class McpClientAdapter implements AutoCloseable {
                 }
                 return;
             } catch (RuntimeException e) {
-                // A timeout or a server error says nothing of the era: probing again would only
-                // add requests, and might repeat a handshake that opened a session.
+                // A timeout, a server error or a refused client says nothing of the era: probing
+                // again would only add requests, and might repeat a handshake that opened a
+                // session. A refused client forgets the era though, so that the next start probes:
+                // a gateway refusing the remembered era's requests may let the other era's through.
                 if (!contradicts(cached, e)) {
+                    if (refusesClient(e)) {
+                        McpEras.remove(target);
+                    }
                     throw e;
                 }
                 McpEras.remove(target);
@@ -535,6 +561,25 @@ public final class McpClientAdapter implements AutoCloseable {
         } catch (IllegalStateException noSharedRevision) {
             return true;
         }
+    }
+
+    /**
+     * Whether a failure refuses the client, such as a 401 or 429: a {@code 4xx} other than those a
+     * server answers an unknown method or message shape with.
+     */
+    private static boolean refusesClient(Throwable failure) {
+        int depth = 0;
+        for (Throwable cause = failure; cause != null && depth < 16; cause = cause.getCause()) {
+            if (cause instanceof McpClientRefusedException) {
+                return true;
+            }
+            if (cause instanceof McpHttpStatusException status) {
+                int code = status.getStatusCode();
+                return code >= 400 && code < 500 && !status.isUnsupportedRequest();
+            }
+            depth++;
+        }
+        return false;
     }
 
     /** A discovery result not naming {@code 2026-07-28}. */
@@ -598,15 +643,22 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Whether a failed {@code server/discover} marks a legacy server: a JSON-RPC error that isn't a
-     * recognized modern one and doesn't come with a {@code 5xx}, or a {@code 4xx} without a
-     * response. A header mismatch or a missing client capability error comes from a modern server,
-     * whose failure is kept. An unsupported version error comes from a modern server too, which is
-     * legacy-compatible only if it offers a legacy revision.
+     * Whether a failed {@code server/discover} marks a legacy server. The transport sorts out the
+     * statuses first: a JSON-RPC error that comes with a {@code 5xx}, or with a {@code 4xx} other
+     * than 400, 404, 405, 406 or 415 (such as 401, 403, 407 or 429) and isn't one the SDK's client
+     * acts on by its code, arrives as an {@link McpServerErrorException} or {@link
+     * McpClientRefusedException}, which says nothing of the era. Another JSON-RPC error goes by its
+     * code, and a status without a JSON-RPC response marks a legacy server only if it is one of
+     * those five. A header mismatch or a missing client capability error comes from a modern
+     * server, whose failure is kept. An unsupported version error comes from a modern server too,
+     * which is legacy-compatible only if it offers a legacy revision.
      */
     private static boolean isLegacy(Throwable failure) {
-        if (failure instanceof McpServerErrorException) {
-            return false; // A server error says nothing of the era, whatever its JSON-RPC error.
+        if (failure instanceof McpServerErrorException
+                || failure instanceof McpClientRefusedException) {
+            // A server error or a refused client says nothing of the era, whatever its JSON-RPC
+            // error.
+            return false;
         }
         if (failure instanceof io.modelcontextprotocol.modern.McpException mcp) {
             var error = mcp.error();
@@ -626,7 +678,7 @@ public final class McpClientAdapter implements AutoCloseable {
             }
             return true;
         }
-        return failure instanceof McpHttpStatusException status && status.isClientError();
+        return failure instanceof McpHttpStatusException status && status.isUnsupportedRequest();
     }
 
     private static List<String> supportedVersions(Object data) {

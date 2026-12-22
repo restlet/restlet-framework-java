@@ -68,6 +68,17 @@ public final class McpModernHttpTransport implements McpClientTransport {
     private static final String BASE64_SUFFIX = "?=";
 
     /**
+     * The JSON-RPC errors the SDK's client, or a dual-era client, acts on by their code, whatever
+     * their {@code 4xx} status: an unsupported version, a header mismatch, a missing client
+     * capability. Keep in step with the modern errors of {@code McpClientAdapter.isLegacy}.
+     */
+    private static final Set<Integer> SDK_ERRORS =
+            Set.of(
+                    McpProtocol.UNSUPPORTED_PROTOCOL_VERSION,
+                    McpSchema.ErrorCodes.HEADER_MISMATCH,
+                    McpSchema.ErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY);
+
+    /**
      * The characters an event may have beyond its message: field names, comments and the other
      * fields. Each message is limited in bytes on its own.
      */
@@ -300,9 +311,9 @@ public final class McpModernHttpTransport implements McpClientTransport {
             Representation entity = response.getEntity();
             MediaType type = entity == null ? null : entity.getMediaType();
             if (type != null && MediaType.TEXT_EVENT_STREAM.isCompatible(type)) {
-                stream(entity, rpc.id(), sink, release);
+                stream(entity, response, rpc, sink, release);
             } else if (type != null && MediaType.APPLICATION_JSON.isCompatible(type)) {
-                JsonRpc.JSONRPCMessage message = single(entity, response, rpc.id());
+                JsonRpc.JSONRPCMessage message = single(entity, response, rpc);
                 // Before the answer is handed over: its subscriber may answer it with a call of its
                 // own, such as an elicitation handler, which would find the permit still held.
                 release.run();
@@ -362,8 +373,10 @@ public final class McpModernHttpTransport implements McpClientTransport {
     }
 
     /** A JSON reply: the response, success or error, whatever the HTTP status. */
-    private JsonRpc.JSONRPCMessage single(Representation entity, Response response, Object id)
+    private JsonRpc.JSONRPCMessage single(
+            Representation entity, Response response, JsonRpc.JSONRPCRequest rpc)
             throws IOException {
+        Object id = rpc.id();
         byte[] body;
         try (InputStream input = entity.getStream()) {
             body = McpMessages.read(input, maxMessageBytes);
@@ -389,7 +402,25 @@ public final class McpModernHttpTransport implements McpClientTransport {
             // Keeps the status, which tells a failing server from a legacy one.
             throw new McpServerErrorException(reply.error(), response.getStatus().getCode());
         }
+        refused(reply, response.getStatus(), rpc);
         return message;
+    }
+
+    /**
+     * Throws the JSON-RPC error answering {@code server/discover} with a {@code 4xx} that refuses
+     * the client, such as a 401 or 429, keeping that status, which tells a refused client from a
+     * legacy server. Other requests, and the errors the SDK's client acts on, go to the SDK's
+     * client as before.
+     */
+    private static void refused(
+            JsonRpc.JSONRPCResponse reply, Status status, JsonRpc.JSONRPCRequest rpc) {
+        if (reply.error() != null
+                && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())
+                && status.isClientError()
+                && !McpHttpStatusException.isUnsupportedRequest(status.getCode())
+                && !SDK_ERRORS.contains(reply.error().code())) {
+            throw new McpClientRefusedException(reply.error(), status.getCode());
+        }
     }
 
     /**
@@ -397,8 +428,14 @@ public final class McpModernHttpTransport implements McpClientTransport {
      * other requests are dropped. The stream must be valid UTF-8, and each message within the
      * message size limit, in bytes.
      */
-    private void stream(Representation entity, Object id, Emitter sink, Runnable release)
+    private void stream(
+            Representation entity,
+            Response answer,
+            JsonRpc.JSONRPCRequest rpc,
+            Emitter sink,
+            Runnable release)
             throws IOException {
+        Object id = rpc.id();
         InputStream stream = entity.getStream();
         if (stream == null) {
             throw new IOException("MCP event stream without content");
@@ -431,6 +468,15 @@ public final class McpModernHttpTransport implements McpClientTransport {
                 boolean response = message instanceof JsonRpc.JSONRPCResponse;
                 boolean ours = response && sameId(((JsonRpc.JSONRPCResponse) message).id(), id);
                 if (ours) {
+                    // As for a single reply: a probe's error keeps the status of its stream.
+                    JsonRpc.JSONRPCResponse reply = (JsonRpc.JSONRPCResponse) message;
+                    if (reply.error() != null
+                            && answer.getStatus().isServerError()
+                            && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())) {
+                        throw new McpServerErrorException(
+                                reply.error(), answer.getStatus().getCode());
+                    }
+                    refused(reply, answer.getStatus(), rpc);
                     release.run(); // As for a single reply: the subscriber may call at once.
                 }
                 if (!response || ours) {
@@ -440,6 +486,11 @@ public final class McpModernHttpTransport implements McpClientTransport {
                     return;
                 }
             }
+        }
+        if (answer.getStatus().isError() && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())) {
+            // As for a single reply without its response: the probe goes by its status.
+            throw new McpHttpStatusException(
+                    "MCP HTTP failure: " + answer.getStatus(), answer.getStatus().getCode(), null);
         }
         throw new IOException("MCP event stream ended without a response");
     }

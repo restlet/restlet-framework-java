@@ -18,6 +18,10 @@ Changes log
           (#1844). Each cookie has its own key, derived from the secret key of the application,
           which must have at least 16 bytes. Cookies of the former format are rejected, unless
           `setEncryptAlgorithm("AES")` selects the former algorithm.
+        - An MCP client in the experimental `McpProtocol.AUTO` mode now fails to start with a legacy
+          server that refuses `server/discover` with a `4xx` other than `400`, `404`, `405`, `406`
+          or `415`, such as a `403` from a gateway allowing known methods only, where it fell back
+          to the `initialize` handshake. Select `McpProtocol.VERSION` for such a server (#1900).
     - Bugs fixed
         - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
           was still arriving when the server closed the connection, such as an error answered
@@ -77,6 +81,19 @@ Changes log
           message without a `{0}`-style placeholder is passed to SLF4J with its parameters, as
           before. A `LogRecord` with both parameters and a throwable no longer loses its parameters
           (#1822).
+        - An MCP client in `McpProtocol.AUTO` mode took any `4xx` without a JSON-RPC response, or
+          with a JSON-RPC error other than a modern one, answering its `server/discover` probe for
+          a legacy server, and remembered that era for the endpoint until the JVM stopped once
+          the `initialize` fallback got through: a dual-era server refusing the probe with a `401`,
+          `403`, `407` or `429` for a moment (a rate-limit window, credentials refreshed between
+          the two requests) stayed on the legacy era, without the features of 2026-07-28. Only a
+          `400`, `404`, `405`, `406` or `415`, as a server answers a method or a message shape it
+          does not know, now marks a legacy server. Another `4xx` now fails the start with its
+          status and remembers no era, so the next start probes again. Answering the first request
+          of a remembered era, such a status now fails the start without a probe, and forgets the
+          era, so the next start probes. The same holds when the probe is answered with an event
+          stream, whose `5xx` or refusing `4xx` with a JSON-RPC error no longer marks a legacy
+          server either (#1900).
     - Enhancements
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
