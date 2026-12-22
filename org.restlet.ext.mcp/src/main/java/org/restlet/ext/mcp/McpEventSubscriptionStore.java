@@ -78,7 +78,10 @@ public interface McpEventSubscriptionStore {
      * cursor. A store shared by several replicas takes or renews a delivery lease here, so that one
      * replica delivers each subscription, and should answer false once it can't be sure it still
      * holds the lease, such as after losing its backend for longer than the lease. An empty answer
-     * counts as false; an error keeps a running pump and starts none.
+     * counts as false; an error keeps a running pump and starts none. A new subscription is claimed
+     * before it is stored; when that claim says no, the replica that claims it next delivers from
+     * its stored cursor, without the {@code maxAgeMs} floor of the subscribe request and possibly
+     * telling a gap the subscribe response already told.
      *
      * @param id The identifier.
      * @return True by default.

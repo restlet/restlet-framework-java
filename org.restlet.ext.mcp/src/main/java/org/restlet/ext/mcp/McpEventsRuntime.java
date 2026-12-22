@@ -851,10 +851,11 @@ final class McpEventsRuntime {
                             expiresAt,
                             now,
                             position);
+            // Claimed before it is stored, so that no other replica's recovery pass takes it first.
+            boolean claimed = claimed(id);
             settings.store().put(subscription).block(readTimeout);
             // Unless another replica delivers it, as the store says.
-            McpWebhookPump pump =
-                    claimed(id) ? pump(subscription, position, floor, truncated) : null;
+            McpWebhookPump pump = claimed ? pump(subscription, position, floor, truncated) : null;
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("id", id);
             result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());

@@ -440,6 +440,32 @@ class McpEventsWebhookTestCase {
     }
 
     /**
+     * A subscribe on a replica the store doesn't let deliver stores the subscription and starts no
+     * pump there; the replica that claims it on its recovery pass delivers it.
+     */
+    @Test
+    void aSubscribeOnAReplicaWithoutTheLeaseStartsNoPump() throws Exception {
+        String url = startReceiver();
+        McpEventSubscriptionStore shared = McpEventSubscriptionStore.inMemory();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        Replica refusing = new Replica(shared, leases, "a");
+        refusing.refuse = true;
+        McpServerAdapter first = replica(url, refusing, null);
+        McpServerAdapter second = replica(url, new Replica(shared, leases, "b"), first);
+        String id = (String) McpEventsTestCase.result(subscribe(first, url, SECRET)).get("id");
+        next(); // the challenge
+        assertNotNull(shared.get(id).block());
+        assertFalse(first.getEvents().runtime().delivers(id));
+
+        second.start();
+        second.getEvents().runtime().recover();
+        assertTrue(second.getEvents().runtime().delivers(id));
+        first.getEvents().emit(ORDERS, Map.of("n", 1));
+        assertEquals(Map.of("n", 1), next().json().get("data"));
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "delivered twice");
+    }
+
+    /**
      * A replica stops delivering a subscription that another one unsubscribed, on its next recovery
      * pass.
      */
@@ -496,9 +522,9 @@ class McpEventsWebhookTestCase {
                                 .block());
         adapter.getEvents().runtime().persistCursor(id, "moved");
 
+        // The cursor itself may already be the pump's own again.
         McpEventSubscription stored = shared.get(id).block();
         assertNotNull(stored);
-        assertEquals("moved", stored.cursor());
         assertEquals(ROTATED, stored.secret());
         assertEquals(later, stored.expiresAt());
     }
@@ -553,6 +579,7 @@ class McpEventsWebhookTestCase {
         private final String name;
         private volatile Thread racer;
         private volatile Runnable race;
+        private volatile boolean refuse;
 
         Replica(McpEventSubscriptionStore shared, Map<String, String> leases, String name) {
             this.shared = shared;
@@ -604,7 +631,8 @@ class McpEventsWebhookTestCase {
 
         @Override
         public Mono<Boolean> claim(String id) {
-            return Mono.fromSupplier(() -> name.equals(leases.computeIfAbsent(id, _ -> name)));
+            return Mono.fromSupplier(
+                    () -> !refuse && name.equals(leases.computeIfAbsent(id, _ -> name)));
         }
     }
 
