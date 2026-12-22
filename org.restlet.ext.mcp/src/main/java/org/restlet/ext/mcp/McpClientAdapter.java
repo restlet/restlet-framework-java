@@ -467,8 +467,9 @@ public final class McpClientAdapter implements AutoCloseable {
      * its own, within the request timeout; failing with an {@link
      * io.modelcontextprotocol.modern.McpException} answers with its JSON-RPC error, any other
      * failure with an internal error. At most {@link #setMaxConcurrentCalls(int)} requests are
-     * answered at a time, others refused at once with an internal error. A handler still running
-     * when its call's exchange ends, or when the adapter stops, is cancelled.
+     * answered at a time, as many others refused at once with an internal error, and any more
+     * dropped without a reply: the server's own timeout then applies. Over HTTP, a handler still
+     * running when its call's exchange ends is cancelled; any handler is when the adapter stops.
      *
      * <p>The capabilities are declared before a revision is negotiated: a server speaking a
      * revision before {@code 2025-11-25} knows no URL elicitation, and reads any {@code

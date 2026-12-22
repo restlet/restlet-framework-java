@@ -445,7 +445,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         if (message instanceof McpSchema.JSONRPCRequest request) {
             // Answered, or refused, on its own exchange, without holding up the stream: by the
             // handler of a declared capability, with the context of the call this stream answers.
-            // Cancelled when this exchange ends: the server no longer awaits the answer.
+            // Its handler is cancelled when this exchange ends: the server no longer awaits it.
             exchangeAnswers.add(answers.answer(request, context, this::sendMessage));
             return false;
         }

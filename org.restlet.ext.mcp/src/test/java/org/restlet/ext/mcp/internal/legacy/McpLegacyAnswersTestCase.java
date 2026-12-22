@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.util.context.Context;
 
 /** How the legacy client answers, or refuses, the requests of a legacy server (#1905). */
@@ -200,7 +201,7 @@ class McpLegacyAnswersTestCase {
     }
 
     /**
-     * Refusals are bounded too: past both bounds a request is dropped, and a refusal done frees its
+     * Refusals are bounded too: past both bounds a request is dropped, and a refusal sent frees its
      * place.
      */
     @Test
@@ -211,25 +212,99 @@ class McpLegacyAnswersTestCase {
                                 FORM_ONLY, null, request -> Mono.never(), null, null),
                         WAIT,
                         1);
-        AtomicInteger replies = new AtomicInteger();
+        List<Sinks.Empty<Void>> replies = new CopyOnWriteArrayList<>();
         java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> stalled =
                 response -> {
-                    replies.incrementAndGet();
-                    return Mono.never();
+                    Sinks.Empty<Void> sent = Sinks.empty();
+                    replies.add(sent);
+                    return sent.asMono();
                 };
         McpSchema.JSONRPCRequest sample =
                 request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling());
 
         answers.answer(sample, Context.empty(), stalled);
-        var refusal = answers.answer(sample, Context.empty(), stalled);
-        assertEquals(1, replies.get());
-        assertTrue(answers.answer(sample, Context.empty(), stalled).isDisposed());
-        assertEquals(1, replies.get());
-
-        refusal.dispose();
         answers.answer(sample, Context.empty(), stalled);
-        assertEquals(2, replies.get());
+        assertEquals(1, replies.size());
+        answers.answer(sample, Context.empty(), stalled);
+        assertEquals(1, replies.size());
+
+        replies.getFirst().tryEmitEmpty();
+        answers.answer(sample, Context.empty(), stalled);
+        assertEquals(2, replies.size());
         answers.close();
+    }
+
+    /**
+     * The end of the exchange cancels a handler that hasn't answered, and nothing is sent; a reply
+     * already being sent goes on, holding its place until it is sent.
+     */
+    @Test
+    void anExchangeEndCancelsTheHandlerOnly() throws Exception {
+        CountDownLatch cancelled = new CountDownLatch(1);
+        Sinks.One<io.modelcontextprotocol.modern.McpSchema.CreateMessageResult> result =
+                Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        var answers =
+                new McpLegacyAnswers(
+                        new McpLegacyEdge.Answers(
+                                FORM_ONLY,
+                                null,
+                                request ->
+                                        calls.getAndIncrement() == 0
+                                                ? Mono
+                                                        .<io.modelcontextprotocol.modern.McpSchema
+                                                                        .CreateMessageResult>
+                                                                never()
+                                                        .doOnCancel(cancelled::countDown)
+                                                : result.asMono(),
+                                null,
+                                null),
+                        WAIT,
+                        1);
+        List<McpSchema.JSONRPCResponse> sent = new CopyOnWriteArrayList<>();
+        Sinks.Empty<Void> sending = Sinks.empty();
+        java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> reply =
+                response -> {
+                    sent.add(response);
+                    return sending.asMono();
+                };
+        McpSchema.JSONRPCRequest sample =
+                request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling());
+
+        var first = answers.answer(sample, Context.empty(), reply);
+        awaitCalls(calls, 1);
+        first.dispose();
+        assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+        assertTrue(sent.isEmpty());
+
+        // The place came back: the next request is answered, and its reply outlives the exchange.
+        var second = answers.answer(sample, Context.empty(), reply);
+        awaitCalls(calls, 2);
+        result.tryEmitValue(
+                new io.modelcontextprotocol.modern.McpSchema.CreateMessageResult(
+                        io.modelcontextprotocol.modern.McpSchema.Role.ASSISTANT,
+                        new io.modelcontextprotocol.modern.McpSchema.TextContent(null, "x", null),
+                        "model",
+                        null,
+                        null));
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (sent.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, sent.size());
+        second.dispose();
+        // Still sending: a third request is refused, not answered.
+        answers.answer(sample, Context.empty(), reply);
+        assertEquals(McpSchema.ErrorCodes.INTERNAL_ERROR, sent.get(1).error().code());
+        answers.close();
+    }
+
+    private static void awaitCalls(AtomicInteger calls, int count) throws InterruptedException {
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (calls.get() < count && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(count, calls.get());
     }
 
     private static McpLegacyAnswers answers(

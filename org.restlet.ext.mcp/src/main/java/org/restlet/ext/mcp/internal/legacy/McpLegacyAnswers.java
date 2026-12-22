@@ -26,6 +26,7 @@ import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.context.ContextView;
@@ -46,9 +47,10 @@ import reactor.util.context.ContextView;
  * request is refused at once with an internal error, without running its handler, so a server can't
  * start handlers (and their model calls) without bound. As many refusals at most are sent at a
  * time; past both, a request is dropped, logged at {@code FINE}, and the server's own timeout
- * applies. The transport keeps a reply slot for each of these. An answer still running when the
- * exchange whose stream carried its request ends, or when the client closes, is cancelled with its
- * handler.
+ * applies. A place is freed once the reply is sent. A handler still running when the exchange whose
+ * stream carried its request ends is cancelled, and nothing is sent: the server no longer waits. A
+ * reply already being sent then goes on, so the transport's reply slots, one per answer and per
+ * refusal, are never short. Closing the client cancels everything.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());
@@ -87,7 +89,7 @@ final class McpLegacyAnswers {
      * @param request The request.
      * @param context The Reactor context the handler gets.
      * @param reply Sends the response.
-     * @return What cancels the answer, and its handler.
+     * @return What cancels the handler, if it hasn't answered yet: a reply being sent goes on.
      */
     Disposable answer(
             McpSchema.JSONRPCRequest request,
@@ -98,10 +100,13 @@ final class McpLegacyAnswers {
             return Disposables.disposed();
         }
         Mono<Void> answered;
+        Sinks.Empty<Void> ended = Sinks.empty();
         if (running.tryAcquire()) {
             answered =
                     answer(request)
                             .contextWrite(context)
+                            // Cancels the handler only: once answered, the reply is sent.
+                            .takeUntilOther(ended.asMono())
                             .flatMap(reply)
                             .doFinally(signal -> running.release());
         } else if (refusing.tryAcquire()) {
@@ -146,7 +151,7 @@ final class McpLegacyAnswers {
             pending.remove(subscription);
             subscription.dispose();
         }
-        return subscription;
+        return ended::tryEmitEmpty;
     }
 
     /** Cancels the answers still running, and refuses none after: the client is closing. */

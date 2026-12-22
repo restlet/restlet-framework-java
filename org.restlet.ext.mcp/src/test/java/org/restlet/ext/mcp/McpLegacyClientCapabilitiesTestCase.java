@@ -60,6 +60,10 @@ class McpLegacyClientCapabilitiesTestCase {
                     null);
 
     private final List<AutoCloseable> closing = new ArrayList<>();
+
+    /** Counted down once a client's sampling handler runs, for {@code fire}. */
+    private final CountDownLatch handling = new CountDownLatch(1);
+
     private Client connector;
     private McpLegacySessionHost host;
     private String target;
@@ -242,6 +246,9 @@ class McpLegacyClientCapabilitiesTestCase {
                                                                             .McpSchema
                                                                             .CreateMessageResult>
                                                                     never()
+                                                            .doOnSubscribe(
+                                                                    subscription ->
+                                                                            handling.countDown())
                                                             .doOnCancel(cancelled::countDown)
                                                     : answer.apply(request));
                         });
@@ -435,10 +442,15 @@ class McpLegacyClientCapabilitiesTestCase {
                 .map(result -> ((McpSchema.TextContent) result.content()).text());
     }
 
-    /** Asks for a sample, and ends the call without waiting for it. */
-    private static Mono<String> fire(McpAsyncServerExchange exchange) {
+    /**
+     * Asks for a sample, and ends the call without waiting for it, once the client's handler runs.
+     */
+    private Mono<String> fire(McpAsyncServerExchange exchange) {
         return Mono.fromRunnable(() -> sample(exchange).subscribe(null, error -> {}))
-                .thenReturn("fired");
+                .then(
+                        Mono.fromCallable(() -> handling.await(WAIT.toSeconds(), TimeUnit.SECONDS))
+                                .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()))
+                .map(handled -> handled ? "fired" : "unhandled");
     }
 
     private static Mono<String> ask(McpAsyncServerExchange exchange) {
