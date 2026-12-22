@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -47,6 +48,7 @@ import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.core.publisher.Operators;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
@@ -86,6 +88,8 @@ public final class McpModernHttpTransport implements McpClientTransport {
     private final McpWorkers calls;
     private final McpWorkers listeners;
     private final Set<Request> requests = ConcurrentHashMap.newKeySet();
+    private volatile McpSchema.LoggingLevel logLevel;
+    private volatile Function<McpSchema.LoggingMessageParams, Mono<Void>> logHandler;
     private volatile boolean closed;
 
     /**
@@ -117,6 +121,21 @@ public final class McpModernHttpTransport implements McpClientTransport {
         this.timeout = timeout;
         calls = new McpWorkers(maxConcurrentCalls, timeout);
         listeners = new McpWorkers(McpProtocol.DEFAULT_MAX_LISTEN_STREAMS, null, timeout);
+    }
+
+    /**
+     * Sets the log level each request asks for, unless it asks for one itself, and what receives
+     * the log messages the server sends on a request's stream (see {@link McpLogMessages}). To be
+     * set before the first request.
+     *
+     * @param level The level, or null for none.
+     * @param handler The handler, or null to pass the log messages on as the other messages.
+     */
+    public void setLogs(
+            McpSchema.LoggingLevel level,
+            Function<McpSchema.LoggingMessageParams, Mono<Void>> handler) {
+        logLevel = level;
+        logHandler = handler;
     }
 
     /**
@@ -195,57 +214,62 @@ public final class McpModernHttpTransport implements McpClientTransport {
      * reached the connector.
      */
     private Flux<JsonRpc.JSONRPCMessage> send(
-            JsonRpc.JSONRPCRequest rpc,
+            JsonRpc.JSONRPCRequest given,
             String version,
             String name,
             Map<String, String> params,
             boolean listen,
             Duration limit,
             BiFunction<Throwable, Boolean, Throwable> failure) {
-        return Flux.<JsonRpc.JSONRPCMessage>create(
-                        sink -> {
-                            ContextView context = sink.contextView();
-                            AtomicReference<Request> active = new AtomicReference<>();
-                            AtomicBoolean dispatched = new AtomicBoolean();
-                            Demand demand = new Demand();
-                            sink.onRequest(demand::add);
-                            Emitter emitter =
-                                    message -> {
-                                        demand.take();
-                                        sink.next(message);
-                                    };
-                            Disposable running =
-                                    (listen ? listeners : calls)
-                                            .submit(
-                                                    release ->
-                                                            exchange(
-                                                                    rpc,
-                                                                    version,
-                                                                    name,
-                                                                    params,
-                                                                    active,
-                                                                    dispatched,
-                                                                    emitter,
-                                                                    context,
-                                                                    release),
-                                                    () -> abort(active.get()),
-                                                    limit)
-                                            .subscribe(
-                                                    null,
-                                                    error ->
-                                                            sink.error(
-                                                                    failure.apply(
-                                                                            error,
-                                                                            dispatched.get())),
-                                                    sink::complete);
-                            sink.onCancel(running);
-                        })
-                // What follows runs off the worker, which then frees its slot without waiting. The
-                // worker reads only what this bounded queue has room for. Each delivery runs on a
-                // thread of its own: a subscriber that cancels on the response, as the SDK's client
-                // does, and then blocks, such as an elicitation handler making a call, holds no
-                // pooled thread that the next exchange would wait behind.
-                .publishOn(DELIVERY);
+        JsonRpc.JSONRPCRequest rpc = McpLogMessages.withLevel(given, logLevel);
+        Flux<JsonRpc.JSONRPCMessage> received =
+                Flux.<JsonRpc.JSONRPCMessage>create(
+                                sink -> {
+                                    ContextView context = sink.contextView();
+                                    AtomicReference<Request> active = new AtomicReference<>();
+                                    AtomicBoolean dispatched = new AtomicBoolean();
+                                    Demand demand = new Demand();
+                                    sink.onRequest(demand::add);
+                                    Emitter emitter =
+                                            message -> {
+                                                demand.take();
+                                                sink.next(message);
+                                            };
+                                    Disposable running =
+                                            (listen ? listeners : calls)
+                                                    .submit(
+                                                            release ->
+                                                                    exchange(
+                                                                            rpc,
+                                                                            version,
+                                                                            name,
+                                                                            params,
+                                                                            active,
+                                                                            dispatched,
+                                                                            emitter,
+                                                                            context,
+                                                                            release),
+                                                            () -> abort(active.get()),
+                                                            limit)
+                                                    .subscribe(
+                                                            null,
+                                                            error ->
+                                                                    sink.error(
+                                                                            failure.apply(
+                                                                                    error,
+                                                                                    dispatched
+                                                                                            .get())),
+                                                            sink::complete);
+                                    sink.onCancel(running);
+                                })
+                        // What follows runs off the worker, which then frees its slot without
+                        // waiting. The worker reads only what this bounded queue has room for.
+                        // Each delivery runs on a thread of its own: a subscriber that cancels on
+                        // the response, as the SDK's client does, and then blocks, such as an
+                        // elicitation handler making a call, holds no pooled thread that the next
+                        // exchange would wait behind.
+                        .publishOn(DELIVERY);
+        return McpLogMessages.deliver(received, mapper, logHandler);
     }
 
     private void exchange(

@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.ext.mcp.internal.McpEras;
@@ -100,6 +101,8 @@ public final class McpClientAdapter implements AutoCloseable {
     private McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> formElicitation;
     private McpAsyncElicitationHandler<McpSchema.ElicitUrlRequest> urlElicitation;
     private int maxInputRounds = DEFAULT_MAX_INPUT_ROUNDS;
+    private McpSchema.LoggingLevel logLevel;
+    private Function<McpSchema.LoggingMessageParams, Mono<Void>> logHandler;
     private McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
     private boolean legacySessions;
     private String legacySessionId;
@@ -295,6 +298,53 @@ public final class McpClientAdapter implements AutoCloseable {
 
     public synchronized int getMaxInputRounds() {
         return maxInputRounds;
+    }
+
+    /**
+     * Sets the log level that each {@link McpProtocol#MODERN_VERSION} request asks the server for,
+     * through {@code io.modelcontextprotocol/logLevel} in its {@code _meta}, unless the request
+     * sets one itself. None by default: the server then sends no log messages. MCP 2026-07-28 marks
+     * this per-request level as deprecated, but servers still honor it.
+     *
+     * <p><b>Over HTTP only</b>, as {@link #setLogHandler(Function)}. Legacy servers get no level:
+     * the legacy edge never sets one.
+     *
+     * @param value The level, or null for none.
+     */
+    public synchronized void setLogLevel(McpSchema.LoggingLevel value) {
+        requireConfigurable();
+        logLevel = value;
+    }
+
+    public synchronized McpSchema.LoggingLevel getLogLevel() {
+        return logLevel;
+    }
+
+    /**
+     * Sets what receives the log messages ({@code notifications/message}) a server sends on the
+     * stream of a {@link McpProtocol#MODERN_VERSION} request, before its response, which the SDK's
+     * client would drop. The handler is called once per message, in order, and the request's result
+     * waits for the {@link Mono} it returns. That {@link Mono} is subscribed with the request's
+     * Reactor context, as the call customizer gets it, so the handler can tell which call a message
+     * belongs to. A malformed message is skipped, and a handler that fails is logged: neither fails
+     * the request. Requests of {@link #getTasksClient()} and {@link McpEventsClient} are covered
+     * too.
+     *
+     * <p><b>Over HTTP only.</b> Over stdio, the SDK's transport drops a log message, which belongs
+     * to no request, before this client sees it. Legacy servers send none: the legacy edge never
+     * sets a level.
+     *
+     * @param value The handler, or null for none.
+     * @see #setLogLevel(McpSchema.LoggingLevel)
+     */
+    public synchronized void setLogHandler(
+            Function<McpSchema.LoggingMessageParams, Mono<Void>> value) {
+        requireConfigurable();
+        logHandler = value;
+    }
+
+    public synchronized Function<McpSchema.LoggingMessageParams, Mono<Void>> getLogHandler() {
+        return logHandler;
     }
 
     /**
@@ -650,6 +700,7 @@ public final class McpClientAdapter implements AutoCloseable {
                         requestTimeout,
                         requestCustomizer,
                         callCustomizer);
+        transport.setLogs(logLevel, logHandler);
         return new Modern(
                 modernBuilder(transport).build(),
                 new McpTasksClient(
