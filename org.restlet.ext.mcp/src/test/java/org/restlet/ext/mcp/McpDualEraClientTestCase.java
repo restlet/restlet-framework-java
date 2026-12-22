@@ -946,6 +946,8 @@ class McpDualEraClientTestCase {
             client.setProtocolVersion(revision);
             closing.add(client);
             assertThrows(IllegalStateException.class, () -> client.listResources(null));
+            assertThrows(IllegalStateException.class, () -> client.listResourceTemplates(null));
+            assertThrows(IllegalStateException.class, () -> client.listPrompts(null));
             client.start();
             assertEquals(revision, client.getNegotiatedVersion());
 
@@ -969,20 +971,13 @@ class McpDualEraClientTestCase {
                     prompts.prompts().stream().map(p -> p.name()).toList(),
                     revision);
 
-            // A server may refuse a cursor it never issued: what matters is that it gets it.
+            // Neither server pages, so the cursor changes nothing it lists; what matters is that
+            // the server gets it.
             cursors.clear();
-            List<Runnable> pages =
-                    List.of(
-                            () -> client.listResources("next"),
-                            () -> client.listResourceTemplates("next"),
-                            () -> client.listPrompts("next"));
-            for (Runnable page : pages) {
-                try {
-                    page.run();
-                } catch (RuntimeException refused) {
-                    // Refused or not, the cursor was sent.
-                }
-            }
+            assertEquals(1, client.listResources("next").resources().size(), revision);
+            assertEquals(
+                    1, client.listResourceTemplates("next").resourceTemplates().size(), revision);
+            assertEquals(1, client.listPrompts("next").prompts().size(), revision);
             assertEquals(
                     List.of(
                             "resources/list:next",
