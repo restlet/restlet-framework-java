@@ -35,7 +35,6 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -852,8 +851,11 @@ final class McpEventsRuntime {
                             expiresAt,
                             now,
                             position);
+            // Claimed before it is stored, so that no other replica's recovery pass takes it first.
+            boolean claimed = claimed(id);
             settings.store().put(subscription).block(readTimeout);
-            McpWebhookPump pump = pump(subscription, position, floor, truncated);
+            // Unless another replica delivers it, as the store says.
+            McpWebhookPump pump = claimed ? pump(subscription, position, floor, truncated) : null;
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("id", id);
             result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());
@@ -867,7 +869,7 @@ final class McpEventsRuntime {
             if (replaced != null) {
                 // A replace since the request missed this subscription: it ends as the others did.
                 terminateSubscription(id, replaced);
-            } else {
+            } else if (pump != null) {
                 pump.wake();
             }
             return McpJsonResult.complete(result);
@@ -898,16 +900,23 @@ final class McpEventsRuntime {
                     existing.withSecret(secret, now.plus(ROTATION_GRACE)).withExpiry(expiresAt);
             store.put(refreshed).block(readTimeout);
             McpWebhookPump pump = pumps.get(id);
-            if (pump == null) {
+            if (pump == null && claimed(id)) {
                 // Not delivered here yet, such as after a restart: from the client's cursor.
                 pump = pump(refreshed, cursor != null ? cursor : refreshed.cursor(), null, false);
             }
-            pump.setExpiresAt(expiresAt);
-            pump.wake();
+            String position;
+            if (pump != null) {
+                pump.setExpiresAt(expiresAt);
+                pump.wake();
+                position = pump.watermark();
+            } else {
+                // Delivered by another replica, which saves its position.
+                position = refreshed.cursor() != null ? refreshed.cursor() : cursor;
+            }
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("id", id);
             result.put("refreshBefore", expiresAt == null ? null : expiresAt.toString());
-            result.put("cursor", pump.watermark());
+            result.put("cursor", position);
             result.put("truncated", false);
             result.put(
                     "deliveryStatus",
@@ -1099,6 +1108,34 @@ final class McpEventsRuntime {
         return previous != null ? previous : created;
     }
 
+    /**
+     * Whether this process should deliver a subscription, as the store says; false when the store
+     * fails to answer.
+     */
+    private boolean claimed(String id) {
+        try {
+            return Boolean.TRUE.equals(settings.store().claim(id).block(readTimeout));
+        } catch (RuntimeException e) {
+            LOGGER.log(
+                    Level.WARNING, e, () -> "Unable to claim the MCP webhook subscription " + id);
+            return false;
+        }
+    }
+
+    /** Stops delivering a subscription here, leaving its record to the replica delivering it. */
+    private void release(String id) {
+        McpWebhookPump pump = pumps.remove(id);
+        if (pump != null) {
+            pump.stop();
+        }
+        statuses.remove(id);
+    }
+
+    /** Whether a pump delivers a subscription in this process. */
+    boolean delivers(String id) {
+        return pumps.containsKey(id);
+    }
+
     /** Drops a subscription: its pump, record and status. */
     private void forget(String id) {
         McpWebhookPump pump = pumps.remove(id);
@@ -1247,10 +1284,8 @@ final class McpEventsRuntime {
             return;
         }
         synchronized (lock(id)) {
-            McpEventSubscription stored = settings.store().get(id).block(readTimeout);
-            if (stored != null && !Objects.equals(stored.cursor(), cursor)) {
-                settings.store().put(stored.withCursor(cursor)).block(readTimeout);
-            }
+            // The cursor alone, so that a refresh stored meanwhile by another replica stays.
+            settings.store().updateCursor(id, cursor).block(readTimeout);
         }
     }
 
@@ -1364,10 +1399,16 @@ final class McpEventsRuntime {
         }
     }
 
-    /** Picks up the stored subscriptions no pump delivers, such as after a restart. */
-    private void recover() {
+    /**
+     * Stops the pumps of the subscriptions another replica took over or removed, then picks up the
+     * stored subscriptions no pump delivers, such as after a restart.
+     */
+    void recover() {
         try {
             Instant now = now();
+            for (McpWebhookPump pump : List.copyOf(pumps.values())) {
+                keep(pump.id());
+            }
             for (McpEventType type : events.snapshot()) {
                 List<McpEventSubscription> listed =
                         settings.store().list(type.name()).collectList().block(readTimeout);
@@ -1385,7 +1426,8 @@ final class McpEventsRuntime {
                         if (subscription != null
                                 && !subscription.isExpired(now)
                                 && !pumps.containsKey(subscription.id())
-                                && pumps.size() < settings.maxSubscriptions()) {
+                                && pumps.size() < settings.maxSubscriptions()
+                                && claimed(subscription.id())) {
                             pump(subscription, subscription.cursor(), null, false).wake();
                         }
                     }
@@ -1393,6 +1435,29 @@ final class McpEventsRuntime {
             }
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Unable to recover the MCP webhook subscriptions", e);
+        }
+    }
+
+    /**
+     * Stops delivering a subscription here when the store no longer has it, or when this process no
+     * longer holds it; keeps it when the store fails to answer.
+     */
+    private void keep(String id) {
+        synchronized (lock(id)) {
+            if (!pumps.containsKey(id)) {
+                return;
+            }
+            try {
+                if (settings.store().get(id).block(readTimeout) == null
+                        || !Boolean.TRUE.equals(settings.store().claim(id).block(readTimeout))) {
+                    release(id);
+                }
+            } catch (RuntimeException e) {
+                LOGGER.log(
+                        Level.WARNING,
+                        e,
+                        () -> "Unable to check the MCP webhook subscription " + id);
+            }
         }
     }
 }

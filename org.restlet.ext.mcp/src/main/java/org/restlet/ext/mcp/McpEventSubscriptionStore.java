@@ -9,6 +9,7 @@
 package org.restlet.ext.mcp;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -54,6 +55,42 @@ public interface McpEventSubscriptionStore {
     Flux<McpEventSubscription> list(String name);
 
     /**
+     * Saves the delivery position of a subscription and nothing else, so that a refresh stored
+     * meanwhile, possibly by another replica, keeps its expiry and secret. Nothing is saved when
+     * the subscription is gone. The default reads the subscription and stores it back with the
+     * cursor, which is safe within one process only: a store shared by several replicas should
+     * update the cursor alone.
+     *
+     * @param id The identifier.
+     * @param cursor The delivery position.
+     * @return Completes once stored.
+     */
+    default Mono<Void> updateCursor(String id, String cursor) {
+        return get(id).filter(stored -> !Objects.equals(stored.cursor(), cursor))
+                .flatMap(stored -> put(stored.withCursor(cursor)));
+    }
+
+    /**
+     * Whether this process should deliver a subscription. It is asked before a webhook pump starts,
+     * on a subscribe, a refresh or a recovery pass, and on each recovery pass (every minute) for
+     * the subscriptions delivered here, whose pump stops on false: messages already sent go on with
+     * their retries, and the replica that claims the subscription next resumes from its saved
+     * cursor. A store shared by several replicas takes or renews a delivery lease here, so that one
+     * replica delivers each subscription, and should answer false once it can't be sure it still
+     * holds the lease, such as after losing its backend for longer than the lease. An empty answer
+     * counts as false; an error keeps a running pump and starts none. A new subscription is claimed
+     * before it is stored; when that claim says no, the replica that claims it next delivers from
+     * its stored cursor, without the {@code maxAgeMs} floor of the subscribe request and possibly
+     * telling a gap the subscribe response already told.
+     *
+     * @param id The identifier.
+     * @return True by default.
+     */
+    default Mono<Boolean> claim(String id) {
+        return Mono.just(true);
+    }
+
+    /**
      * Whether the store keeps subscriptions across restarts, so that a client asking for a
      * subscription without expiry ({@code ttlMs: null}) may be granted one.
      *
@@ -84,6 +121,14 @@ public interface McpEventSubscriptionStore {
             @Override
             public Mono<Boolean> delete(String id) {
                 return Mono.fromSupplier(() -> subscriptions.remove(id) != null);
+            }
+
+            @Override
+            public Mono<Void> updateCursor(String id, String cursor) {
+                return Mono.fromRunnable(
+                        () ->
+                                subscriptions.computeIfPresent(
+                                        id, (key, stored) -> stored.withCursor(cursor)));
             }
 
             @Override

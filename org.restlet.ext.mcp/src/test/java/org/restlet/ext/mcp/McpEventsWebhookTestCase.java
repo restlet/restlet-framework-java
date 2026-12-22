@@ -23,12 +23,14 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -50,6 +52,8 @@ import org.restlet.ext.crypto.WebhookVerificationException;
 import org.restlet.representation.EventStreamReader;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.security.User;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 /**
  * Webhook delivery of the MCP Events extension (SEP-3415) end to end: a real HTTP receiver verified
@@ -382,6 +386,149 @@ class McpEventsWebhookTestCase {
         assertTrue(refresh.isBefore(Instant.now().plusSeconds(70)), refresh.toString());
     }
 
+    /**
+     * A refresh handled by a replica that doesn't deliver the subscription starts no second pump
+     * there: the events go on being delivered once (#1893).
+     */
+    @Test
+    void aRefreshOnAnotherReplicaStartsNoSecondPump() throws Exception {
+        String url = startReceiver();
+        McpEventSubscriptionStore shared = McpEventSubscriptionStore.inMemory();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        McpServerAdapter first = replica(url, new Replica(shared, leases, "a"), null);
+        McpServerAdapter second = replica(url, new Replica(shared, leases, "b"), first);
+        String id = (String) McpEventsTestCase.result(subscribe(first, url, SECRET)).get("id");
+        next(); // the challenge
+
+        Map<String, Object> again = McpEventsTestCase.result(subscribe(second, url, ROTATED));
+        assertEquals(id, again.get("id"));
+        assertNotNull(again.get("cursor"), again.toString());
+
+        first.getEvents().emit(ORDERS, Map.of("n", 1));
+        Received delivered = next();
+        assertEquals(Map.of("n", 1), delivered.json().get("data"));
+        assertSigned(delivered, ROTATED);
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "delivered twice");
+        assertFalse(second.getEvents().runtime().delivers(id));
+        assertEquals("a", leases.get(id));
+    }
+
+    /**
+     * A replica whose delivery lease another one took over stops its pump on its next recovery
+     * pass, so that only the new holder delivers (#1891).
+     */
+    @Test
+    void aReplicaThatLosesItsLeaseStopsDelivering() throws Exception {
+        String url = startReceiver();
+        McpEventSubscriptionStore shared = McpEventSubscriptionStore.inMemory();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        McpServerAdapter first = replica(url, new Replica(shared, leases, "a"), null);
+        McpServerAdapter second = replica(url, new Replica(shared, leases, "b"), first);
+        String id = (String) McpEventsTestCase.result(subscribe(first, url, SECRET)).get("id");
+        next(); // the challenge
+
+        leases.put(id, "b");
+        second.start();
+        second.getEvents().runtime().recover();
+        first.getEvents().runtime().recover();
+
+        first.getEvents().emit(ORDERS, Map.of("n", 1));
+        assertEquals(Map.of("n", 1), next().json().get("data"));
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "delivered twice");
+        assertFalse(first.getEvents().runtime().delivers(id));
+        assertTrue(second.getEvents().runtime().delivers(id));
+    }
+
+    /**
+     * A subscribe on a replica the store doesn't let deliver stores the subscription and starts no
+     * pump there; the replica that claims it on its recovery pass delivers it.
+     */
+    @Test
+    void aSubscribeOnAReplicaWithoutTheLeaseStartsNoPump() throws Exception {
+        String url = startReceiver();
+        McpEventSubscriptionStore shared = McpEventSubscriptionStore.inMemory();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        Replica refusing = new Replica(shared, leases, "a");
+        refusing.refuse = true;
+        McpServerAdapter first = replica(url, refusing, null);
+        McpServerAdapter second = replica(url, new Replica(shared, leases, "b"), first);
+        String id = (String) McpEventsTestCase.result(subscribe(first, url, SECRET)).get("id");
+        next(); // the challenge
+        assertNotNull(shared.get(id).block());
+        assertFalse(first.getEvents().runtime().delivers(id));
+
+        second.start();
+        second.getEvents().runtime().recover();
+        assertTrue(second.getEvents().runtime().delivers(id));
+        first.getEvents().emit(ORDERS, Map.of("n", 1));
+        assertEquals(Map.of("n", 1), next().json().get("data"));
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "delivered twice");
+    }
+
+    /**
+     * A replica stops delivering a subscription that another one unsubscribed, on its next recovery
+     * pass.
+     */
+    @Test
+    void aSubscriptionRemovedByAnotherReplicaStopsItsPump() throws Exception {
+        String url = startReceiver();
+        McpEventSubscriptionStore shared = McpEventSubscriptionStore.inMemory();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        McpServerAdapter first = replica(url, new Replica(shared, leases, "a"), null);
+        McpServerAdapter second = replica(url, new Replica(shared, leases, "b"), first);
+        String id = (String) McpEventsTestCase.result(subscribe(first, url, SECRET)).get("id");
+        next(); // the challenge
+
+        second.start();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("name", ORDERS);
+        params.put("delivery", Map.of("url", url));
+        McpEventsTestCase.result(
+                second.handle(
+                        as(
+                                "alice",
+                                McpEventsTestCase.request("events/unsubscribe", params, ORDERS))));
+        assertTrue(first.getEvents().runtime().delivers(id));
+        first.getEvents().runtime().recover();
+        assertFalse(first.getEvents().runtime().delivers(id));
+
+        first.getEvents().emit(ORDERS, Map.of("n", 1));
+        assertNull(received.poll(500, TimeUnit.MILLISECONDS), "delivered after unsubscribe");
+    }
+
+    /**
+     * Saving the delivery position keeps the expiry and secret that another replica stored
+     * meanwhile (#1892).
+     */
+    @Test
+    void savingTheCursorKeepsAConcurrentRefresh() throws Exception {
+        String url = startReceiver();
+        McpEventSubscriptionStore shared = McpEventSubscriptionStore.inMemory();
+        Replica store = new Replica(shared, new ConcurrentHashMap<>(), "a");
+        McpServerAdapter adapter = replica(url, store, null);
+        String id = (String) McpEventsTestCase.result(subscribe(adapter, url, SECRET)).get("id");
+        next(); // the challenge
+
+        Instant later = Instant.now().plus(Duration.ofDays(1)).truncatedTo(ChronoUnit.SECONDS);
+        // Another replica refreshes while this one saves the cursor.
+        store.race(
+                () ->
+                        shared.get(id)
+                                .flatMap(
+                                        stored ->
+                                                shared.put(
+                                                        stored.withSecret(ROTATED, later)
+                                                                .withExpiry(later)))
+                                .block());
+        adapter.getEvents().runtime().persistCursor(id, "moved");
+
+        // The cursor itself may already be the pump's own again.
+        McpEventSubscription stored = shared.get(id).block();
+        assertNotNull(stored);
+        assertEquals(ROTATED, stored.secret());
+        assertEquals(later, stored.expiresAt());
+    }
+
     /** events/stream over a real HTTP connection: active, then live events. */
     @Test
     void streamsOverHttp() throws Exception {
@@ -420,6 +567,85 @@ class McpEventsWebhookTestCase {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /**
+     * One replica's view of a store shared by several replicas, which leases each subscription to
+     * the first replica that claims it; and, on the thread that arms it, a concurrent write by
+     * another replica, made once on the next read or cursor update.
+     */
+    private static final class Replica implements McpEventSubscriptionStore {
+        private final McpEventSubscriptionStore shared;
+        private final Map<String, String> leases;
+        private final String name;
+        private volatile Thread racer;
+        private volatile Runnable race;
+        private volatile boolean refuse;
+
+        Replica(McpEventSubscriptionStore shared, Map<String, String> leases, String name) {
+            this.shared = shared;
+            this.leases = leases;
+            this.name = name;
+        }
+
+        void race(Runnable value) {
+            race = value;
+            racer = Thread.currentThread();
+        }
+
+        private void raced() {
+            Runnable value = race;
+            if (value != null && racer == Thread.currentThread()) {
+                race = null;
+                value.run();
+            }
+        }
+
+        @Override
+        public Mono<McpEventSubscription> get(String id) {
+            return shared.get(id).doOnNext(_ -> raced());
+        }
+
+        @Override
+        public Mono<Void> put(McpEventSubscription subscription) {
+            return shared.put(subscription);
+        }
+
+        @Override
+        public Mono<Boolean> delete(String id) {
+            return shared.delete(id);
+        }
+
+        @Override
+        public Flux<McpEventSubscription> list(String event) {
+            return shared.list(event);
+        }
+
+        @Override
+        public Mono<Void> updateCursor(String id, String cursor) {
+            return Mono.defer(
+                    () -> {
+                        raced();
+                        return shared.updateCursor(id, cursor);
+                    });
+        }
+
+        @Override
+        public Mono<Boolean> claim(String id) {
+            return Mono.fromSupplier(
+                    () -> !refuse && name.equals(leases.computeIfAbsent(id, _ -> name)));
+        }
+    }
+
+    /** A replica on a shared store, reading the events of another replica if given. */
+    private McpServerAdapter replica(
+            String url, McpEventSubscriptionStore store, McpServerAdapter events) {
+        McpServerAdapter adapter = adapter(url);
+        adapter.getEvents().setSubscriptions(store);
+        if (events != null) {
+            adapter.getEvents().setSource(events.getEvents().getBuffer());
+        }
+        return adapter;
+    }
 
     private String startReceiver() throws Exception {
         receiver =

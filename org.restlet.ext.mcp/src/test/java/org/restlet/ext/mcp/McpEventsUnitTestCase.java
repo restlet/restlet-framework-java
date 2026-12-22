@@ -355,4 +355,61 @@ class McpEventsUnitTestCase {
                         arguments,
                         McpHeaders.builder().paramHeader("Region", null).build()));
     }
+
+    /**
+     * A store's cursor update changes the cursor alone, by default through get and put, and leaves
+     * a missing subscription missing; a store claims every subscription by default.
+     */
+    @Test
+    void storesUpdateTheCursorAloneAndClaimByDefault() {
+        McpEventSubscriptionStore memory = McpEventSubscriptionStore.inMemory();
+        McpEventSubscriptionStore plain =
+                new McpEventSubscriptionStore() {
+                    @Override
+                    public reactor.core.publisher.Mono<McpEventSubscription> get(String id) {
+                        return memory.get(id);
+                    }
+
+                    @Override
+                    public reactor.core.publisher.Mono<Void> put(
+                            McpEventSubscription subscription) {
+                        return memory.put(subscription);
+                    }
+
+                    @Override
+                    public reactor.core.publisher.Mono<Boolean> delete(String id) {
+                        return memory.delete(id);
+                    }
+
+                    @Override
+                    public reactor.core.publisher.Flux<McpEventSubscription> list(String name) {
+                        return memory.list(name);
+                    }
+                };
+        Instant now = Instant.parse("2026-12-22T10:00:00Z");
+        McpEventSubscription subscription =
+                new McpEventSubscription(
+                        "sub_1",
+                        "alice",
+                        "order.created",
+                        Map.of(),
+                        "https://example.com/hook",
+                        SECRET,
+                        null,
+                        null,
+                        now.plusSeconds(3600),
+                        now,
+                        "c1");
+        for (McpEventSubscriptionStore store : List.of(memory, plain)) {
+            store.put(subscription).block();
+            store.updateCursor("sub_1", "c2").block();
+            assertEquals(subscription.withCursor("c2"), store.get("sub_1").block());
+            store.updateCursor("sub_1", "c2").block();
+            assertEquals("c2", store.get("sub_1").block().cursor());
+            assertTrue(store.delete("sub_1").block());
+            store.updateCursor("sub_1", "c3").block();
+            assertNull(store.get("sub_1").block());
+            assertTrue(store.claim("sub_1").block());
+        }
+    }
 }

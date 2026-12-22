@@ -361,6 +361,11 @@ public final class McpEvents {
         }
     }
 
+    /** The runtime while the adapter runs, or null. */
+    McpEventsRuntime runtime() {
+        return runtime;
+    }
+
     private McpEventsRuntime running() {
         McpEventsRuntime current = runtime;
         if (current == null) {

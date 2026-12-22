@@ -129,6 +129,13 @@ Changes log
           a challenge before its first delivery, each POST is signed as Standard Webhooks specify,
           redirects are never followed, and callback URLs must be `https` and resolve to globally
           routable addresses, unless their origin is in `getAllowedCallbackOrigins()`.
+          Webhook delivery also works with a store shared by several replicas (#1891, #1892,
+          #1893): `McpEventSubscriptionStore.claim()` says whether this process delivers a
+          subscription, asked before a pump starts, including on a refresh handled by a replica
+          that doesn't deliver it, and on each recovery pass, which stops the pumps of the
+          subscriptions another replica took over or removed; `updateCursor()` saves the delivery
+          position alone, so that a refresh stored meanwhile by another replica keeps its expiry
+          and secret.
         - `McpClientAdapter.setLogHandler()` receives the log messages (`notifications/message`) a
           2026-07-28 server sends on the stream of a request, before its response, which the MCP
           Java SDK's client dropped: in order, with the request's Reactor context, without failing
