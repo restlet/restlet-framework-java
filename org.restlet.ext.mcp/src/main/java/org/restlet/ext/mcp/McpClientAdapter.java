@@ -53,14 +53,18 @@ import reactor.util.context.ContextView;
  * <p>With {@link McpProtocol#AUTO}, also experimental, it speaks whichever era the server does, as
  * the 2026-07-28 revision specifies for a dual-era client. Over HTTP, {@link #start()} sends {@code
  * server/discover}: a discovery result naming {@code 2026-07-28} selects the modern client; a
- * {@code 4xx} without a JSON-RPC response, or a JSON-RPC error other than an unsupported version,
- * marks a legacy server, which gets an {@code initialize} handshake offering {@link
- * McpProtocol#LEGACY_VERSIONS}. Other failures, such as a {@code 5xx} or a timeout, are thrown
- * without falling back. The era found is remembered for the endpoint URI, for the life of the JVM:
- * a later start skips the probe, and probes again only if the server contradicts that era, with a
- * {@code 4xx} or a JSON-RPC error that the other era would answer with, not with a timeout or a
- * {@code 5xx}. A started client keeps its era: requests are never replayed on the other one, so
- * when a server changes era, stop the client and start a new one.
+ * {@code 400}, {@code 404}, {@code 405}, {@code 406} or {@code 415} without a JSON-RPC response, as
+ * a server answers a method or a message shape it doesn't know, or a JSON-RPC error other than an
+ * unsupported version, marks a legacy server, which gets an {@code initialize} handshake offering
+ * {@link McpProtocol#LEGACY_VERSIONS}. Other failures are thrown without falling back: another
+ * {@code 4xx}, such as a {@code 401}, {@code 403}, {@code 407} or {@code 429}, which refuses the
+ * client or its credentials, or slows it down, whatever the era, a {@code 5xx} or a timeout. The
+ * era found is remembered for the endpoint URI, for the life of the JVM: a later start skips the
+ * probe, and probes again only if the server contradicts that era, with one of those {@code 4xx} or
+ * a JSON-RPC error that the other era would answer with, not with another {@code 4xx}, a timeout or
+ * a {@code 5xx}. A start that fails remembers no era, so the next one probes again. A started
+ * client keeps its era: requests are never replayed on the other one, so when a server changes era,
+ * stop the client and start a new one.
  *
  * <p>Over stdio, whether its own stream or a {@code stdio:} connector's, {@link McpProtocol#AUTO}
  * probes the same way, within the request timeout, on the stream it then keeps using: a discovery
@@ -600,9 +604,10 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Whether a failed {@code server/discover} marks a legacy server: a JSON-RPC error that isn't a
      * recognized modern one and doesn't come with a {@code 5xx}, or a {@code 4xx} without a
-     * response. A header mismatch or a missing client capability error comes from a modern server,
-     * whose failure is kept. An unsupported version error comes from a modern server too, which is
-     * legacy-compatible only if it offers a legacy revision.
+     * response that refuses the request itself, not the client: a {@code 401}, {@code 403}, {@code
+     * 407} or {@code 429} says nothing of the era. A header mismatch or a missing client capability
+     * error comes from a modern server, whose failure is kept. An unsupported version error comes
+     * from a modern server too, which is legacy-compatible only if it offers a legacy revision.
      */
     private static boolean isLegacy(Throwable failure) {
         if (failure instanceof McpServerErrorException) {
@@ -626,7 +631,7 @@ public final class McpClientAdapter implements AutoCloseable {
             }
             return true;
         }
-        return failure instanceof McpHttpStatusException status && status.isClientError();
+        return failure instanceof McpHttpStatusException status && status.isUnsupportedRequest();
     }
 
     private static List<String> supportedVersions(Object data) {

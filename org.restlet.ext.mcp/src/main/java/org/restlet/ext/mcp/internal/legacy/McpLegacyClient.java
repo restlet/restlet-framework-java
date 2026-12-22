@@ -124,8 +124,10 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     }
 
     /**
-     * Whether a failed start proves the server isn't a legacy one: a {@code 4xx} or a JSON-RPC
-     * error answering {@code initialize}. A timeout or a {@code 5xx} proves nothing.
+     * Whether a failed start proves the server isn't a legacy one: a JSON-RPC error answering
+     * {@code initialize}, or a {@code 4xx} refusing the request itself, as {@link
+     * McpHttpStatusException#isUnsupportedRequest()} tells. A {@code 401}, {@code 403}, {@code 407}
+     * or {@code 429}, a timeout or a {@code 5xx} proves nothing.
      *
      * @param failure The failure.
      * @return True if it does.
@@ -134,7 +136,8 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
         int depth = 0;
         for (Throwable cause = failure; cause != null && depth < 16; cause = cause.getCause()) {
             if (cause instanceof McpError
-                    || (cause instanceof McpHttpStatusException status && status.isClientError())) {
+                    || (cause instanceof McpHttpStatusException status
+                            && status.isUnsupportedRequest())) {
                 return true;
             }
             depth++;

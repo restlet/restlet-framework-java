@@ -159,8 +159,9 @@ public interface McpLegacyEdge {
     }
 
     /**
-     * Whether a legacy client's failed start proves the server isn't a legacy one: a {@code 4xx} or
-     * a JSON-RPC error answering {@code initialize}, unlike a timeout or a {@code 5xx}.
+     * Whether a legacy client's failed start proves the server isn't a legacy one: a JSON-RPC error
+     * answering {@code initialize}, or a {@code 4xx} refusing the request itself, unlike a {@code
+     * 401}, {@code 403}, {@code 407} or {@code 429}, a timeout or a {@code 5xx}.
      *
      * @param failure The failure.
      * @return True if it does.

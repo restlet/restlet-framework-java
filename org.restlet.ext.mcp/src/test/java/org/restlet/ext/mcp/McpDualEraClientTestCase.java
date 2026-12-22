@@ -473,6 +473,124 @@ class McpDualEraClientTestCase {
         }
     }
 
+    /**
+     * A {@code 401}, {@code 403}, {@code 407} or {@code 429} answering the probe refuses the
+     * client, not the request: the start fails with it, without a handshake, and remembers no era,
+     * so the next start probes again and finds the modern server. An era remembered for the
+     * endpoint stays.
+     */
+    @Test
+    void doesNotFallBackOnARefusedClient() throws Exception {
+        for (int code : List.of(401, 403, 407, 429)) {
+            McpServerAdapter served = new McpServerAdapter();
+            McpServerAdapterTestCase.addEcho(served);
+            var refuse = new java.util.concurrent.atomic.AtomicBoolean(true);
+            List<String> methods = new CopyOnWriteArrayList<>();
+            Filter gate =
+                    new Filter() {
+                        @Override
+                        protected int beforeHandle(Request request, Response response) {
+                            methods.add(method(request));
+                            if (refuse.get()) {
+                                response.setStatus(Status.valueOf(code));
+                                return STOP;
+                            }
+                            return CONTINUE;
+                        }
+                    };
+            gate.setNext(served);
+            String target = serve(gate, served::stop, served);
+
+            McpClientAdapter refused = adapter(target);
+
+            RuntimeException failure = assertThrows(RuntimeException.class, refused::start);
+            assertEquals(code, statusOf(failure), failure.toString());
+            assertEquals(List.of("server/discover"), methods, "status " + code);
+            assertFalse(refused.isStarted());
+            assertNull(McpEras.get(target), "status " + code);
+
+            for (String era : List.of(McpEras.MODERN, McpEras.LEGACY)) {
+                methods.clear();
+                McpEras.put(target, era);
+
+                McpClientAdapter cached = adapter(target);
+
+                RuntimeException again = assertThrows(RuntimeException.class, cached::start);
+                assertEquals(code, statusOf(again), era + ", " + again);
+                assertEquals(1, methods.size(), era + ", status " + code + ": " + methods);
+                assertEquals(era, McpEras.get(target));
+            }
+            McpEras.remove(target);
+
+            refuse.set(false);
+            methods.clear();
+            McpClientAdapter next = auto(target);
+
+            assertEquals(McpProtocol.MODERN_VERSION, next.getNegotiatedVersion(), "status " + code);
+            assertEquals("server/discover", methods.getFirst());
+            assertEquals(McpEras.MODERN, McpEras.get(target));
+            assertEquals("echo:" + code, text(next.callTool("echo", Map.of("text", "" + code))));
+        }
+    }
+
+    /**
+     * A {@code 400}, {@code 404}, {@code 405}, {@code 406} or {@code 415} answering the probe, as a
+     * server answers a method or a message shape it doesn't know, marks a legacy server.
+     */
+    @Test
+    void fallsBackOnAnUnsupportedRequestStatus() throws Exception {
+        for (int code : List.of(400, 404, 405, 406, 415)) {
+            McpServerAdapter served = new McpServerAdapter();
+            McpServerAdapterTestCase.addEcho(served);
+            Filter legacyOnly =
+                    new Filter() {
+                        @Override
+                        protected int beforeHandle(Request request, Response response) {
+                            if (McpProtocol.MODERN_VERSION.equals(
+                                    request.getHeaders()
+                                            .getFirstValue(McpProtocol.VERSION_HEADER, true))) {
+                                response.setStatus(Status.valueOf(code));
+                                return STOP;
+                            }
+                            return CONTINUE;
+                        }
+                    };
+            legacyOnly.setNext(served);
+            String target = serve(legacyOnly, served::stop, served);
+
+            McpClientAdapter client = auto(target);
+
+            assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion(), "status " + code);
+            assertEquals("echo:" + code, text(client.callTool("echo", Map.of("text", "" + code))));
+            assertEquals(McpEras.LEGACY, McpEras.get(target));
+        }
+    }
+
+    /** The JSON-RPC method of a request, read without consuming its entity. */
+    private static String method(Request request) {
+        try {
+            if (!request.isEntityAvailable()) {
+                return request.getMethod().getName();
+            }
+            String body = request.getEntity().getText();
+            request.setEntity(new StringRepresentation(body, MediaType.APPLICATION_JSON));
+            Map<String, Object> rpc = MAPPER.readValue(body, new TypeRef<>() {});
+            return String.valueOf(rpc.get("method"));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The HTTP status of the first {@code McpHttpStatusException} causing a failure, or -1. */
+    private static int statusOf(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof org.restlet.ext.mcp.internal.McpHttpStatusException status) {
+                return status.getStatusCode();
+            }
+        }
+        return -1;
+    }
+
     /** A JSON-RPC internal error answering the request, whatever its era. */
     private static StringRepresentation internalError(Request request) {
         try {

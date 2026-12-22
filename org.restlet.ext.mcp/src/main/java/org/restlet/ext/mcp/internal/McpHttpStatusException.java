@@ -8,17 +8,25 @@
  */
 package org.restlet.ext.mcp.internal;
 
+import java.util.Set;
 import org.restlet.data.Status;
 import org.restlet.util.UnexpectedResponseException;
 
 /**
  * An MCP HTTP exchange answered without a JSON-RPC response to its request, with the HTTP status
- * code it got. A dual-era client tells a legacy server by a {@code 4xx} of this kind. As an {@link
+ * code it got. A dual-era client tells a legacy server by a {@code 4xx} of this kind that refuses
+ * the request itself, as {@link #isUnsupportedRequest()} tells. As an {@link
  * UnexpectedResponseException}, a {@link org.restlet.util.ReconnectPolicy} doesn't retry a {@code
  * 4xx} other than 408 and 429 by default.
  */
 public final class McpHttpStatusException extends UnexpectedResponseException {
     private static final long serialVersionUID = 1L;
+
+    /**
+     * The statuses a server answers a method or a message shape it doesn't know with: 400, 404,
+     * 405, 406 and 415.
+     */
+    private static final Set<Integer> UNSUPPORTED_REQUEST = Set.of(400, 404, 405, 406, 415);
 
     private final int status;
 
@@ -42,11 +50,14 @@ public final class McpHttpStatusException extends UnexpectedResponseException {
     }
 
     /**
-     * Whether the status is a client error, {@code 4xx}.
+     * Whether the status is one a server answers a method or a message shape it doesn't know with:
+     * 400, 404, 405, 406 or 415, as a legacy-only server answers {@code server/discover}, or a
+     * modern-only one {@code initialize}. Other client errors, such as 401, 403, 407 or 429, refuse
+     * the client or its credentials, or slow it down, whatever the era: they tell nothing of it.
      *
      * @return True if it is.
      */
-    public boolean isClientError() {
-        return status >= 400 && status < 500;
+    public boolean isUnsupportedRequest() {
+        return UNSUPPORTED_REQUEST.contains(status);
     }
 }
