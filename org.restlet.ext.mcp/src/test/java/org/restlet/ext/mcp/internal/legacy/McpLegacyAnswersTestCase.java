@@ -199,6 +199,39 @@ class McpLegacyAnswersTestCase {
         assertEquals(1, sent.size());
     }
 
+    /**
+     * Refusals are bounded too: past both bounds a request is dropped, and a refusal done frees its
+     * place.
+     */
+    @Test
+    void boundsTheRefusals() {
+        var answers =
+                new McpLegacyAnswers(
+                        new McpLegacyEdge.Answers(
+                                FORM_ONLY, null, request -> Mono.never(), null, null),
+                        WAIT,
+                        1);
+        AtomicInteger replies = new AtomicInteger();
+        java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> stalled =
+                response -> {
+                    replies.incrementAndGet();
+                    return Mono.never();
+                };
+        McpSchema.JSONRPCRequest sample =
+                request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling());
+
+        answers.answer(sample, Context.empty(), stalled);
+        var refusal = answers.answer(sample, Context.empty(), stalled);
+        assertEquals(1, replies.get());
+        assertTrue(answers.answer(sample, Context.empty(), stalled).isDisposed());
+        assertEquals(1, replies.get());
+
+        refusal.dispose();
+        answers.answer(sample, Context.empty(), stalled);
+        assertEquals(2, replies.get());
+        answers.close();
+    }
+
     private static McpLegacyAnswers answers(
             io.modelcontextprotocol.modern.McpSchema.ClientCapabilities declared,
             java.util.function.Function<

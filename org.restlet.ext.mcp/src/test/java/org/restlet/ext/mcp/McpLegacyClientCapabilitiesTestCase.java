@@ -80,7 +80,8 @@ class McpLegacyClientCapabilitiesTestCase {
                                 tool("roots", (exchange, request) -> roots(exchange)),
                                 tool("sample", (exchange, request) -> sample(exchange)),
                                 tool("ask", (exchange, request) -> ask(exchange)),
-                                tool("visit", (exchange, request) -> visit(exchange)))
+                                tool("visit", (exchange, request) -> visit(exchange)),
+                                tool("fire", (exchange, request) -> fire(exchange)))
                         .build();
         Server server = new Server(new Context(), Protocol.HTTP, 0, host);
         server.start();
@@ -216,6 +217,44 @@ class McpLegacyClientCapabilitiesTestCase {
         // The server's SDK sends no elicitation the client didn't declare.
         assertEquals("refused", text(client.callTool("ask", Map.of())));
         assertFalse(host.replies.get("ask").contains("request"));
+    }
+
+    /**
+     * An answer still running when its call ends is cancelled with its handler, and frees its
+     * place: with one call at a time, the next call's request is answered.
+     */
+    @Test
+    void cancelsAnAnswerWhenItsCallEnds() throws Exception {
+        CountDownLatch cancelled = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger asked =
+                new java.util.concurrent.atomic.AtomicInteger();
+        McpClientAdapter client =
+                client(
+                        adapter -> {
+                            answering(adapter);
+                            adapter.setMaxConcurrentCalls(1);
+                            var answer = adapter.getLegacySampling();
+                            adapter.setLegacySampling(
+                                    request ->
+                                            asked.getAndIncrement() == 0
+                                                    ? Mono
+                                                            .<io.modelcontextprotocol.modern
+                                                                            .McpSchema
+                                                                            .CreateMessageResult>
+                                                                    never()
+                                                            .doOnCancel(cancelled::countDown)
+                                                    : answer.apply(request));
+                        });
+
+        assertEquals("fired", text(client.callTool("fire", Map.of())));
+        assertTrue(cancelled.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+        assertEquals(
+                "bob:Hello",
+                text(
+                        client.callTool(
+                                "sample",
+                                Map.of(),
+                                reactor.util.context.Context.of(CALLER, "bob"))));
     }
 
     /** A declared capability needs its handler; only the three capabilities can be declared. */
@@ -394,6 +433,12 @@ class McpLegacyClientCapabilitiesTestCase {
                                         10)
                                 .build())
                 .map(result -> ((McpSchema.TextContent) result.content()).text());
+    }
+
+    /** Asks for a sample, and ends the call without waiting for it. */
+    private static Mono<String> fire(McpAsyncServerExchange exchange) {
+        return Mono.fromRunnable(() -> sample(exchange).subscribe(null, error -> {}))
+                .thenReturn("fired");
     }
 
     private static Mono<String> ask(McpAsyncServerExchange exchange) {

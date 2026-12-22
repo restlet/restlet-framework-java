@@ -44,8 +44,11 @@ import reactor.util.context.ContextView;
  *
  * <p>At most as many requests as the client makes calls at once are answered at a time: past it, a
  * request is refused at once with an internal error, without running its handler, so a server can't
- * start handlers (and their model calls) without bound. An answer still running when the exchange
- * whose stream carried its request ends, or when the client closes, is cancelled with its handler.
+ * start handlers (and their model calls) without bound. As many refusals at most are sent at a
+ * time; past both, a request is dropped, logged at {@code FINE}, and the server's own timeout
+ * applies. The transport keeps a reply slot for each of these. An answer still running when the
+ * exchange whose stream carried its request ends, or when the client closes, is cancelled with its
+ * handler.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());
@@ -61,17 +64,20 @@ final class McpLegacyAnswers {
     private final McpLegacyEdge.Answers answers;
     private final Duration timeout;
     private final Semaphore running;
+    private final Semaphore refusing;
     private final Disposable.Composite pending = Disposables.composite();
 
     /**
      * @param answers What the client declared, and the handlers.
      * @param timeout The time limit of a handler.
-     * @param maxAnswers The most requests answered at a time.
+     * @param maxAnswers The most requests answered at a time, and the most refused at a time for
+     *     being past it: the transport needs twice as many reply slots.
      */
     McpLegacyAnswers(McpLegacyEdge.Answers answers, Duration timeout, int maxAnswers) {
         this.answers = Objects.requireNonNull(answers, "answers");
         this.timeout = Objects.requireNonNull(timeout, "timeout");
         running = new Semaphore(maxAnswers);
+        refusing = new Semaphore(maxAnswers);
     }
 
     /**
@@ -98,17 +104,25 @@ final class McpLegacyAnswers {
                             .contextWrite(context)
                             .flatMap(reply)
                             .doFinally(signal -> running.release());
-        } else {
+        } else if (refusing.tryAcquire()) {
             answered =
-                    reply.apply(
-                            new McpSchema.JSONRPCResponse(
-                                    McpSchema.JSONRPC_VERSION,
-                                    request.id(),
-                                    null,
-                                    new McpSchema.JSONRPCResponse.JSONRPCError(
-                                            McpSchema.ErrorCodes.INTERNAL_ERROR,
-                                            "Too many requests at once",
-                                            null)));
+                    Mono.defer(
+                                    () ->
+                                            reply.apply(
+                                                    new McpSchema.JSONRPCResponse(
+                                                            McpSchema.JSONRPC_VERSION,
+                                                            request.id(),
+                                                            null,
+                                                            new McpSchema.JSONRPCResponse
+                                                                    .JSONRPCError(
+                                                                    McpSchema.ErrorCodes
+                                                                            .INTERNAL_ERROR,
+                                                                    "Too many requests at once",
+                                                                    null))))
+                            .doFinally(signal -> refusing.release());
+        } else {
+            LOGGER.log(Level.FINE, "MCP server request dropped: too many at once");
+            return Disposables.disposed();
         }
         var self = new AtomicReference<Disposable>();
         Disposable subscription =
