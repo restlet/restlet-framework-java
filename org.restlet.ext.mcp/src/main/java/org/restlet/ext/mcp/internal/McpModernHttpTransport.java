@@ -389,6 +389,13 @@ public final class McpModernHttpTransport implements McpClientTransport {
             // Keeps the status, which tells a failing server from a legacy one.
             throw new McpServerErrorException(reply.error(), response.getStatus().getCode());
         }
+        if (reply.error() != null
+                && response.getStatus().isClientError()
+                && !McpHttpStatusException.isUnsupportedRequest(response.getStatus().getCode())) {
+            // Keeps the status, which tells a refused client, such as a 401 or 429, from a legacy
+            // server.
+            throw new McpClientRefusedException(reply.error(), response.getStatus().getCode());
+        }
         return message;
     }
 

@@ -58,6 +58,17 @@ public final class McpHttpStatusException extends UnexpectedResponseException {
      * @return True if it is.
      */
     public boolean isUnsupportedRequest() {
+        return isUnsupportedRequest(status);
+    }
+
+    /**
+     * Whether a status is one a server answers a method or a message shape it doesn't know with.
+     *
+     * @param status The HTTP status code.
+     * @return True if it is.
+     * @see #isUnsupportedRequest()
+     */
+    public static boolean isUnsupportedRequest(int status) {
         return UNSUPPORTED_REQUEST.contains(status);
     }
 }

@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
@@ -47,7 +48,9 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
+import org.restlet.ext.mcp.internal.McpClientRefusedException;
 import org.restlet.ext.mcp.internal.McpEras;
+import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.routing.Filter;
 import reactor.core.publisher.Mono;
@@ -475,62 +478,73 @@ class McpDualEraClientTestCase {
 
     /**
      * A {@code 401}, {@code 403}, {@code 407} or {@code 429} answering the probe refuses the
-     * client, not the request: the start fails with it, without a handshake, and remembers no era,
-     * so the next start probes again and finds the modern server. An era remembered for the
-     * endpoint stays.
+     * client, not the request, bare or with a JSON-RPC error answering the request: the start fails
+     * with it, without a handshake, and remembers no era, so the next start probes again and finds
+     * the modern server. An era remembered for the endpoint stays.
      */
     @Test
     void doesNotFallBackOnARefusedClient() throws Exception {
-        for (int code : List.of(401, 403, 407, 429)) {
-            McpServerAdapter served = new McpServerAdapter();
-            McpServerAdapterTestCase.addEcho(served);
-            var refuse = new java.util.concurrent.atomic.AtomicBoolean(true);
-            List<String> methods = new CopyOnWriteArrayList<>();
-            Filter gate =
-                    new Filter() {
-                        @Override
-                        protected int beforeHandle(Request request, Response response) {
-                            methods.add(method(request));
-                            if (refuse.get()) {
-                                response.setStatus(Status.valueOf(code));
-                                return STOP;
-                            }
-                            return CONTINUE;
-                        }
-                    };
-            gate.setNext(served);
-            String target = serve(gate, served::stop, served);
-
-            McpClientAdapter refused = adapter(target);
-
-            RuntimeException failure = assertThrows(RuntimeException.class, refused::start);
-            assertEquals(code, statusOf(failure), failure.toString());
-            assertEquals(List.of("server/discover"), methods, "status " + code);
-            assertFalse(refused.isStarted());
-            assertNull(McpEras.get(target), "status " + code);
-
-            for (String era : List.of(McpEras.MODERN, McpEras.LEGACY)) {
-                methods.clear();
-                McpEras.put(target, era);
-
-                McpClientAdapter cached = adapter(target);
-
-                RuntimeException again = assertThrows(RuntimeException.class, cached::start);
-                assertEquals(code, statusOf(again), era + ", " + again);
-                assertEquals(1, methods.size(), era + ", status " + code + ": " + methods);
-                assertEquals(era, McpEras.get(target));
+        for (boolean correlated : List.of(false, true)) {
+            for (int code : List.of(401, 403, 407, 429)) {
+                refuses(code, correlated);
             }
-            McpEras.remove(target);
-
-            refuse.set(false);
-            methods.clear();
-            McpClientAdapter next = auto(target);
-
-            assertEquals(McpProtocol.MODERN_VERSION, next.getNegotiatedVersion(), "status " + code);
-            assertEquals("server/discover", methods.getFirst());
-            assertEquals(McpEras.MODERN, McpEras.get(target));
-            assertEquals("echo:" + code, text(next.callTool("echo", Map.of("text", "" + code))));
         }
+    }
+
+    /** Checks the starts against a server refusing the client with a status, then answering. */
+    private void refuses(int code, boolean correlated) throws Exception {
+        String label = "status " + code + ", correlated=" + correlated;
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        var refuse = new AtomicBoolean(true);
+        List<String> methods = new CopyOnWriteArrayList<>();
+        Filter gate =
+                new Filter() {
+                    @Override
+                    protected int beforeHandle(Request request, Response response) {
+                        methods.add(method(request));
+                        if (refuse.get()) {
+                            response.setStatus(Status.valueOf(code));
+                            if (correlated) {
+                                response.setEntity(error(request, -32001, "Refused"));
+                            }
+                            return STOP;
+                        }
+                        return CONTINUE;
+                    }
+                };
+        gate.setNext(served);
+        String target = serve(gate, served::stop, served);
+
+        McpClientAdapter refused = adapter(target);
+
+        RuntimeException failure = assertThrows(RuntimeException.class, refused::start);
+        assertEquals(code, statusOf(failure), label + ": " + failure);
+        assertEquals(List.of("server/discover"), methods, label);
+        assertFalse(refused.isStarted());
+        assertNull(McpEras.get(target), label);
+
+        for (String era : List.of(McpEras.MODERN, McpEras.LEGACY)) {
+            methods.clear();
+            McpEras.put(target, era);
+
+            McpClientAdapter cached = adapter(target);
+
+            RuntimeException again = assertThrows(RuntimeException.class, cached::start);
+            assertEquals(code, statusOf(again), era + ", " + label + ": " + again);
+            assertEquals(1, methods.size(), era + ", " + label + ": " + methods);
+            assertEquals(era, McpEras.get(target));
+        }
+        McpEras.remove(target);
+
+        refuse.set(false);
+        methods.clear();
+        McpClientAdapter next = auto(target);
+
+        assertEquals(McpProtocol.MODERN_VERSION, next.getNegotiatedVersion(), label);
+        assertEquals("server/discover", methods.getFirst());
+        assertEquals(McpEras.MODERN, McpEras.get(target));
+        assertEquals("echo:" + code, text(next.callTool("echo", Map.of("text", "" + code))));
     }
 
     /**
@@ -581,11 +595,14 @@ class McpDualEraClientTestCase {
         }
     }
 
-    /** The HTTP status of the first {@code McpHttpStatusException} causing a failure, or -1. */
+    /** The HTTP status of the first status exception causing a failure, or -1. */
     private static int statusOf(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof org.restlet.ext.mcp.internal.McpHttpStatusException status) {
+            if (cause instanceof McpHttpStatusException status) {
                 return status.getStatusCode();
+            }
+            if (cause instanceof McpClientRefusedException refused) {
+                return refused.getStatus();
             }
         }
         return -1;
@@ -593,6 +610,11 @@ class McpDualEraClientTestCase {
 
     /** A JSON-RPC internal error answering the request, whatever its era. */
     private static StringRepresentation internalError(Request request) {
+        return error(request, -32603, "Service unavailable");
+    }
+
+    /** A JSON-RPC error answering the request, whatever its era. */
+    private static StringRepresentation error(Request request, int code, String message) {
         try {
             Map<String, Object> rpc =
                     MAPPER.readValue(request.getEntity().getText(), new TypeRef<>() {});
@@ -603,7 +625,7 @@ class McpDualEraClientTestCase {
                             "id",
                             rpc.get("id"),
                             "error",
-                            Map.of("code", -32603, "message", "Service unavailable"));
+                            Map.of("code", code, "message", message));
             return new StringRepresentation(
                     MAPPER.writeValueAsString(error), MediaType.APPLICATION_JSON);
         } catch (IOException e) {

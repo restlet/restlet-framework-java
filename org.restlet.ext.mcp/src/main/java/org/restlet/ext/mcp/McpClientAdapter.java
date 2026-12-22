@@ -28,6 +28,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import org.restlet.Client;
 import org.restlet.Request;
+import org.restlet.ext.mcp.internal.McpClientRefusedException;
 import org.restlet.ext.mcp.internal.McpEras;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
@@ -55,10 +56,11 @@ import reactor.util.context.ContextView;
  * server/discover}: a discovery result naming {@code 2026-07-28} selects the modern client; a
  * {@code 400}, {@code 404}, {@code 405}, {@code 406} or {@code 415} without a JSON-RPC response, as
  * a server answers a method or a message shape it doesn't know, or a JSON-RPC error other than an
- * unsupported version, marks a legacy server, which gets an {@code initialize} handshake offering
- * {@link McpProtocol#LEGACY_VERSIONS}. Other failures are thrown without falling back: a {@code
- * 5xx}, a timeout, or another {@code 4xx}. A {@code 401}, {@code 403}, {@code 407} or {@code 429},
- * for instance, refuses the client or its credentials, or slows it down, whatever the era. The era
+ * unsupported version, unless its status is another {@code 4xx} or a {@code 5xx}, marks a legacy
+ * server, which gets an {@code initialize} handshake offering {@link McpProtocol#LEGACY_VERSIONS}.
+ * Other failures are thrown without falling back: a {@code 5xx}, a timeout, or another {@code 4xx},
+ * with or without a JSON-RPC error. A {@code 401}, {@code 403}, {@code 407} or {@code 429}, for
+ * instance, refuses the client or its credentials, or slows it down, whatever the era. The era
  * found is remembered for the endpoint URI, for the life of the JVM: a later start skips the probe,
  * and probes again only if the server contradicts that era, with one of those five {@code 4xx} or a
  * JSON-RPC error that the other era would answer with, not with another {@code 4xx}, a timeout or a
@@ -502,8 +504,9 @@ public final class McpClientAdapter implements AutoCloseable {
                 }
                 return;
             } catch (RuntimeException e) {
-                // A timeout or a server error says nothing of the era: probing again would only
-                // add requests, and might repeat a handshake that opened a session.
+                // A timeout, a server error or a refused client says nothing of the era: probing
+                // again would only add requests, and might repeat a handshake that opened a
+                // session.
                 if (!contradicts(cached, e)) {
                     throw e;
                 }
@@ -603,15 +606,19 @@ public final class McpClientAdapter implements AutoCloseable {
 
     /**
      * Whether a failed {@code server/discover} marks a legacy server: a JSON-RPC error that isn't a
-     * recognized modern one and doesn't come with a {@code 5xx}, or a {@code 4xx} without a
-     * response that refuses the request itself, not the client: a {@code 401}, {@code 403}, {@code
-     * 407} or {@code 429} says nothing of the era. A header mismatch or a missing client capability
-     * error comes from a modern server, whose failure is kept. An unsupported version error comes
-     * from a modern server too, which is legacy-compatible only if it offers a legacy revision.
+     * recognized modern one, or a {@code 4xx} without a response, either one coming with a status
+     * that refuses the request itself, not the client: a {@code 5xx}, or a {@code 401}, {@code
+     * 403}, {@code 407} or {@code 429}, says nothing of the era, whatever comes with it. A header
+     * mismatch or a missing client capability error comes from a modern server, whose failure is
+     * kept. An unsupported version error comes from a modern server too, which is legacy-compatible
+     * only if it offers a legacy revision.
      */
     private static boolean isLegacy(Throwable failure) {
-        if (failure instanceof McpServerErrorException) {
-            return false; // A server error says nothing of the era, whatever its JSON-RPC error.
+        if (failure instanceof McpServerErrorException
+                || failure instanceof McpClientRefusedException) {
+            // A server error or a refused client says nothing of the era, whatever its JSON-RPC
+            // error.
+            return false;
         }
         if (failure instanceof io.modelcontextprotocol.modern.McpException mcp) {
             var error = mcp.error();
