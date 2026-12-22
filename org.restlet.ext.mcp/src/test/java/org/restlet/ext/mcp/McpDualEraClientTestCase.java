@@ -506,6 +506,37 @@ class McpDualEraClientTestCase {
         }
     }
 
+    /**
+     * A refusal answering the probe with an event stream goes by its status too: a {@code 429}
+     * carrying a JSON-RPC error fails the start without a handshake, and no era is remembered.
+     */
+    @Test
+    void doesNotFallBackOnARefusedClientAnsweringAnEventStream() throws Exception {
+        List<String> methods = new CopyOnWriteArrayList<>();
+        Restlet limited =
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        methods.add(method(request));
+                        response.setStatus(Status.CLIENT_ERROR_TOO_MANY_REQUESTS);
+                        response.setEntity(
+                                new StringRepresentation(
+                                        "event: message\ndata: "
+                                                + error(request, -32001, "Slow down").getText()
+                                                + "\n\n",
+                                        MediaType.TEXT_EVENT_STREAM));
+                    }
+                };
+        String target = serve(limited, () -> {});
+
+        McpClientAdapter client = adapter(target);
+
+        RuntimeException failure = assertThrows(RuntimeException.class, client::start);
+        assertEquals(429, statusOf(failure), failure.toString());
+        assertEquals(List.of("server/discover"), methods);
+        assertNull(McpEras.get(target));
+    }
+
     /** Checks the starts against a server refusing the client with a status, then answering. */
     private void refuses(int code, boolean correlated) throws Exception {
         String label = "status " + code + ", correlated=" + correlated;
@@ -676,8 +707,8 @@ class McpDualEraClientTestCase {
     }
 
     /**
-     * A remembered legacy era that a modern-only server refuses with a {@code 4xx} is forgotten,
-     * and the endpoint probed again.
+     * A remembered legacy era that a modern-only server refuses with a {@code 4xx} refusing the
+     * request itself, such as a {@code 400}, is forgotten, and the endpoint probed again.
      */
     @Test
     void probesAgainWhenAModernServerRefusesTheHandshake() throws Exception {

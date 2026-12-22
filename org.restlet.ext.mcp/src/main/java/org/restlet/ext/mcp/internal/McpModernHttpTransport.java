@@ -310,7 +310,17 @@ public final class McpModernHttpTransport implements McpClientTransport {
             response = client.handle(request);
             Representation entity = response.getEntity();
             MediaType type = entity == null ? null : entity.getMediaType();
-            if (type != null && MediaType.TEXT_EVENT_STREAM.isCompatible(type)) {
+            if (type != null
+                    && MediaType.TEXT_EVENT_STREAM.isCompatible(type)
+                    && response.getStatus().isError()
+                    && McpSchema.METHOD_SERVER_DISCOVER.equals(rpc.method())) {
+                // A probe's answer goes by its status, as a JSON one would: an event stream
+                // answering with an error isn't a discovery result.
+                throw new McpHttpStatusException(
+                        "MCP HTTP failure: " + response.getStatus(),
+                        response.getStatus().getCode(),
+                        null);
+            } else if (type != null && MediaType.TEXT_EVENT_STREAM.isCompatible(type)) {
                 stream(entity, rpc.id(), sink, release);
             } else if (type != null && MediaType.APPLICATION_JSON.isCompatible(type)) {
                 JsonRpc.JSONRPCMessage message = single(entity, response, rpc);

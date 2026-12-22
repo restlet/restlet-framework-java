@@ -619,14 +619,15 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Whether a failed {@code server/discover} marks a legacy server: a JSON-RPC error that isn't a
-     * recognized modern one, or a {@code 4xx} without a response, unless the status is a {@code
-     * 5xx} or a {@code 4xx} other than 400, 404, 405, 406 or 415, such as 401, 403, 407 or 429,
-     * which says nothing of the era, unless that {@code 4xx} comes with a JSON-RPC error the SDK's
-     * client acts on by its code, judged by that code. A header mismatch or a missing client
-     * capability error comes from a modern server, whose failure is kept. An unsupported version
-     * error comes from a modern server too, which is legacy-compatible only if it offers a legacy
-     * revision.
+     * Whether a failed {@code server/discover} marks a legacy server. The transport sorts out the
+     * statuses first: a JSON-RPC error that comes with a {@code 5xx}, or with a {@code 4xx} other
+     * than 400, 404, 405, 406 or 415 (such as 401, 403, 407 or 429) and isn't one the SDK's client
+     * acts on by its code, arrives as an {@link McpServerErrorException} or {@link
+     * McpClientRefusedException}, which says nothing of the era. Another JSON-RPC error goes by its
+     * code, and a status without a JSON-RPC response marks a legacy server only if it is one of
+     * those five. A header mismatch or a missing client capability error comes from a modern
+     * server, whose failure is kept. An unsupported version error comes from a modern server too,
+     * which is legacy-compatible only if it offers a legacy revision.
      */
     private static boolean isLegacy(Throwable failure) {
         if (failure instanceof McpServerErrorException
