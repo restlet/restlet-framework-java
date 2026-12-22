@@ -50,7 +50,7 @@ import reactor.util.context.ContextView;
  * applies. A place is freed once the reply is sent. A handler still running when the exchange whose
  * stream carried its request ends is cancelled, and nothing is sent: the server no longer waits. A
  * reply already being sent then goes on, so the transport's reply slots, one per answer and per
- * refusal, are never short. Closing the client cancels everything.
+ * refusal, fall short only while a reply that timed out still unwinds. Closing the client cancels everything.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());

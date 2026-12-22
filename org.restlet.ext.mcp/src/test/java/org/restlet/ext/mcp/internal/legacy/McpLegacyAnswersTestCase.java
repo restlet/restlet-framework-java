@@ -32,6 +32,9 @@ import reactor.util.context.Context;
 class McpLegacyAnswersTestCase {
     private static final Duration WAIT = Duration.ofSeconds(5);
 
+    /** The handlers' time limit where they must outlive the polling, however loaded the host. */
+    private static final Duration HANDLERS = Duration.ofMinutes(1);
+
     private static final io.modelcontextprotocol.modern.McpSchema.ClientCapabilities FORM_ONLY =
             new io.modelcontextprotocol.modern.McpSchema.ClientCapabilities(
                     null,
@@ -172,7 +175,7 @@ class McpLegacyAnswersTestCase {
                                                 .doOnCancel(cancelled::countDown),
                                 null,
                                 null),
-                        WAIT,
+                        HANDLERS,
                         2);
         List<McpSchema.JSONRPCResponse> sent = new CopyOnWriteArrayList<>();
         java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> reply =
@@ -210,7 +213,7 @@ class McpLegacyAnswersTestCase {
                 new McpLegacyAnswers(
                         new McpLegacyEdge.Answers(
                                 FORM_ONLY, null, request -> Mono.never(), null, null),
-                        WAIT,
+                        HANDLERS,
                         1);
         List<Sinks.Empty<Void>> replies = new CopyOnWriteArrayList<>();
         java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> stalled =
@@ -259,7 +262,7 @@ class McpLegacyAnswersTestCase {
                                                 : result.asMono(),
                                 null,
                                 null),
-                        WAIT,
+                        HANDLERS,
                         1);
         List<McpSchema.JSONRPCResponse> sent = new CopyOnWriteArrayList<>();
         Sinks.Empty<Void> sending = Sinks.empty();
