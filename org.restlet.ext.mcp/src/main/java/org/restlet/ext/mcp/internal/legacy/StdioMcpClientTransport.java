@@ -58,7 +58,10 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
     private volatile Throwable failure;
     private volatile boolean closed;
 
-    /** Over a stream it owns, offering {@link McpProtocol#VERSION}. */
+    /**
+     * Over a stream it owns, offering {@link McpProtocol#VERSION} and accepting any of {@link
+     * McpProtocol#LEGACY_VERSIONS}.
+     */
     public StdioMcpClientTransport(
             org.restlet.util.StreamTransport stream,
             int maxMessageBytes,
@@ -67,7 +70,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
         this(
                 new McpStdioChannel(stream),
                 true,
-                List.of(McpProtocol.VERSION),
+                McpProtocol.LEGACY_VERSIONS,
                 maxMessageBytes,
                 maxPendingCalls,
                 timeout);

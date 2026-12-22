@@ -47,12 +47,13 @@ import reactor.util.context.ContextView;
  * <p>By default it speaks a legacy revision through the SDK's client, behind a legacy edge: its
  * {@code initialize} offers {@link McpProtocol#VERSION}, and accepts any other of {@link
  * McpProtocol#LEGACY_VERSIONS} that the server answers with, as the version negotiation of MCP
- * specifies, so it reaches a server speaking an earlier revision only, without a probe. With {@link
- * #setProtocolVersion(String)} set to {@link McpProtocol#MODERN_VERSION}, it speaks {@code
- * 2026-07-28} instead, experimentally, over HTTP or stdio: {@link #start()} discovers the server,
- * and {@link #getModernClient()}, the SDK's client over this adapter's connector or stream, makes
- * the requests, the task-augmented ones excepted, which {@link #getTasksClient()} makes, over HTTP
- * only for now.
+ * specifies, so it reaches a server speaking an earlier revision only, without a probe. Over HTTP,
+ * it speaks the Streamable HTTP transport only: a {@code 2024-11-05} server on the HTTP+SSE
+ * transport of that revision is not reached. With {@link #setProtocolVersion(String)} set to {@link
+ * McpProtocol#MODERN_VERSION}, it speaks {@code 2026-07-28} instead, experimentally, over HTTP or
+ * stdio: {@link #start()} discovers the server, and {@link #getModernClient()}, the SDK's client
+ * over this adapter's connector or stream, makes the requests, the task-augmented ones excepted,
+ * which {@link #getTasksClient()} makes, over HTTP only for now.
  *
  * <p>With {@link McpProtocol#AUTO}, also experimental, it speaks whichever era the server does, as
  * the 2026-07-28 revision specifies for a dual-era client. Over HTTP, {@link #start()} sends {@code
@@ -222,9 +223,10 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Sets the MCP revision spoken: {@link McpProtocol#VERSION}, the default, through the SDK's
      * client, which also accepts an earlier revision of {@link McpProtocol#LEGACY_VERSIONS} that a
-     * legacy server answers its {@code initialize} with; {@link McpProtocol#MODERN_VERSION} through
-     * {@link #getModernClient()}, over HTTP or stdio; or {@link McpProtocol#AUTO}, whichever the
-     * server speaks. Experimental for {@code 2026-07-28} and {@code auto}.
+     * legacy server answers its {@code initialize} with, over stdio or Streamable HTTP (not the
+     * HTTP+SSE transport of {@code 2024-11-05}); {@link McpProtocol#MODERN_VERSION} through {@link
+     * #getModernClient()}, over HTTP or stdio; or {@link McpProtocol#AUTO}, whichever the server
+     * speaks. Experimental for {@code 2026-07-28} and {@code auto}.
      *
      * @param value The revision, or {@link McpProtocol#AUTO}.
      */

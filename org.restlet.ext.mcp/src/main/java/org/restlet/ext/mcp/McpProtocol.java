@@ -36,7 +36,8 @@ public final class McpProtocol {
 
     /**
      * The handshake-based revisions a {@link McpClientAdapter} accepts from a legacy server, newest
-     * first, whether set to {@link #VERSION} or {@link #AUTO}.
+     * first, whether set to {@link #VERSION} or {@link #AUTO}. Over HTTP, the client speaks the
+     * Streamable HTTP transport only, not the HTTP+SSE transport of {@code 2024-11-05}.
      */
     public static final List<String> LEGACY_VERSIONS =
             List.of(VERSION, "2025-06-18", "2025-03-26", "2024-11-05");
