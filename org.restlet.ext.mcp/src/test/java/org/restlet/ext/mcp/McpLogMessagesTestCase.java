@@ -162,7 +162,10 @@ class McpLogMessagesTestCase {
         assertNull(logLevel(calls.getLast()));
     }
 
-    /** A request's own level is kept, and params that are not an object are left as they are. */
+    /**
+     * A request's own level is kept, and params or a {@code _meta} that are not an object are left
+     * as they are.
+     */
     @Test
     void keepsTheLevelARequestSets() {
         JsonRpc.JSONRPCRequest own =
@@ -175,6 +178,10 @@ class McpLogMessagesTestCase {
         JsonRpc.JSONRPCRequest array =
                 new JsonRpc.JSONRPCRequest("tools/call", 2L, List.of("not", "an", "object"));
         assertSame(array, McpLogMessages.withLevel(array, McpSchema.LoggingLevel.ERROR));
+
+        JsonRpc.JSONRPCRequest text =
+                new JsonRpc.JSONRPCRequest("tools/call", 4L, Map.of("_meta", "not an object"));
+        assertSame(text, McpLogMessages.withLevel(text, McpSchema.LoggingLevel.ERROR));
 
         JsonRpc.JSONRPCRequest none = new JsonRpc.JSONRPCRequest("tools/list", 3L);
         assertSame(none, McpLogMessages.withLevel(none, null));

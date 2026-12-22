@@ -40,7 +40,7 @@ public final class McpLogMessages {
 
     /**
      * The request with the log level in its {@code _meta}, unless it has one already, such as one
-     * its caller set, or its params are not an object.
+     * its caller set, or its params or its {@code _meta} are not an object.
      *
      * @param rpc The request.
      * @param level The level, or null for none.
@@ -52,7 +52,11 @@ public final class McpLogMessages {
             return rpc;
         }
         Map<String, Object> params = copy(rpc.params());
-        Map<String, Object> meta = copy(params.get(META));
+        Object given = params.get(META);
+        if (given != null && !(given instanceof Map<?, ?>)) {
+            return rpc;
+        }
+        Map<String, Object> meta = copy(given);
         if (meta.containsKey(LOG_LEVEL)) {
             return rpc;
         }
