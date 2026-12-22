@@ -221,6 +221,28 @@ class McpStdioAutoTestCase {
     }
 
     /**
+     * An explicit legacy client offers {@link McpProtocol#VERSION} without a probe, and accepts the
+     * earlier revision a legacy server answers with.
+     */
+    @Test
+    void anExplicitLegacyClientAcceptsAnEarlierRevision() throws Exception {
+        FakeServer fake = new FakeServer((message, server) -> server.legacy(message));
+        McpClientAdapter client =
+                client(fake.clientStream(), McpProtocol.VERSION, Duration.ofSeconds(30));
+
+        client.start();
+
+        assertEquals("2025-06-18", client.getNegotiatedVersion());
+        assertEquals("echo:earlier", text(client.callTool("echo", Map.of("text", "earlier"))));
+        List<Map<String, Object>> received = List.copyOf(fake.received);
+        assertEquals(
+                List.of("initialize", "notifications/initialized", "tools/call"),
+                received.stream().map(message -> message.get("method")).toList());
+        Map<?, ?> initialize = (Map<?, ?>) received.getFirst().get("params");
+        assertEquals(McpProtocol.VERSION, initialize.get("protocolVersion"));
+    }
+
+    /**
      * A legacy server ignoring the probe gets the legacy client once the probe times out, and the
      * late answer it then sends to the probe is dropped without ending the session.
      */

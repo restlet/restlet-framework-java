@@ -11,7 +11,6 @@ package org.restlet.ext.mcp;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
-import java.util.List;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -67,11 +66,11 @@ public final class StdioClientHelper extends ClientHelper {
 
     /**
      * Starts a legacy client on this connector's stream, with an MCP client's limits, offering
-     * {@link McpProtocol#VERSION}.
+     * {@link McpProtocol#VERSION} and accepting any of {@link McpProtocol#LEGACY_VERSIONS}.
      */
     McpLegacyEdge.Client bind(int maxMessageBytes, int maxCalls, Duration timeout) {
         return McpLegacyEdge.stdio(
-                channel(), List.of(McpProtocol.VERSION), maxMessageBytes, maxCalls, timeout);
+                channel(), McpProtocol.LEGACY_VERSIONS, maxMessageBytes, maxCalls, timeout);
     }
 
     @Override

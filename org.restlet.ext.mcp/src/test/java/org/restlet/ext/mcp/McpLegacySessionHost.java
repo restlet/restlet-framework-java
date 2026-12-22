@@ -61,6 +61,9 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
     /** The client capabilities each {@code initialize} declared, in order. */
     final List<Object> capabilities = new CopyOnWriteArrayList<>();
 
+    /** The {@code protocolVersion} each {@code initialize} offered. */
+    final List<String> offered = new CopyOnWriteArrayList<>();
+
     final AtomicInteger listening = new AtomicInteger();
     final AtomicInteger opened = new AtomicInteger();
     final AtomicInteger deleted = new AtomicInteger();
@@ -159,6 +162,11 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                 && McpSchema.METHOD_INITIALIZE.equals(rpc.method())) {
             capabilities.add(
                     rpc.params() instanceof Map<?, ?> params ? params.get("capabilities") : null);
+            offered.add(
+                    String.valueOf(
+                            rpc.params() instanceof Map<?, ?> params
+                                    ? params.get("protocolVersion")
+                                    : null));
             McpStreamableServerSession.McpStreamableServerSessionInit init =
                     factory.startSession(MAPPER.convertValue(rpc.params(), new TypeRef<>() {}));
             sessions.put(init.session().getId(), init.session());

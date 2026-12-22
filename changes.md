@@ -21,7 +21,8 @@ Changes log
         - An MCP client in the experimental `McpProtocol.AUTO` mode now fails to start with a legacy
           server that refuses `server/discover` with a `4xx` other than `400`, `404`, `405`, `406`
           or `415`, such as a `403` from a gateway allowing known methods only, where it fell back
-          to the `initialize` handshake. Select `McpProtocol.VERSION` for such a server (#1900).
+          to the `initialize` handshake. Select `McpProtocol.VERSION` for such a server, which also
+          reaches its earlier revisions (#1900, #1898).
     - Bugs fixed
         - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
           was still arriving when the server closed the connection, such as an error answered
@@ -94,6 +95,17 @@ Changes log
           era, so the next start probes. The same holds when the probe is answered with an event
           stream, whose `5xx` or refusing `4xx` with a JSON-RPC error no longer marks a legacy
           server either (#1900).
+        - An MCP client set to `McpProtocol.VERSION`, the default of `McpClientAdapter`, failed to
+          start with a legacy server speaking an earlier revision only, such as `2025-06-18`,
+          `2025-03-26` or `2024-11-05`: its `initialize` offered `2025-11-25` and refused any
+          other answer, so such a server could only be reached in `McpProtocol.AUTO` mode, through
+          a `server/discover` probe. It now accepts any of `McpProtocol.LEGACY_VERSIONS` that the
+          server answers with, as the version negotiation of MCP specifies, without a probe, and
+          `getNegotiatedVersion()` tells which one. Over HTTP, the client speaks the Streamable HTTP
+          transport only: a `2024-11-05` server on the HTTP+SSE transport of that revision is still
+          not reached. JSON-RPC batches, which a `2025-03-26` server may send, are not read. A
+          caller that needs exactly `2025-11-25` checks `getNegotiatedVersion()` after `start()`
+          (#1898).
     - Enhancements
         - `McpServerAdapter.getEvents()` (experimental) serves the MCP Events extension
           (`io.modelcontextprotocol/events`, SEP-3415), advertised in `server/discover`: the
