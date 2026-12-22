@@ -196,6 +196,33 @@ class McpLogMessagesTestCase {
                         .block(WAIT));
     }
 
+    /** A log message without params, or with an unknown level, never reaches the handler. */
+    @Test
+    void skipsMalformedLogMessages() throws Exception {
+        List<JsonRpc.JSONRPCMessage> messages = new ArrayList<>();
+        for (String message :
+                List.of(
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}",
+                        UNKNOWN_LEVEL,
+                        WARNING)) {
+            messages.add(JsonRpc.deserializeMessage(MAPPER, message));
+        }
+        List<McpSchema.LoggingMessageParams> seen = new CopyOnWriteArrayList<>();
+
+        McpLogMessages.deliver(
+                        Flux.fromIterable(messages),
+                        MAPPER,
+                        params -> {
+                            seen.add(params);
+                            return Mono.empty();
+                        })
+                .collectList()
+                .block(WAIT);
+
+        assertEquals(1, seen.size());
+        assertEquals(McpSchema.LoggingLevel.WARNING, seen.getFirst().level());
+    }
+
     /** A started modern client with these log settings, before which they can still be set. */
     private McpClientAdapter start(
             McpSchema.LoggingLevel level,

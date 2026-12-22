@@ -88,7 +88,8 @@ public final class McpLogMessages {
         if (handler == null) {
             return messages;
         }
-        // A prefetch of one: the transport reads the stream as it is demanded.
+        // A prefetch of one: while the handler runs, the next messages wait in the transport's
+        // bounded queue rather than in another one here.
         return messages.concatMap(message -> deliver(message, mapper, handler), 1);
     }
 
@@ -107,6 +108,10 @@ public final class McpLogMessages {
                             notification.params(), McpSchema.LoggingMessageParams.class);
         } catch (RuntimeException e) {
             LOGGER.log(Level.FINE, "Ignoring a malformed MCP log message", e);
+            return Mono.empty();
+        }
+        if (params == null) {
+            LOGGER.fine("Ignoring an MCP log message without params");
             return Mono.empty();
         }
         return Mono.defer(() -> handler.apply(params))

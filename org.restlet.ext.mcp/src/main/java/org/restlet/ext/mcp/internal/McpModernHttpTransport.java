@@ -263,14 +263,11 @@ public final class McpModernHttpTransport implements McpClientTransport {
                                     sink.onCancel(running);
                                 })
                         // What follows runs off the worker, which then frees its slot without
-                        // waiting. The
-                        // worker reads only what this bounded queue has room for. Each delivery
-                        // runs on a
-                        // thread of its own: a subscriber that cancels on the response, as the
-                        // SDK's client
-                        // does, and then blocks, such as an elicitation handler making a call,
-                        // holds no
-                        // pooled thread that the next exchange would wait behind.
+                        // waiting. The worker reads only what this bounded queue has room for.
+                        // Each delivery runs on a thread of its own: a subscriber that cancels on
+                        // the response, as the SDK's client does, and then blocks, such as an
+                        // elicitation handler making a call, holds no pooled thread that the next
+                        // exchange would wait behind.
                         .publishOn(DELIVERY);
         return McpLogMessages.deliver(received, mapper, logHandler);
     }
