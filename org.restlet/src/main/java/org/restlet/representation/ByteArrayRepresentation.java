@@ -12,7 +12,8 @@ import java.io.ByteArrayInputStream;
 import org.restlet.data.MediaType;
 
 /**
- * Representation wrapping a byte array.
+ * Representation wrapping a byte array. Its size is the number of wrapped bytes, unless an expected
+ * size is given, so that a connector can announce it, with a Content-Length header for example.
  *
  * @author Jerome Louvel
  */
@@ -24,7 +25,7 @@ public class ByteArrayRepresentation extends InputRepresentation {
      * @param byteArray The byte array to wrap.
      */
     public ByteArrayRepresentation(byte[] byteArray) {
-        super(new ByteArrayInputStream(byteArray));
+        super(new ByteArrayInputStream(byteArray), null, byteArray.length);
     }
 
     /**
@@ -33,7 +34,7 @@ public class ByteArrayRepresentation extends InputRepresentation {
      * @param length The length to expose inside the byte array.
      */
     public ByteArrayRepresentation(byte[] byteArray, int offSet, int length) {
-        super(new ByteArrayInputStream(byteArray, offSet, length));
+        super(new ByteArrayInputStream(byteArray, offSet, length), null, length);
     }
 
     /**
@@ -43,7 +44,7 @@ public class ByteArrayRepresentation extends InputRepresentation {
      * @param mediaType
      */
     public ByteArrayRepresentation(byte[] byteArray, int offSet, int length, MediaType mediaType) {
-        super(new ByteArrayInputStream(byteArray, offSet, length), mediaType);
+        super(new ByteArrayInputStream(byteArray, offSet, length), mediaType, length);
     }
 
     /**
@@ -65,7 +66,7 @@ public class ByteArrayRepresentation extends InputRepresentation {
      * @param mediaType The media type.
      */
     public ByteArrayRepresentation(byte[] byteArray, MediaType mediaType) {
-        super(new ByteArrayInputStream(byteArray), mediaType);
+        super(new ByteArrayInputStream(byteArray), mediaType, byteArray.length);
     }
 
     /**

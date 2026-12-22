@@ -941,6 +941,11 @@ class NettyServerCall {
                 requestBody.close();
                 return listen(channel.newFailedFuture(new ClosedChannelException()), delivery);
             }
+            if (!kind.isStream() && !keepAliveAnnounced && !requestBody.isFullyReceived()) {
+                // The connection closes after the response while the request body is still
+                // arriving: closing at once could make the client lose the response (#1882).
+                LingeringClose.arm(channel);
+            }
             if (responseEndedWithHead) {
                 listen(trackDelivery(responseEndFuture), delivery);
                 channel.flush();
