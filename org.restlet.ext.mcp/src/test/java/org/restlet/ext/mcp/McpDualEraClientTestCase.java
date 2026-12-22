@@ -561,6 +561,49 @@ class McpDualEraClientTestCase {
         assertEquals(McpProtocol.VERSION, auto(offering).getNegotiatedVersion());
     }
 
+    /**
+     * Past the probe, a refusal answered with an event stream reaches the caller as the server's
+     * JSON-RPC error, as before.
+     */
+    @Test
+    void passesARefusalPastTheProbeAnsweredWithAnEventStream() throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        var refuse = new AtomicBoolean();
+        Filter gate =
+                new Filter() {
+                    @Override
+                    protected int beforeHandle(Request request, Response response) {
+                        if (!refuse.get()) {
+                            return CONTINUE;
+                        }
+                        response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+                        response.setEntity(
+                                new StringRepresentation(
+                                        "event: message\ndata: "
+                                                + error(request, -32001, "Refused").getText()
+                                                + "\n\n",
+                                        MediaType.TEXT_EVENT_STREAM));
+                        return STOP;
+                    }
+                };
+        gate.setNext(served);
+        McpClientAdapter client = auto(serve(gate, served::stop, served));
+        assertEquals(McpProtocol.MODERN_VERSION, client.getNegotiatedVersion());
+
+        refuse.set(true);
+        RuntimeException call =
+                assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of()));
+
+        Throwable cause = reactor.core.Exceptions.unwrap(call);
+        assertTrue(
+                cause instanceof io.modelcontextprotocol.modern.McpException mcp
+                        && !(cause instanceof McpClientRefusedException)
+                        && mcp.error().code() == -32001
+                        && "Refused".equals(mcp.error().message()),
+                cause.toString());
+    }
+
     /** Checks the starts against a server refusing the client with a status, then answering. */
     private void refuses(int code, boolean correlated) throws Exception {
         String label = "status " + code + ", correlated=" + correlated;
