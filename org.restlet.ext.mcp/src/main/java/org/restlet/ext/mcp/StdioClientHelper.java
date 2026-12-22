@@ -66,11 +66,17 @@ public final class StdioClientHelper extends ClientHelper {
 
     /**
      * Starts a legacy client on this connector's stream, with an MCP client's limits, offering
-     * {@link McpProtocol#VERSION} and accepting any of {@link McpProtocol#LEGACY_VERSIONS}.
+     * {@link McpProtocol#VERSION} and accepting any of {@link McpProtocol#LEGACY_VERSIONS},
+     * declaring no capability.
      */
     McpLegacyEdge.Client bind(int maxMessageBytes, int maxCalls, Duration timeout) {
         return McpLegacyEdge.stdio(
-                channel(), McpProtocol.LEGACY_VERSIONS, maxMessageBytes, maxCalls, timeout);
+                channel(),
+                McpProtocol.LEGACY_VERSIONS,
+                maxMessageBytes,
+                maxCalls,
+                timeout,
+                McpLegacyEdge.Answers.NONE);
     }
 
     @Override

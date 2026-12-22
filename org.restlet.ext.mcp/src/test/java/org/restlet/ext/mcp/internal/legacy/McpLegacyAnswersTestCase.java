@@ -1,0 +1,180 @@
+/**
+ * Copyright 2005-2026 Qlik
+ *<p>
+ * The content of this file is subject to the terms of the Apache 2.0 open
+ * source license available at https://www.opensource.org/licenses/apache-2.0
+ *<p>
+ * Restlet is a registered trademark of QlikTech International AB.
+ */
+package org.restlet.ext.mcp.internal.legacy;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.spec.McpSchema;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.restlet.ext.mcp.internal.McpLegacyEdge;
+import reactor.core.publisher.Mono;
+import reactor.util.context.Context;
+
+/** How the legacy client answers, or refuses, the requests of a legacy server (#1905). */
+class McpLegacyAnswersTestCase {
+    private static final Duration WAIT = Duration.ofSeconds(5);
+
+    private static final io.modelcontextprotocol.modern.McpSchema.ClientCapabilities FORM_ONLY =
+            new io.modelcontextprotocol.modern.McpSchema.ClientCapabilities(
+                    null,
+                    null,
+                    new io.modelcontextprotocol.modern.McpSchema.ClientCapabilities.Sampling(),
+                    new io.modelcontextprotocol.modern.McpSchema.ClientCapabilities.Elicitation(
+                            null, null),
+                    null);
+
+    /** Nothing declared: every request is refused as not found, handlers or not. */
+    @Test
+    void refusesEverythingByDefault() {
+        var answers = new McpLegacyAnswers(McpLegacyEdge.Answers.NONE, WAIT);
+
+        for (String method :
+                List.of(
+                        McpSchema.METHOD_ROOTS_LIST,
+                        McpSchema.METHOD_SAMPLING_CREATE_MESSAGE,
+                        McpSchema.METHOD_ELICITATION_CREATE,
+                        McpSchema.METHOD_PING)) {
+            assertEquals(McpSchema.ErrorCodes.METHOD_NOT_FOUND, code(answers, method, Map.of()));
+        }
+    }
+
+    /**
+     * {@code elicitation: {}} means form mode only: a form request, with or without a mode, is
+     * answered with the context given, a URL one or an unknown mode refused.
+     */
+    @Test
+    void answersTheDeclaredModeOnly() {
+        var answers =
+                answers(
+                        FORM_ONLY,
+                        null,
+                        request ->
+                                Mono.deferContextual(
+                                        context ->
+                                                Mono.just(
+                                                        io.modelcontextprotocol.modern.McpSchema
+                                                                .ElicitResult.accept(
+                                                                Map.of(
+                                                                        "who",
+                                                                        context.get("who"))))));
+        Map<String, Object> form =
+                Map.of("message", "Which?", "requestedSchema", Map.of("type", "object"));
+
+        for (Map<String, Object> params : List.of(form, with(form, "mode", "form"))) {
+            McpSchema.JSONRPCResponse response =
+                    answers.answer(request(McpSchema.METHOD_ELICITATION_CREATE, params))
+                            .contextWrite(Context.of("who", "alice"))
+                            .block(WAIT);
+            assertNull(response.error());
+            assertEquals(
+                    Map.of("action", "accept", "content", Map.of("who", "alice")),
+                    response.result());
+        }
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                code(
+                        answers,
+                        McpSchema.METHOD_ELICITATION_CREATE,
+                        Map.of("mode", "url", "message", "Go", "url", "https://example.com")));
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                code(answers, McpSchema.METHOD_ELICITATION_CREATE, with(form, "mode", "other")));
+    }
+
+    /** Params that don't read as the request are invalid; a handler's own error goes back. */
+    @Test
+    void answersFailuresWithErrors() {
+        var invalid = answers(FORM_ONLY, request -> Mono.never(), request -> Mono.never());
+        assertEquals(
+                McpSchema.ErrorCodes.INVALID_PARAMS,
+                code(invalid, McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, Map.of("messages", 1)));
+
+        var rejected =
+                answers(
+                        FORM_ONLY,
+                        request -> Mono.error(new McpException(-1, "User rejected", "why")),
+                        null);
+        McpSchema.JSONRPCResponse response =
+                rejected.answer(request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling()))
+                        .block(WAIT);
+        assertEquals(-1, response.error().code());
+        assertEquals("User rejected", response.error().message());
+        assertEquals("why", response.error().data());
+        // A form elicitation declared without its handler is refused.
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                code(
+                        rejected,
+                        McpSchema.METHOD_ELICITATION_CREATE,
+                        Map.of("message", "Which?", "requestedSchema", Map.of())));
+    }
+
+    /** A failure, an empty answer or a timeout is an internal error that tells no detail. */
+    @Test
+    void hidesInternalFailures() {
+        for (Mono<io.modelcontextprotocol.modern.McpSchema.CreateMessageResult> outcome :
+                List.<Mono<io.modelcontextprotocol.modern.McpSchema.CreateMessageResult>>of(
+                        Mono.error(new IllegalStateException("secret")),
+                        Mono.empty(),
+                        Mono.never())) {
+            var answers =
+                    new McpLegacyAnswers(
+                            new McpLegacyEdge.Answers(
+                                    FORM_ONLY, null, request -> outcome, null, null),
+                            Duration.ofMillis(200));
+            McpSchema.JSONRPCResponse response =
+                    answers.answer(request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling()))
+                            .block(WAIT);
+            assertEquals(McpSchema.ErrorCodes.INTERNAL_ERROR, response.error().code());
+            assertNotEquals("secret", response.error().message());
+            assertNull(response.error().data());
+        }
+    }
+
+    private static McpLegacyAnswers answers(
+            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities declared,
+            java.util.function.Function<
+                            io.modelcontextprotocol.modern.McpSchema.CreateMessageRequest,
+                            Mono<io.modelcontextprotocol.modern.McpSchema.CreateMessageResult>>
+                    sampling,
+            io.modelcontextprotocol.modern.client.McpAsyncElicitationHandler<
+                            io.modelcontextprotocol.modern.McpSchema.ElicitFormRequest>
+                    form) {
+        return new McpLegacyAnswers(
+                new McpLegacyEdge.Answers(declared, null, sampling, form, null), WAIT);
+    }
+
+    private static int code(McpLegacyAnswers answers, String method, Map<String, Object> params) {
+        return answers.answer(request(method, params)).block(WAIT).error().code();
+    }
+
+    private static McpSchema.JSONRPCRequest request(String method, Map<String, Object> params) {
+        return new McpSchema.JSONRPCRequest(McpSchema.JSONRPC_VERSION, method, "s1", params);
+    }
+
+    private static Map<String, Object> sampling() {
+        return Map.of(
+                "messages",
+                List.of(Map.of("role", "user", "content", Map.of("type", "text", "text", "Hi"))),
+                "maxTokens",
+                10);
+    }
+
+    private static Map<String, Object> with(Map<String, Object> map, String key, Object value) {
+        var copy = new java.util.HashMap<>(map);
+        copy.put(key, value);
+        return copy;
+    }
+}

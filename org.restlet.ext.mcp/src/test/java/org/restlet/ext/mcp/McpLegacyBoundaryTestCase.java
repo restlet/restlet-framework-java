@@ -25,7 +25,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Keeps legacy MCP a thin, deletable edge: only {@code internal.legacy} and its seam touch the
  * legacy package, only the legacy package touches the SDK's legacy API, and the legacy package
- * touches nothing MCP 2026-07-28 deprecates or removes.
+ * touches no logging, which MCP 2026-07-28 deprecates. Roots and sampling, deprecated too, are
+ * answered only for a caller declaring them (#1905).
  */
 class McpLegacyBoundaryTestCase {
     private static final Path SOURCES = Path.of("src/main/java/org/restlet/ext/mcp");
@@ -44,12 +45,14 @@ class McpLegacyBoundaryTestCase {
                     "McpModernExchange.java",
                     List.of("io.modelcontextprotocol.server.transport.HeaderAccessor"));
 
-    /** What 2026-07-28 deprecates or removes: logging, sampling and roots. */
+    /**
+     * What 2026-07-28 deprecates and the legacy edge never uses: logging. Sampling and roots are
+     * deprecated too, but answered to a legacy server when the caller declares them (#1905).
+     */
     private static final Pattern DEPRECATED =
             Pattern.compile(
                     "\\b(Logging\\w*|SetLevelRequest|setLoggingLevel|loggingConsumer"
-                            + "|CreateMessage\\w*|sampling|ListRoots\\w*|Root|roots"
-                            + "|METHOD_LOGGING\\w*|METHOD_SAMPLING\\w*|METHOD_ROOTS\\w*)\\b");
+                            + "|METHOD_LOGGING\\w*)\\b");
 
     private static List<Path> sources() throws IOException {
         try (Stream<Path> files = Files.walk(SOURCES)) {

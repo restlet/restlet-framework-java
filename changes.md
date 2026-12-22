@@ -142,6 +142,17 @@ Changes log
           the request when a message is malformed or the handler fails. `setLogLevel()` asks each
           request for a level through `io.modelcontextprotocol/logLevel` in its `_meta`, unless the
           request sets one. Both work over HTTP only (#1896).
+        - `McpClientAdapter.setLegacyCapabilities()` declares client capabilities to a legacy
+          server in `initialize`, none by default: `roots`, `sampling` and `elicitation`, in form
+          or URL mode. The requests such a server sends on the response stream of a call
+          (`roots/list`, `sampling/createMessage`, `elicitation/create`) are answered by
+          `setLegacyRoots()`, `setLegacySampling()`, `setFormElicitation()` and
+          `setUrlElicitation()`, which `start()` requires for each capability declared, with the
+          Reactor context of that call, so one adapter answers concurrent calls each for its own
+          caller; over stdio, where a request belongs to no call, with an empty context. A request
+          for a capability not declared is still refused as not found. New `callTool()`,
+          `readResource()` and `getPrompt()` overloads take the Reactor context of the request, in
+          either era (#1905).
         - `McpClientAdapter.getEventsClient()` (experimental, over HTTP) is the client of the MCP
           Events extension (#1878): `McpEventsClient` reads the extension from `server/discover`,
           lists the event types, polls, streams with `events/stream`, opening it again from the

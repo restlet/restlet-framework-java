@@ -26,11 +26,15 @@ import reactor.core.publisher.Mono;
 /**
  * The SDK's client of a legacy MCP server, on the modern types: requests are converted to the
  * legacy ones and results back, a missing {@code resultType} meaning complete. The handshake
- * declares no capability, so the server may ask for no roots, sampling or elicitation, and the
- * client never sets a logging level.
+ * declares the roots, sampling and elicitation capabilities its caller gives, none by default, and
+ * the client never sets a logging level. The transport answers the requests those capabilities
+ * allow, before they reach the SDK client: its own handlers, which the SDK requires for a declared
+ * capability, are never called.
  */
 public final class McpLegacyClient implements McpLegacyEdge.Client {
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
+
+    private static final String UNREACHED = "The MCP transport answers the server's requests";
 
     private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
     private final McpAsyncClient sdk;
@@ -66,19 +70,30 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                         options.customizer(),
                         options.versions(),
                         options.sessions(),
-                        options.sessionId());
-        return start(transport, transport, options.versions(), options.timeout());
+                        options.sessionId(),
+                        options.answers());
+        return start(
+                transport,
+                transport,
+                options.versions(),
+                options.answers().capabilities(),
+                options.timeout());
     }
 
     /**
      * Starts a client over stdio.
      *
-     * @param transport The transport, offering the revisions accepted.
+     * @param transport The transport, offering the revisions accepted, and answering the requests
+     *     the capabilities declared allow.
+     * @param capabilities The capabilities declared.
      * @param timeout The request timeout.
      * @return The started client.
      */
-    public static McpLegacyClient stdio(StdioMcpClientTransport transport, Duration timeout) {
-        return start(transport, null, transport.protocolVersions(), timeout);
+    public static McpLegacyClient stdio(
+            StdioMcpClientTransport transport,
+            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities capabilities,
+            Duration timeout) {
+        return start(transport, null, transport.protocolVersions(), capabilities, timeout);
     }
 
     /** Initializes the SDK client, closing the transport if that fails. */
@@ -86,13 +101,16 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             McpClientTransport transport,
             RestletMcpClientTransport http,
             List<String> versions,
+            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities capabilities,
             Duration timeout) {
         McpAsyncClient sdk = null;
         try {
             sdk =
-                    McpClient.async(transport)
-                            .requestTimeout(timeout)
-                            .initializationTimeout(timeout)
+                    declare(
+                                    McpClient.async(transport)
+                                            .requestTimeout(timeout)
+                                            .initializationTimeout(timeout),
+                                    capabilities)
                             .build();
             var initialized = sdk.initialize().block(timeout);
             if (initialized == null || !versions.contains(initialized.protocolVersion())) {
@@ -111,6 +129,51 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             }
             throw e;
         }
+    }
+
+    /**
+     * Declares the roots, sampling and elicitation capabilities given, on the legacy types. The SDK
+     * client requires a handler for sampling and elicitation: the transport answers their requests
+     * first, so the one given only fails.
+     */
+    private static McpClient.AsyncSpec declare(
+            McpClient.AsyncSpec spec,
+            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities declared) {
+        var elicitation = declared.elicitation();
+        if (!declared.supportsRoots() && !declared.supportsSampling() && elicitation == null) {
+            return spec;
+        }
+        spec.capabilities(
+                new io.modelcontextprotocol.spec.McpSchema.ClientCapabilities(
+                        null,
+                        declared.supportsRoots()
+                                ? new io.modelcontextprotocol.spec.McpSchema.ClientCapabilities
+                                        .RootCapabilities(null)
+                                : null,
+                        declared.supportsSampling()
+                                ? new io.modelcontextprotocol.spec.McpSchema.ClientCapabilities
+                                        .Sampling()
+                                : null,
+                        elicitation == null
+                                ? null
+                                : new io.modelcontextprotocol.spec.McpSchema.ClientCapabilities
+                                        .Elicitation(
+                                        elicitation.form() == null
+                                                ? null
+                                                : new io.modelcontextprotocol.spec.McpSchema
+                                                        .ClientCapabilities.Elicitation.Form(),
+                                        elicitation.url() == null
+                                                ? null
+                                                : new io.modelcontextprotocol.spec.McpSchema
+                                                        .ClientCapabilities.Elicitation.Url())));
+        if (declared.supportsSampling()) {
+            spec.sampling(request -> Mono.error(new IllegalStateException(UNREACHED)));
+        }
+        if (elicitation != null) {
+            spec.elicitation(request -> Mono.error(new IllegalStateException(UNREACHED)));
+            spec.urlElicitation(request -> Mono.error(new IllegalStateException(UNREACHED)));
+        }
+        return spec;
     }
 
     /** The revision negotiated last: a handshake after an expired session may change it. */

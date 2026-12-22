@@ -40,11 +40,13 @@ import org.restlet.data.Reference;
 import org.restlet.data.ServerSentEvent;
 import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
+import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import org.restlet.ext.mcp.internal.McpMessages;
 import org.restlet.ext.mcp.internal.McpModernHttpTransport;
 import org.restlet.ext.mcp.internal.McpWorkers;
 import org.restlet.representation.EventStreamReader;
 import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
 
 /**
  * The SDK client's transport to a legacy MCP server, on a borrowed, started Restlet HTTP connector.
@@ -55,10 +57,11 @@ import reactor.core.publisher.Mono;
  * sessions on, the session a server opens with {@code initialize} is kept, sent with each request,
  * and deleted when the transport closes; once expired, the SDK client initializes again. A session
  * id the caller owns is sent with each request instead, never replaced and never deleted, and its
- * expiry fails the request. Either way, no listening {@code GET} stream is opened, and requests the
- * server sends on a response stream are answered as not found, with or without a session.
- * Notifications and replies, which open no stream, are sent on workers of their own: they never
- * wait for a call slot that the exchange they follow still holds.
+ * expiry fails the request. Either way, no listening {@code GET} stream is opened. A request the
+ * server sends on a response stream, with or without a session, is answered by the handler of the
+ * capability the client declared, with the Reactor context of the call whose stream carried it, or
+ * else as not found. Notifications and replies, which open no stream, are sent on workers of their
+ * own: they never wait for a call slot that the exchange they follow still holds.
  */
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
@@ -76,6 +79,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private final List<String> versions;
     private final boolean sessions;
     private final String owned;
+    private final McpLegacyAnswers answers;
     private volatile Function<Mono<McpSchema.JSONRPCMessage>, Mono<McpSchema.JSONRPCMessage>>
             incoming;
     private volatile Consumer<Throwable> exceptionHandler = error -> {};
@@ -106,6 +110,44 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             List<String> versions,
             boolean sessions,
             String owned) {
+        this(
+                client,
+                target,
+                maxMessageBytes,
+                maxConcurrentCalls,
+                timeout,
+                customizer,
+                versions,
+                sessions,
+                owned,
+                McpLegacyEdge.Answers.NONE);
+    }
+
+    /**
+     * Creates the transport of a legacy client answering the server's requests.
+     *
+     * @param client The borrowed, started connector, not following redirects.
+     * @param target The endpoint URI.
+     * @param maxMessageBytes The largest message.
+     * @param maxConcurrentCalls The most exchanges at once.
+     * @param timeout The request timeout.
+     * @param customizer Customizes each request.
+     * @param versions The revisions offered, newest first.
+     * @param sessions Whether a session the server opens is kept, sent and finally deleted.
+     * @param owned A session id the caller owns, sent with each request, or null.
+     * @param answers What the client declared, and answers the server's requests with.
+     */
+    public RestletMcpClientTransport(
+            Client client,
+            String target,
+            int maxMessageBytes,
+            int maxConcurrentCalls,
+            Duration timeout,
+            Consumer<Request> customizer,
+            List<String> versions,
+            boolean sessions,
+            String owned,
+            McpLegacyEdge.Answers answers) {
         this.client = Objects.requireNonNull(client, "client");
         Reference reference = new Reference(target);
         if (!"http".equals(reference.getScheme()) && !"https".equals(reference.getScheme())) {
@@ -124,6 +166,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         this.versions = List.copyOf(versions);
         this.sessions = sessions;
         this.owned = owned;
+        this.answers = new McpLegacyAnswers(answers, timeout);
         workers = new McpWorkers(maxConcurrentCalls, timeout);
         replies = new McpWorkers(maxConcurrentCalls, timeout);
     }
@@ -188,17 +231,21 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // A reply to a server request, or a notification such as notifications/initialized, may be
         // sent while the exchange it follows still holds its call slot: it takes a reply slot.
         McpWorkers admission = message instanceof McpSchema.JSONRPCRequest ? workers : replies;
-        return admission.submit(
-                () -> exchange(message, active),
-                () -> {
-                    Request request = active.get();
-                    if (request != null) {
-                        request.abort();
-                    }
-                });
+        // The context of the call: the requests the server sends on its stream are answered with it
+        return Mono.deferContextual(
+                context ->
+                        admission.submit(
+                                () -> exchange(message, active, context),
+                                () -> {
+                                    Request request = active.get();
+                                    if (request != null) {
+                                        request.abort();
+                                    }
+                                }));
     }
 
-    private void exchange(McpSchema.JSONRPCMessage message, AtomicReference<Request> active)
+    private void exchange(
+            McpSchema.JSONRPCMessage message, AtomicReference<Request> active, ContextView context)
             throws IOException {
         if (closed || incoming == null) {
             throw new IOException("MCP transport is not connected");
@@ -264,7 +311,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 accepted(response);
                 return;
             }
-            readResponse(response, ((McpSchema.JSONRPCRequest) message).id(), initializing);
+            readResponse(
+                    response, ((McpSchema.JSONRPCRequest) message).id(), initializing, context);
         } finally {
             if (response != null && response.getEntity() != null) {
                 response.getEntity().release();
@@ -306,7 +354,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         throw new IOException("MCP session " + sent + " expired", expired);
     }
 
-    private void readResponse(Response response, Object id, boolean initializing)
+    private void readResponse(
+            Response response, Object id, boolean initializing, ContextView context)
             throws IOException {
         if (response.getEntity() == null || response.getEntity().getMediaType() == null) {
             throw new IOException("Missing MCP response entity or media type");
@@ -322,18 +371,20 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                         McpSchema.deserializeJsonRpcMessage(
                                 mapper, McpMessages.utf8(McpMessages.read(input, maxMessageBytes))),
                         id,
-                        initializing)) {
+                        initializing,
+                        context)) {
                     throw new IOException("MCP JSON response must contain the correlated response");
                 }
             } else if (MediaType.TEXT_EVENT_STREAM.isCompatible(mediaType)) {
-                readEvents(input, id, initializing);
+                readEvents(input, id, initializing, context);
             } else {
                 throw new IOException("Unsupported MCP response media type: " + mediaType);
             }
         }
     }
 
-    private void readEvents(InputStream input, Object id, boolean initializing) throws IOException {
+    private void readEvents(InputStream input, Object id, boolean initializing, ContextView context)
+            throws IOException {
         Reader decoded =
                 new InputStreamReader(
                         input,
@@ -349,7 +400,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                         && deliver(
                                 McpSchema.deserializeJsonRpcMessage(mapper, event.getData()),
                                 id,
-                                initializing)) {
+                                initializing,
+                                context)) {
                     return;
                 }
             }
@@ -357,28 +409,23 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         }
     }
 
-    private boolean deliver(McpSchema.JSONRPCMessage message, Object id, boolean initializing)
+    private boolean deliver(
+            McpSchema.JSONRPCMessage message, Object id, boolean initializing, ContextView context)
             throws IOException {
         if (message instanceof McpSchema.JSONRPCResponse rpc && !Objects.equals(id, rpc.id())) {
             throw new IOException("MCP response id does not match its HTTP request");
         }
         if (message instanceof McpSchema.JSONRPCRequest request) {
-            // Refused on its own exchange, without holding up the stream: the legacy edge declares
-            // no capability, and answers no sampling, roots or elicitation.
-            sendMessage(
-                            new McpSchema.JSONRPCResponse(
-                                    McpSchema.JSONRPC_VERSION,
-                                    request.id(),
-                                    null,
-                                    new McpSchema.JSONRPCResponse.JSONRPCError(
-                                            McpSchema.ErrorCodes.METHOD_NOT_FOUND,
-                                            "Method not found: " + request.method(),
-                                            null)))
+            // Answered, or refused, on its own exchange, without holding up the stream: by the
+            // handler of a declared capability, with the context of the call this stream answers.
+            answers.answer(request)
+                    .contextWrite(context)
+                    .flatMap(this::sendMessage)
                     .subscribe(
                             null,
                             error ->
                                     LOGGER.log(
-                                            Level.FINE, "MCP server request not refused", error));
+                                            Level.FINE, "MCP server request not answered", error));
             return false;
         }
         if (initializing
