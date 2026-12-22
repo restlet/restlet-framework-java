@@ -947,7 +947,10 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Lists prompts, in either era.
+     * Lists prompts, in either era. Both eras ask the server: one without the {@code prompts}
+     * capability answers with an error, thrown as the legacy SDK's {@code McpError} with a legacy
+     * server and as an {@link io.modelcontextprotocol.modern.McpException} with a {@code
+     * 2026-07-28} server.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of prompts.

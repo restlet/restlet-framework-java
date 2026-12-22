@@ -774,14 +774,19 @@ class McpDualEraClientTestCase {
 
     /** The JSON-RPC method of a request, read without consuming its entity. */
     private static String method(Request request) {
+        Map<String, Object> rpc = rpc(request);
+        return rpc == null ? request.getMethod().getName() : String.valueOf(rpc.get("method"));
+    }
+
+    /** The JSON-RPC message of a request, or null without one, read without consuming it. */
+    private static Map<String, Object> rpc(Request request) {
         try {
             if (!request.isEntityAvailable()) {
-                return request.getMethod().getName();
+                return null;
             }
             String body = request.getEntity().getText();
             request.setEntity(new StringRepresentation(body, MediaType.APPLICATION_JSON));
-            Map<String, Object> rpc = MAPPER.readValue(body, new TypeRef<>() {});
-            return String.valueOf(rpc.get("method"));
+            return MAPPER.readValue(body, new TypeRef<>() {});
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
@@ -1002,7 +1007,7 @@ class McpDualEraClientTestCase {
     /**
      * Without the {@code resources} capability, the legacy client refuses to list resources and
      * resource templates without asking the server; a {@code 2026-07-28} server answers with an
-     * error.
+     * error. Prompts are asked for in both eras, and refused by a server without them.
      */
     @Test
     void listsNoResourcesFromAServerWithoutThem() throws Exception {
@@ -1027,6 +1032,9 @@ class McpDualEraClientTestCase {
         assertThrows(IllegalStateException.class, () -> legacy.listResources(null));
         assertThrows(IllegalStateException.class, () -> legacy.listResourceTemplates(null));
         assertEquals(List.of(), methods);
+        // Prompts have no such check: the server is asked, and refuses.
+        assertThrows(McpError.class, () -> legacy.listPrompts(null));
+        assertEquals(List.of("prompts/list"), methods);
 
         McpClientAdapter modern = new McpClientAdapter(connector, target);
         modern.setRequestTimeout(WAIT);
@@ -1040,24 +1048,20 @@ class McpDualEraClientTestCase {
         assertThrows(
                 io.modelcontextprotocol.modern.McpException.class,
                 () -> modern.listResourceTemplates(null));
-        assertEquals(List.of("resources/list", "resources/templates/list"), methods);
+        assertThrows(
+                io.modelcontextprotocol.modern.McpException.class, () -> modern.listPrompts(null));
+        assertEquals(
+                List.of("resources/list", "resources/templates/list", "prompts/list"), methods);
     }
 
     /** The {@code method:cursor} of a list request carrying a cursor, read without consuming it. */
     private static List<String> cursor(Request request) {
-        try {
-            if (!request.isEntityAvailable()) {
-                return List.of();
-            }
-            String text = request.getEntity().getText();
-            request.setEntity(new StringRepresentation(text, MediaType.APPLICATION_JSON));
-            Map<String, Object> rpc = MAPPER.readValue(text, new TypeRef<>() {});
-            return rpc.get("params") instanceof Map<?, ?> params && params.get("cursor") != null
-                    ? List.of(rpc.get("method") + ":" + params.get("cursor"))
-                    : List.of();
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
+        Map<String, Object> rpc = rpc(request);
+        return rpc != null
+                        && rpc.get("params") instanceof Map<?, ?> params
+                        && params.get("cursor") != null
+                ? List.of(rpc.get("method") + ":" + params.get("cursor"))
+                : List.of();
     }
 
     /** A client set to {@link McpProtocol#VERSION}, keeping legacy sessions, not started. */
