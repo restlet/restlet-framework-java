@@ -378,6 +378,27 @@ class DirectoryTestCase {
     }
 
     /**
+     * A modifiable Directory deletes a file whose base name has a dot, such as "jquery.min.js",
+     * where it found no variant of "jquery.min" and answered 404. Issue #908.
+     */
+    @Test
+    void testDeleteOfAFileWithADottedBaseName() throws IOException {
+        application.getTunnelService().setExtensionsTunnel(false);
+        this.testDir = Files.createTempDirectory("testDeleteOfAFileWithADottedBaseName").toFile();
+        application.setTestDirectory(testDir);
+        application.getDirectory().setModifiable(true);
+        File file = new File(testDir, "jquery.min.js");
+        Files.writeString(file.toPath(), "/* js */");
+
+        Response response =
+                new TestRequest(this.webSiteURL, "jquery.min.js")
+                        .baseRef(this.webSiteURL)
+                        .handle(DELETE);
+        assertEquals(SUCCESS_NO_CONTENT, response.getStatus());
+        assertTrue(!file.exists());
+    }
+
+    /**
      * A Directory that does not negotiate content keeps serving a variant of an incomplete name, as
      * before the fix of issue #908, even with several variants.
      */
