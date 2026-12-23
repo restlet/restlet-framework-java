@@ -172,7 +172,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         this.answers = new McpLegacyAnswers(answers, timeout, maxConcurrentCalls);
         workers = new McpWorkers(maxConcurrentCalls, timeout);
         // Notifications, and the answers and refusals to a server's requests, both bounded by the
-        // call limit (McpLegacyAnswers), and as many answers still sent after their exchange ended
+        // call limit (McpLegacyAnswers), plus as many for replies whose exchange just ended: the
+        // usual case, past which a reply fails fast and the server's own timeout applies
         replies =
                 new McpWorkers(
                         (int) Math.min(Integer.MAX_VALUE, 3L * maxConcurrentCalls + 1), timeout);
@@ -239,8 +240,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // sent while the exchange it follows still holds its call slot: it takes a reply slot.
         McpWorkers admission = message instanceof McpSchema.JSONRPCRequest ? workers : replies;
         // The context of the call: the requests the server sends on its stream are answered with
-        // it.
-        // Its slot is freed before its response is handed over, which may start the next call.
+        // it. Its slot is freed before its response is handed over, which may start the next call.
         return Mono.deferContextual(
                 context ->
                         admission.submit(

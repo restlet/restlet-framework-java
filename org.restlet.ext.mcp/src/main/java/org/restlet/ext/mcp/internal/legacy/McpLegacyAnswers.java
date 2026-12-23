@@ -56,8 +56,9 @@ import reactor.util.context.ContextView;
  * no longer waits. Cancelling a handler interrupts its thread, if it still runs there: a handler
  * that blocks, or whose {@link Mono} goes on elsewhere, must stop on interruption or cancellation,
  * or its work goes on past the place it freed. A reply already being sent then goes on, holding a
- * reply slot of the transport, which has one per answer, per refusal and per reply so outliving its
- * exchange. Closing the client cancels everything.
+ * reply slot of the transport. The transport is sized for the usual case, one slot per answer, per
+ * refusal and per reply whose exchange just ended: a reply finding no slot is dropped, logged at
+ * {@code FINE}, and the server's own timeout applies. Closing the client cancels everything.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());
@@ -85,8 +86,8 @@ final class McpLegacyAnswers {
      * @param answers What the client declared, and the handlers.
      * @param timeout The time limit of a handler.
      * @param maxAnswers The most requests answered at a time, and the most refused at a time: the
-     *     transport needs three times as many reply slots, as many replies outliving their
-     *     exchange.
+     *     transport has three times as many reply slots, for as many replies whose exchange just
+     *     ended too.
      */
     McpLegacyAnswers(McpLegacyEdge.Answers answers, Duration timeout, int maxAnswers) {
         this.answers = Objects.requireNonNull(answers, "answers");
