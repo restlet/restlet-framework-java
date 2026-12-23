@@ -26,7 +26,7 @@ import org.restlet.engine.adapter.HttpRequest;
  * Tests that {@link ServletCall} gives a host domain usable in a URI when the
  * container returns an IPv6 literal without brackets (#959).
  */
-public class ServletCallHostTestCase {
+class ServletCallHostTestCase {
 
     /**
      * Returns a GET request on the given path, with the given "Host" header
@@ -77,7 +77,7 @@ public class ServletCallHostTestCase {
     }
 
     @Test
-    public void bracketsAnUnbracketedIpv6ServerName() {
+    void bracketsAnUnbracketedIpv6ServerName() {
         HttpRequest request = toRestletRequest("[::1]:8080", "::1");
 
         assertEquals("http://[::1]:8080", request.getHostRef().toString());
@@ -89,7 +89,7 @@ public class ServletCallHostTestCase {
     }
 
     @Test
-    public void keepsABracketedIpv6ServerName() {
+    void keepsABracketedIpv6ServerName() {
         HttpRequest request = toRestletRequest("[::1]:8080", "[::1]");
 
         assertEquals("http://[::1]:8080", request.getHostRef().toString());
@@ -98,7 +98,7 @@ public class ServletCallHostTestCase {
     }
 
     @Test
-    public void bracketsAnIpv6ServerNameOnTheDefaultPort() {
+    void bracketsAnIpv6ServerNameOnTheDefaultPort() {
         HttpRequest request = toRestletRequest("[2001:db8::7]",
                 "2001:db8::7");
 
@@ -109,7 +109,7 @@ public class ServletCallHostTestCase {
     }
 
     @Test
-    public void keepsADomainNameOrAnIpv4ServerName() {
+    void keepsADomainNameOrAnIpv4ServerName() {
         assertEquals("http://example.com:8080",
                 toRestletRequest("example.com:8080", "example.com")
                         .getHostRef().toString());
@@ -119,7 +119,7 @@ public class ServletCallHostTestCase {
     }
 
     @Test
-    public void toUriHost() {
+    void toUriHost() {
         assertNull(ServletCall.toUriHost(null));
         assertEquals("", ServletCall.toUriHost(""));
         assertEquals("localhost", ServletCall.toUriHost("localhost"));
@@ -137,7 +137,7 @@ public class ServletCallHostTestCase {
     }
 
     @Test
-    public void keepsTheServerAndClientAddressesUnbracketed() {
+    void keepsTheServerAndClientAddressesUnbracketed() {
         // Addresses are not URI hosts: the other connectors and the virtual
         // hosts use them without brackets
         HttpServletRequest servletRequest = (HttpServletRequest) Proxy

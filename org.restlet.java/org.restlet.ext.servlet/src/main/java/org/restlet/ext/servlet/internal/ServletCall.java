@@ -15,8 +15,8 @@ import java.io.OutputStream;
 import java.security.Principal;
 import java.security.cert.Certificate;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
-import java.util.Iterator;
 import java.util.List;
 import java.util.logging.Level;
 
@@ -40,7 +40,7 @@ import org.restlet.util.Series;
  * @author Jerome Louvel
  * @deprecated Will be removed in next major release.
  */
-@Deprecated
+@Deprecated(since = "2.6.0")
 public class ServletCall extends ServerCall {
 
     /** The HTTP Servlet request to wrap. */
@@ -110,7 +110,7 @@ public class ServletCall extends ServerCall {
             return Arrays.asList(certificateArray);
         }
 
-        return null;
+        return Collections.emptyList();
     }
 
     @Override
@@ -313,8 +313,8 @@ public class ServletCall extends ServerCall {
         Object sessionId = getRequest().getAttribute(
                 "jakarta.servlet.request.ssl_session_id");
 
-        if (sessionId instanceof String) {
-            return (String) sessionId;
+        if (sessionId instanceof String id) {
+            return id;
         }
 
         /*
@@ -324,8 +324,8 @@ public class ServletCall extends ServerCall {
         sessionId = getRequest().getAttribute(
                 "jakarta.servlet.request.ssl_session");
 
-        if (sessionId instanceof String) {
-            return (String) sessionId;
+        if (sessionId instanceof String id) {
+            return id;
         }
 
         return null;
@@ -372,23 +372,10 @@ public class ServletCall extends ServerCall {
         // the Servlet containers are expected to commit their response.
         if (Status.isError(getStatusCode()) && (response.getEntity() == null)) {
             try {
-                // Add the response headers
-                Header header;
-
-                for (Iterator<Header> iter = getResponseHeaders().iterator(); iter
-                        .hasNext();) {
-                    header = iter.next();
-
-                    // We don't need to set the content length, especially
-                    // because it could send the response too early on some
-                    // containers (ex: Tomcat 5.0).
-                    if (!header.getName().equals(
-                            HeaderConstants.HEADER_CONTENT_LENGTH)) {
-                        getResponse().addHeader(header.getName(),
-                                header.getValue());
-                    }
-                }
-
+                // We don't need to set the content length, especially
+                // because it could send the response too early on some
+                // containers (ex: Tomcat 5.0).
+                addResponseHeadersExceptContentLength();
                 getResponse().sendError(getStatusCode(), getReasonPhrase());
             } catch (IOException ioe) {
                 getLogger().log(Level.WARNING,
@@ -401,21 +388,7 @@ public class ServletCall extends ServerCall {
             // Add the response headers after setting the status because
             // otherwise some containers (ex: Tomcat 5.0) immediately send
             // the response if a "Content-Length: 0" header is found.
-            Header header;
-            Header contentLengthHeader = null;
-
-            for (Iterator<Header> iter = getResponseHeaders().iterator(); iter
-                    .hasNext();) {
-                header = iter.next();
-
-                if (header.getName().equals(
-                        HeaderConstants.HEADER_CONTENT_LENGTH)) {
-                    contentLengthHeader = header;
-                } else {
-                    getResponse()
-                            .addHeader(header.getName(), header.getValue());
-                }
-            }
+            Header contentLengthHeader = addResponseHeadersExceptContentLength();
 
             if (contentLengthHeader != null) {
                 getResponse().addHeader(contentLengthHeader.getName(),
@@ -424,6 +397,26 @@ public class ServletCall extends ServerCall {
 
             super.sendResponse(response);
         }
+    }
+
+    /**
+     * Adds the response headers to the Servlet response, except the
+     * "Content-Length" header.
+     * 
+     * @return The "Content-Length" header that was skipped, or null.
+     */
+    private Header addResponseHeadersExceptContentLength() {
+        Header contentLengthHeader = null;
+
+        for (Header header : getResponseHeaders()) {
+            if (header.getName().equals(HeaderConstants.HEADER_CONTENT_LENGTH)) {
+                contentLengthHeader = header;
+            } else {
+                getResponse().addHeader(header.getName(), header.getValue());
+            }
+        }
+
+        return contentLengthHeader;
     }
 
 }
