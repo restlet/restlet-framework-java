@@ -135,8 +135,9 @@ Changes log
           Webhook delivery also works with a store shared by several replicas (#1891, #1892,
           #1893): `McpEventSubscriptionStore.claim()` says whether this process delivers a
           subscription, asked before a pump starts, including on a refresh handled by a replica
-          that doesn't deliver it, and on each recovery pass, which stops the pumps of the
-          subscriptions another replica took over or removed; `updateCursor()` saves the delivery
+          that doesn't deliver it, and on each recovery pass, even when the subscription can't be
+          read (#1927), which stops the pumps of the subscriptions another replica took over or
+          removed; `updateCursor()` saves the delivery
           position alone, so that a refresh stored meanwhile by another replica keeps its expiry
           and secret.
         - `McpClientAdapter.setLogHandler()` receives the log messages (`notifications/message`) a

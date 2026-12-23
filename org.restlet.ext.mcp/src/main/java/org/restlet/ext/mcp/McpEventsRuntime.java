@@ -1440,23 +1440,41 @@ final class McpEventsRuntime {
 
     /**
      * Stops delivering a subscription here when the store no longer has it, or when this process no
-     * longer holds it; keeps it when the store fails to answer.
+     * longer holds it. When the subscription can't be read, the claim still decides, so that a
+     * store which answers claims on its own, such as with a lease timed by this process, can stop a
+     * pump cut off from it; keeps it when the claim fails to answer too.
      */
     private void keep(String id) {
         synchronized (lock(id)) {
             if (!pumps.containsKey(id)) {
                 return;
             }
+            boolean read = false;
             try {
-                if (settings.store().get(id).block(readTimeout) == null
-                        || !Boolean.TRUE.equals(settings.store().claim(id).block(readTimeout))) {
+                if (settings.store().get(id).block(readTimeout) == null) {
                     release(id);
+                    return;
                 }
+                read = true;
             } catch (RuntimeException e) {
                 LOGGER.log(
                         Level.WARNING,
                         e,
-                        () -> "Unable to check the MCP webhook subscription " + id);
+                        () -> "Unable to read the MCP webhook subscription " + id);
+            }
+            try {
+                if (!Boolean.TRUE.equals(settings.store().claim(id).block(readTimeout))) {
+                    release(id);
+                }
+            } catch (RuntimeException e) {
+                boolean wasRead = read;
+                LOGGER.log(
+                        Level.WARNING,
+                        e,
+                        () ->
+                                "Unable to claim the MCP webhook subscription "
+                                        + id
+                                        + (wasRead ? "" : ", kept until the store answers"));
             }
         }
     }
