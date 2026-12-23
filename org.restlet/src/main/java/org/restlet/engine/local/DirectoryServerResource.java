@@ -207,7 +207,15 @@ public class DirectoryServerResource extends ServerResource {
      * #handleEntityResponse(Response)} or {@link #handleNoEntityResponse()} accordingly.
      */
     private void detectTarget() {
-        Response contextResponse = getRepresentation(this.targetUri);
+        Request contextRequest = new Request(Method.GET, this.targetUri);
+        if (isNegotiated()) {
+            // The variants of an incomplete name, such as "test.fr.txt" and "test.es.txt" for
+            // "test.txt", are negotiated by this resource, not chosen by the client connector.
+            contextRequest
+                    .getAttributes()
+                    .put(EntityClientHelper.ATTRIBUTE_CALLER_NEGOTIATES, Boolean.TRUE);
+        }
+        Response contextResponse = dispatchRequest(contextRequest);
         if (contextResponse.getEntity() != null) {
             handleEntityResponse(contextResponse);
         } else {

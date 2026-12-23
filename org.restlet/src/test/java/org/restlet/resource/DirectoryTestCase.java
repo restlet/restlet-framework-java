@@ -316,6 +316,86 @@ class DirectoryTestCase {
     }
 
     /**
+     * Requesting a name with an extension, such as "test.txt", must let the Directory negotiate
+     * between the variants sharing that name ("test.fr.txt" and "test.es.txt"), even when the
+     * default language matches one of them or is not set. Issue #908.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "true,,es",
+        "true,,fr",
+        "true,fr,es",
+        "true,es,fr",
+        "false,,es",
+        "false,,fr",
+        "false,fr,es",
+        "false,es,fr"
+    })
+    void testNegotiationOfAnIncompleteName(
+            boolean extensionsTunnel, String defaultLanguage, String acceptedLanguage)
+            throws IOException {
+        Language previousDefaultLanguage = application.getMetadataService().getDefaultLanguage();
+        try {
+            application.getTunnelService().setExtensionsTunnel(extensionsTunnel);
+            application
+                    .getMetadataService()
+                    .setDefaultLanguage(
+                            (defaultLanguage == null) ? null : Language.valueOf(defaultLanguage));
+            this.testDir = Files.createTempDirectory("testNegotiationOfAnIncompleteName").toFile();
+            application.setTestDirectory(testDir);
+            Files.writeString(new File(testDir, "test.fr.txt").toPath(), "fr");
+            Files.writeString(new File(testDir, "test.es.txt").toPath(), "es");
+
+            Response response =
+                    new TestRequest(this.webSiteURL, "test.txt")
+                            .baseRef(this.webSiteURL)
+                            .accept(Language.valueOf(acceptedLanguage))
+                            .handle(GET);
+            assertEquals(SUCCESS_OK, response.getStatus());
+            assertEquals(acceptedLanguage, response.getEntityAsText());
+
+            // The complete name still targets its file, whatever the preferences.
+            String otherLanguage = "fr".equals(acceptedLanguage) ? "es" : "fr";
+            response =
+                    new TestRequest(this.webSiteURL, "test." + otherLanguage + ".txt")
+                            .baseRef(this.webSiteURL)
+                            .accept(Language.valueOf(acceptedLanguage))
+                            .handle(GET);
+            assertEquals(SUCCESS_OK, response.getStatus());
+            assertEquals(otherLanguage, response.getEntityAsText());
+        } finally {
+            application.getMetadataService().setDefaultLanguage(previousDefaultLanguage);
+        }
+    }
+
+    /**
+     * A Directory that does not negotiate content keeps serving a variant of an incomplete name, as
+     * before the fix of issue #908.
+     */
+    @Test
+    void testIncompleteNameWithoutNegotiation() throws IOException {
+        Language previousDefaultLanguage = application.getMetadataService().getDefaultLanguage();
+        try {
+            application.getTunnelService().setExtensionsTunnel(false);
+            application.getMetadataService().setDefaultLanguage(null);
+            this.testDir =
+                    Files.createTempDirectory("testIncompleteNameWithoutNegotiation").toFile();
+            application.setTestDirectory(testDir);
+            application.getDirectory().setNegotiatingContent(false);
+            Files.writeString(new File(testDir, "test.fr.txt").toPath(), "fr");
+
+            Response response =
+                    new TestRequest(this.webSiteURL, "test.txt")
+                            .baseRef(this.webSiteURL)
+                            .handle(GET);
+            assertEquals(SUCCESS_OK, response.getStatus());
+            assertEquals("fr", response.getEntityAsText());
+        } finally {
+            application.getMetadataService().setDefaultLanguage(previousDefaultLanguage);
+        }
+    }
+
+    /**
      * Internal class used for test purpose
      *
      * @author Thierry Boileau

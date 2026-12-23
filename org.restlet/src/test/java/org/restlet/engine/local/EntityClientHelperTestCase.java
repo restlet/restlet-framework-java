@@ -9,14 +9,26 @@
 package org.restlet.engine.local;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.data.LocalReference;
+import org.restlet.data.Method;
+import org.restlet.data.Status;
+import org.restlet.service.MetadataService;
 
 /**
- * Unit tests for {@link EntityClientHelper#getReencodedVariantEntityName}.
+ * Unit tests for {@link EntityClientHelper}.
  *
  * @author Thierry Boileau
  */
@@ -91,5 +103,81 @@ class EntityClientHelperTestCase {
     @Test
     void testDecodedVariantIsPrefixOfEncoded() {
         assertEquals("filename", helper.getReencodedVariantEntityName("filename.txt", "filename"));
+    }
+
+    /**
+     * Sends a GET request for the given file to a file client whose default language is not set.
+     *
+     * @param file The requested file.
+     * @param callerNegotiates The value of the {@link
+     *     EntityClientHelper#ATTRIBUTE_CALLER_NEGOTIATES} attribute, or null to leave it unset.
+     * @return The response.
+     */
+    private static Response get(Path file, Boolean callerNegotiates) {
+        MetadataService metadataService = new MetadataService();
+        metadataService.setDefaultLanguage(null);
+        FileClientHelper fileClient =
+                new FileClientHelper(null) {
+                    @Override
+                    public MetadataService getMetadataService() {
+                        return metadataService;
+                    }
+                };
+
+        Request request =
+                new Request(Method.GET, LocalReference.createFileReference(file.toFile()));
+        if (callerNegotiates != null) {
+            request.getAttributes()
+                    .put(EntityClientHelper.ATTRIBUTE_CALLER_NEGOTIATES, callerNegotiates);
+        }
+        Response response = new Response(request);
+        fileClient.handle(request, response);
+        return response;
+    }
+
+    /** Without the attribute, an incomplete name is answered with one of its variants. */
+    @ParameterizedTest
+    @CsvSource(
+            value = {"null", "false"},
+            nullValues = "null")
+    void testIncompleteNameAnsweredWithAVariant(Boolean callerNegotiates, @TempDir Path directory)
+            throws IOException {
+        Files.writeString(directory.resolve("test.fr.txt"), "fr");
+        Files.writeString(directory.resolve("test.es.txt"), "es");
+
+        Response response = get(directory.resolve("test.txt"), callerNegotiates);
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertTrue(Set.of("fr", "es").contains(response.getEntityAsText()));
+    }
+
+    /**
+     * With the attribute, an incomplete name with several variants is not found, so that the caller
+     * negotiates. Issue #908.
+     */
+    @Test
+    void testIncompleteNameWithSeveralVariantsLeftToTheCaller(@TempDir Path directory)
+            throws IOException {
+        Files.writeString(directory.resolve("test.fr.txt"), "fr");
+        Files.writeString(directory.resolve("test.es.txt"), "es");
+        Files.writeString(directory.resolve("test.fr.html"), "<p>fr</p>");
+
+        assertEquals(
+                Status.CLIENT_ERROR_NOT_FOUND,
+                get(directory.resolve("test.txt"), true).getStatus());
+        assertEquals(
+                Status.CLIENT_ERROR_NOT_FOUND, get(directory.resolve("test.fr"), true).getStatus());
+
+        // A name matching a single variant keeps the former lookup.
+        Response response = get(directory.resolve("test.html"), true);
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals("<p>fr</p>", response.getEntityAsText());
+
+        // A complete name is answered with its file.
+        response = get(directory.resolve("test.fr.txt"), true);
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals("fr", response.getEntityAsText());
+
+        // A directory is still listed.
+        assertEquals(Status.SUCCESS_OK, get(directory, true).getStatus());
     }
 }
