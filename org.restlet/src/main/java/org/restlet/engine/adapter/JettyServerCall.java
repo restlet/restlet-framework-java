@@ -34,6 +34,57 @@ import org.restlet.util.Series;
  */
 public class JettyServerCall extends ServerCall {
 
+    /**
+     * Response entity stream that can be flushed and closed again once closed. Closing the stream
+     * returned by Jetty 12 writes the last chunk of the response, after which Jetty fails any flush
+     * or close with an {@link IOException}, unlike the servlet streams of the previous Jetty
+     * versions. A representation may close the stream it writes to, before {@link ServerCall}
+     * flushes and closes it in turn, so these calls are ignored once the stream is closed. Writing
+     * after the close still fails.
+     */
+    private static final class ResponseEntityStream extends OutputStream {
+
+        /** The wrapped Jetty output stream. */
+        private final OutputStream wrapped;
+
+        /** Indicates if the stream was closed. */
+        private volatile boolean closed;
+
+        /**
+         * Constructor.
+         *
+         * @param wrapped The wrapped Jetty output stream.
+         */
+        private ResponseEntityStream(OutputStream wrapped) {
+            this.wrapped = wrapped;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!this.closed) {
+                this.closed = true;
+                this.wrapped.close();
+            }
+        }
+
+        @Override
+        public void flush() throws IOException {
+            if (!this.closed) {
+                this.wrapped.flush();
+            }
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            this.wrapped.write(b, off, len);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            this.wrapped.write(b);
+        }
+    }
+
     /** The wrapped Jetty HTTP request. */
     private final Request request;
 
@@ -208,7 +259,8 @@ public class JettyServerCall extends ServerCall {
 
     @Override
     public OutputStream getResponseEntityStream() {
-        return Response.asBufferedOutputStream(getRequest(), getResponse());
+        return new ResponseEntityStream(
+                Response.asBufferedOutputStream(getRequest(), getResponse()));
     }
 
     @Override
