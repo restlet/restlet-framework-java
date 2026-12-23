@@ -106,8 +106,8 @@ import reactor.util.context.ContextView;
  * <p>{@link #getNegotiatedVersion()} tells the revision in use. {@link #listTools(String)}, {@link
  * #listResources(String)}, {@link #listResourceTemplates(String)}, {@link #listPrompts(String)},
  * {@link #callTool(String, Map)}, {@link #readResource(String)} and {@link #getPrompt(String, Map)}
- * work in both eras, on the modern types; the overloads of the last three taking a Reactor context
- * make the request with it, which the handlers of the request then get.
+ * work in both eras, on the modern types; their overloads taking a Reactor context make the request
+ * with it, which the handlers of the request then get.
  */
 public final class McpClientAdapter implements AutoCloseable {
     /** The default number of {@code input_required} rounds answered for one request. */
@@ -1040,11 +1040,31 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The page of tools.
      */
     public McpSchema.ListToolsResult listTools(String cursor) {
+        return listTools(cursor, Context.empty());
+    }
+
+    /**
+     * Lists tools, in either era, with a Reactor context. With a {@link McpProtocol#MODERN_VERSION}
+     * server, over HTTP the call customizer and the log handler get it. With a legacy server, only
+     * the handlers answering the requests the server sends during the listing get it, over HTTP
+     * only (see {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)}).
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @param context The context of the request.
+     * @return The page of tools.
+     * @see #setLegacyCapabilities(McpSchema.ClientCapabilities)
+     */
+    public McpSchema.ListToolsResult listTools(String cursor, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current != null) {
-            return current.tools().cursor(cursor).list().block(requestTimeout);
+            return current.tools()
+                    .cursor(cursor)
+                    .list()
+                    .contextWrite(context)
+                    .block(requestTimeout);
         }
-        return legacy().listTools(cursor).block(requestTimeout);
+        return legacy().listTools(cursor).contextWrite(context).block(requestTimeout);
     }
 
     /**
@@ -1057,11 +1077,31 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The page of resources.
      */
     public McpSchema.ListResourcesResult listResources(String cursor) {
+        return listResources(cursor, Context.empty());
+    }
+
+    /**
+     * Lists resources, in either era, with a Reactor context. With a {@link
+     * McpProtocol#MODERN_VERSION} server, over HTTP the call customizer and the log handler get it.
+     * With a legacy server, only the handlers answering the requests the server sends during the
+     * listing get it, over HTTP only (see {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)}).
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @param context The context of the request.
+     * @return The page of resources.
+     */
+    public McpSchema.ListResourcesResult listResources(String cursor, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current != null) {
-            return current.resources().cursor(cursor).list().block(requestTimeout);
+            return current.resources()
+                    .cursor(cursor)
+                    .list()
+                    .contextWrite(context)
+                    .block(requestTimeout);
         }
-        return legacy().listResources(cursor).block(requestTimeout);
+        return legacy().listResources(cursor).contextWrite(context).block(requestTimeout);
     }
 
     /**
@@ -1074,11 +1114,32 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The page of resource templates.
      */
     public McpSchema.ListResourceTemplatesResult listResourceTemplates(String cursor) {
+        return listResourceTemplates(cursor, Context.empty());
+    }
+
+    /**
+     * Lists resource templates, in either era, with a Reactor context. With a {@link
+     * McpProtocol#MODERN_VERSION} server, over HTTP the call customizer and the log handler get it.
+     * With a legacy server, only the handlers answering the requests the server sends during the
+     * listing get it, over HTTP only (see {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)}).
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @param context The context of the request.
+     * @return The page of resource templates.
+     */
+    public McpSchema.ListResourceTemplatesResult listResourceTemplates(
+            String cursor, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current != null) {
-            return current.resourceTemplates().cursor(cursor).list().block(requestTimeout);
+            return current.resourceTemplates()
+                    .cursor(cursor)
+                    .list()
+                    .contextWrite(context)
+                    .block(requestTimeout);
         }
-        return legacy().listResourceTemplates(cursor).block(requestTimeout);
+        return legacy().listResourceTemplates(cursor).contextWrite(context).block(requestTimeout);
     }
 
     /**
@@ -1091,11 +1152,31 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The page of prompts.
      */
     public McpSchema.ListPromptsResult listPrompts(String cursor) {
+        return listPrompts(cursor, Context.empty());
+    }
+
+    /**
+     * Lists prompts, in either era, with a Reactor context. With a {@link
+     * McpProtocol#MODERN_VERSION} server, over HTTP the call customizer and the log handler get it.
+     * With a legacy server, only the handlers answering the requests the server sends during the
+     * listing get it, over HTTP only (see {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)}).
+     *
+     * @param cursor The cursor of the page, or null for the first.
+     * @param context The context of the request.
+     * @return The page of prompts.
+     */
+    public McpSchema.ListPromptsResult listPrompts(String cursor, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current != null) {
-            return current.prompts().cursor(cursor).list().block(requestTimeout);
+            return current.prompts()
+                    .cursor(cursor)
+                    .list()
+                    .contextWrite(context)
+                    .block(requestTimeout);
         }
-        return legacy().listPrompts(cursor).block(requestTimeout);
+        return legacy().listPrompts(cursor).contextWrite(context).block(requestTimeout);
     }
 
     /**

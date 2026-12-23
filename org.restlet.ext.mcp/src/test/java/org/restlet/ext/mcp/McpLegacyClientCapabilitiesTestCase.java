@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.modelcontextprotocol.json.TypeRef;
 import io.modelcontextprotocol.server.McpAsyncServer;
 import io.modelcontextprotocol.server.McpAsyncServerExchange;
 import io.modelcontextprotocol.server.McpServer;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
@@ -78,7 +80,12 @@ class McpLegacyClientCapabilitiesTestCase {
         McpAsyncServer sdk =
                 McpServer.async(host)
                         .serverInfo("legacy", "1")
-                        .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
+                        .capabilities(
+                                McpSchema.ServerCapabilities.builder()
+                                        .tools(true)
+                                        .resources(false, false)
+                                        .prompts(false)
+                                        .build())
                         .requestTimeout(WAIT)
                         .tools(
                                 tool("roots", (exchange, request) -> roots(exchange)),
@@ -152,6 +159,54 @@ class McpLegacyClientCapabilitiesTestCase {
         assertEquals("accept", text(client.callTool("visit", Map.of(), alice)));
         assertEquals("decline", text(client.callTool("visit", Map.of())));
         assertEquals("file:///nobody", text(client.callTool("roots", Map.of())));
+    }
+
+    /**
+     * What the server asks on the response stream of a listing is answered with the context of that
+     * listing, or an empty one without (#1925).
+     */
+    @Test
+    @SuppressWarnings("deprecation") // Roots are deprecated, still served to legacy clients.
+    void answersWhatTheServerAsksDuringAListingWithItsContext() {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        for (String method :
+                List.of(
+                        McpSchema.METHOD_TOOLS_LIST,
+                        McpSchema.METHOD_RESOURCES_LIST,
+                        McpSchema.METHOD_RESOURCES_TEMPLATES_LIST,
+                        McpSchema.METHOD_PROMPT_LIST)) {
+            host.before.put(
+                    method,
+                    stream ->
+                            stream.sendRequest(
+                                            McpSchema.METHOD_ROOTS_LIST,
+                                            null,
+                                            new TypeRef<McpSchema.ListRootsResult>() {})
+                                    .doOnNext(
+                                            result ->
+                                                    asked.add(
+                                                            method
+                                                                    + " "
+                                                                    + result.roots()
+                                                                            .getFirst()
+                                                                            .uri())));
+        }
+        McpClientAdapter client = client(McpLegacyClientCapabilitiesTestCase::answering);
+
+        assertEquals(5, client.listTools(null, caller("alice")).tools().size());
+        client.listResources(null, caller("bob"));
+        client.listResourceTemplates(null, caller("carol"));
+        client.listPrompts(null, caller("dave"));
+        client.listTools(null);
+
+        assertEquals(
+                List.of(
+                        "tools/list file:///alice",
+                        "resources/list file:///bob",
+                        "resources/templates/list file:///carol",
+                        "prompts/list file:///dave",
+                        "tools/list file:///nobody"),
+                asked);
     }
 
     /** One adapter serves concurrent calls: each request is answered for its own caller. */
@@ -369,6 +424,10 @@ class McpLegacyClientCapabilitiesTestCase {
                                         Map.of(),
                                         reactor.util.context.Context.of(CALLER, caller))),
                 runnable -> Thread.ofVirtual().start(runnable));
+    }
+
+    private static reactor.util.context.Context caller(String name) {
+        return reactor.util.context.Context.of(CALLER, name);
     }
 
     private static String caller(reactor.util.context.ContextView context) {

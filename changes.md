@@ -156,6 +156,11 @@ Changes log
           for a capability not declared is still refused as not found. New `callTool()`,
           `readResource()` and `getPrompt()` overloads take the Reactor context of the request, in
           either era (#1905).
+        - `McpClientAdapter.listTools()`, `listResources()`, `listResourceTemplates()` and
+          `listPrompts()` have overloads taking the Reactor context of the request, in either era,
+          like `callTool()`: with a 2026-07-28 server, the call customizer and the log handler get
+          it over HTTP; with a legacy server, the handlers answering what the server asks during
+          the listing do, over HTTP only (#1925).
         - `McpClientAdapter.getEventsClient()` (experimental, over HTTP) is the client of the MCP
           Events extension (#1878): `McpEventsClient` reads the extension from `server/discover`,
           lists the event types, polls, streams with `events/stream`, opening it again from the

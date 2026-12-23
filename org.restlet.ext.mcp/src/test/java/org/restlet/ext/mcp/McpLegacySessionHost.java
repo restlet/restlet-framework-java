@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -78,6 +79,15 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
 
     /** The revision each {@code initialize} is answered with instead of the SDK's, or null. */
     volatile String negotiate;
+
+    /**
+     * What the response stream of a request sends before the request is handled, by method, such as
+     * a request to the client during a listing, which the SDK's own list handlers never send.
+     */
+    final Map<
+                    String,
+                    Function<McpStreamableServerSession.McpStreamableServerSessionStream, Mono<?>>>
+            before = new ConcurrentHashMap<>();
 
     McpLegacySessionHost(Duration heartbeat, Duration timeout) {
         this.heartbeat = heartbeat;
@@ -203,12 +213,15 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                             : rpc.method();
             var kinds = new CopyOnWriteArrayList<String>();
             replies.put(tool, kinds);
+            var first = before.get(rpc.method());
             response.setEntity(
                     new EventStreamRepresentation(
-                            sink ->
-                                    session.responseStream(new SseTransport(sink, kinds))
-                                            .handle(rpc)
-                                            .block(timeout)));
+                            sink -> {
+                                var stream = session.responseStream(new SseTransport(sink, kinds));
+                                (first == null ? Mono.empty() : first.apply(stream))
+                                        .then(Mono.defer(() -> stream.handle(rpc)))
+                                        .block(timeout);
+                            }));
         }
     }
 
