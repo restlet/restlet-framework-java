@@ -440,6 +440,57 @@ class McpEventsWebhookTestCase {
     }
 
     /**
+     * A replica that can't read a subscription still asks the store whether it holds it, and stops
+     * its pump when the store says no (#1927).
+     */
+    @Test
+    void aReplicaThatCantReadTheStoreStopsWhenItsClaimIsRefused() throws Exception {
+        String url = startReceiver();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        Replica store = new Replica(McpEventSubscriptionStore.inMemory(), leases, "a");
+        McpServerAdapter adapter = replica(url, store, null);
+        String id = (String) McpEventsTestCase.result(subscribe(adapter, url, SECRET)).get("id");
+        next(); // the challenge
+
+        store.failGet = true;
+        leases.put(id, "b");
+        adapter.getEvents().runtime().recover();
+        assertFalse(adapter.getEvents().runtime().delivers(id));
+    }
+
+    /** A replica that can't read a subscription but still holds it keeps delivering it (#1927). */
+    @Test
+    void aReplicaThatCantReadTheStoreKeepsDeliveringWhileItsClaimHolds() throws Exception {
+        String url = startReceiver();
+        Replica store =
+                new Replica(McpEventSubscriptionStore.inMemory(), new ConcurrentHashMap<>(), "a");
+        McpServerAdapter adapter = replica(url, store, null);
+        String id = (String) McpEventsTestCase.result(subscribe(adapter, url, SECRET)).get("id");
+        next(); // the challenge
+
+        store.failGet = true;
+        adapter.getEvents().runtime().recover();
+        assertTrue(adapter.getEvents().runtime().delivers(id));
+    }
+
+    /** A replica keeps delivering when the store answers neither the read nor the claim (#1927). */
+    @Test
+    void aReplicaKeepsDeliveringWhenTheStoreAnswersNothing() throws Exception {
+        String url = startReceiver();
+        Map<String, String> leases = new ConcurrentHashMap<>();
+        Replica store = new Replica(McpEventSubscriptionStore.inMemory(), leases, "a");
+        McpServerAdapter adapter = replica(url, store, null);
+        String id = (String) McpEventsTestCase.result(subscribe(adapter, url, SECRET)).get("id");
+        next(); // the challenge
+
+        store.failGet = true;
+        store.failClaim = true;
+        leases.put(id, "b");
+        adapter.getEvents().runtime().recover();
+        assertTrue(adapter.getEvents().runtime().delivers(id));
+    }
+
+    /**
      * A subscribe on a replica the store doesn't let deliver stores the subscription and starts no
      * pump there; the replica that claims it on its recovery pass delivers it.
      */
@@ -580,6 +631,8 @@ class McpEventsWebhookTestCase {
         private volatile Thread racer;
         private volatile Runnable race;
         private volatile boolean refuse;
+        private volatile boolean failGet;
+        private volatile boolean failClaim;
 
         Replica(McpEventSubscriptionStore shared, Map<String, String> leases, String name) {
             this.shared = shared;
@@ -602,6 +655,9 @@ class McpEventsWebhookTestCase {
 
         @Override
         public Mono<McpEventSubscription> get(String id) {
+            if (failGet) {
+                return Mono.error(new IllegalStateException("store unreachable"));
+            }
             return shared.get(id).doOnNext(_ -> raced());
         }
 
@@ -631,6 +687,9 @@ class McpEventsWebhookTestCase {
 
         @Override
         public Mono<Boolean> claim(String id) {
+            if (failClaim) {
+                return Mono.error(new IllegalStateException("store unreachable"));
+            }
             return Mono.fromSupplier(
                     () -> !refuse && name.equals(leases.computeIfAbsent(id, _ -> name)));
         }

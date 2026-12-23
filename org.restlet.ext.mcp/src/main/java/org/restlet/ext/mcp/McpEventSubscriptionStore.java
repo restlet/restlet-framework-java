@@ -73,15 +73,16 @@ public interface McpEventSubscriptionStore {
     /**
      * Whether this process should deliver a subscription. It is asked before a webhook pump starts,
      * on a subscribe, a refresh or a recovery pass, and on each recovery pass (every minute) for
-     * the subscriptions delivered here, whose pump stops on false: messages already sent go on with
-     * their retries, and the replica that claims the subscription next resumes from its saved
-     * cursor. A store shared by several replicas takes or renews a delivery lease here, so that one
-     * replica delivers each subscription, and should answer false once it can't be sure it still
-     * holds the lease, such as after losing its backend for longer than the lease. An empty answer
-     * counts as false; an error keeps a running pump and starts none. A new subscription is claimed
-     * before it is stored; when that claim says no, the replica that claims it next delivers from
-     * its stored cursor, without the {@code maxAgeMs} floor of the subscribe request and possibly
-     * telling a gap the subscribe response already told.
+     * the subscriptions delivered here, even when {@link #get(String)} fails for them, whose pump
+     * stops on false: messages already sent go on with their retries, and the replica that claims
+     * the subscription next resumes from its saved cursor. A store shared by several replicas takes
+     * or renews a delivery lease here, so that one replica delivers each subscription, and should
+     * answer false once it can't be sure it still holds the lease, such as after losing its backend
+     * for longer than the lease. An empty answer counts as false; an error keeps a running pump and
+     * starts none. A new subscription is claimed before it is stored; when that claim says no, the
+     * replica that claims it next delivers from its stored cursor, without the {@code maxAgeMs}
+     * floor of the subscribe request and possibly telling a gap the subscribe response already
+     * told.
      *
      * @param id The identifier.
      * @return True by default.
