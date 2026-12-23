@@ -129,26 +129,29 @@ public interface McpLegacyEdge {
      * What a legacy client declares in {@code initialize}, and what answers the matching requests a
      * server sends: {@code roots/list}, {@code sampling/createMessage} and {@code
      * elicitation/create}, in form or URL mode. A request for a capability not declared, or without
-     * its handler, is refused as not found. Over HTTP, a handler's {@link Mono} is subscribed with
-     * the Reactor context of the call whose response stream carried the request; over stdio, where
-     * a request belongs to no call, with an empty one.
+     * its handler, is refused. Over HTTP, a handler's {@link Mono} is subscribed with the Reactor
+     * context of the call whose response stream carried the request; over stdio, where a request
+     * belongs to no call, with an empty one. A {@code ping} gets an empty result.
      *
      * @param capabilities The capabilities declared: roots, sampling and elicitation only.
      * @param roots Answers {@code roots/list}, or null.
      * @param sampling Answers {@code sampling/createMessage}, or null.
      * @param form Answers a form {@code elicitation/create}, or null.
      * @param url Answers a URL {@code elicitation/create}, or null.
+     * @param completed Gets the {@code elicitationId} of each {@code
+     *     notifications/elicitation/complete}, once URL elicitation is declared, or null.
      */
     record Answers(
             McpSchema.ClientCapabilities capabilities,
             Supplier<Mono<McpSchema.ListRootsResult>> roots,
             Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>> sampling,
             McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> form,
-            McpAsyncElicitationHandler<McpSchema.ElicitUrlRequest> url) {
+            McpAsyncElicitationHandler<McpSchema.ElicitUrlRequest> url,
+            Consumer<String> completed) {
 
-        /** Declares nothing, and refuses every request. */
+        /** Declares nothing, and refuses every request but {@code ping}. */
         public static final Answers NONE =
-                new Answers(McpSchema.ClientCapabilities.NONE, null, null, null, null);
+                new Answers(McpSchema.ClientCapabilities.NONE, null, null, null, null, null);
     }
 
     /**
@@ -248,7 +251,7 @@ public interface McpLegacyEdge {
                         maxConcurrentCalls,
                         timeout,
                         answers),
-                answers.capabilities(),
+                answers,
                 timeout);
     }
 }

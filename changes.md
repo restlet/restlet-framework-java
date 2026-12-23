@@ -31,6 +31,16 @@ Changes log
           the MCP client failed the `initialize` handshake it starts again at once, logging an
           error, and initialized again only on the next call: the request that hit the expiry now
           frees its slot first (#1924).
+        - The MCP client now answers a legacy server's `ping` with an empty result, where it
+          refused it as not found, as the 2025-11-25 revision requires. It keeps the
+          `elicitationId` of a legacy server's URL elicitation, which it dropped: the handler finds
+          it in the request's `_meta` under `McpClientAdapter.LEGACY_ELICITATION_ID`, and the new
+          `setLegacyElicitationComplete` gets the id of each `notifications/elicitation/complete`;
+          a URL elicitation without one is refused with invalid params. A legacy sampling request
+          offering `tools` or a `toolChoice`, whose tools it dropped, is now refused with invalid
+          params, as the client declares no `sampling.tools`. Once elicitation is declared, an
+          elicitation of a mode not declared is refused with invalid params too, where it was
+          refused as not found (#1926).
         - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
           was still arriving when the server closed the connection, such as an error answered
           without reading a chunked body: the client got a connection reset instead of the

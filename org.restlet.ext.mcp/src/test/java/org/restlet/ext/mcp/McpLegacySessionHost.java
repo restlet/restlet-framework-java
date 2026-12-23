@@ -90,6 +90,21 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                     Function<McpStreamableServerSession.McpStreamableServerSessionStream, Mono<?>>>
             before = new ConcurrentHashMap<>();
 
+    /**
+     * Params added to each {@code sampling/createMessage} sent, such as {@code tools}, which the
+     * SDK's legacy request can't hold, or null.
+     */
+    volatile Map<String, Object> samplingExtras;
+
+    /**
+     * Whether a call's stream that carried a URL elicitation sends {@code
+     * notifications/elicitation/complete} with its id before the call's response.
+     */
+    volatile boolean completeElicitations;
+
+    /** The {@code params} of that notification instead of the elicitation's id, if set. */
+    volatile Map<String, Object> completion;
+
     McpLegacySessionHost(Duration heartbeat, Duration timeout) {
         this.heartbeat = heartbeat;
         this.timeout = timeout;
@@ -218,7 +233,8 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
             response.setEntity(
                     new EventStreamRepresentation(
                             sink -> {
-                                var stream = session.responseStream(new SseTransport(sink, kinds));
+                                var stream =
+                                        session.responseStream(new SseTransport(this, sink, kinds));
                                 (first == null
                                                 ? Mono.empty()
                                                 : Mono.defer(() -> first.apply(stream))
@@ -237,7 +253,7 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
         response.setEntity(
                 new EventStreamRepresentation(
                         sink -> {
-                            var transport = new SseTransport(sink, null);
+                            var transport = new SseTransport(this, sink, null);
                             request.getDisconnectSignal().thenAccept(cause -> transport.close());
                             McpStreamableServerSession.McpStreamableServerSessionStream stream =
                                     session.listeningStream(transport);
@@ -294,11 +310,16 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
 
     /** An SDK stream's transport: each message is one SSE event on the Restlet event sink. */
     private static final class SseTransport implements McpStreamableServerTransport {
+        private final McpLegacySessionHost host;
         private final EventSink sink;
         private final List<String> kinds;
         private final CountDownLatch closed = new CountDownLatch(1);
 
-        private SseTransport(EventSink sink, List<String> kinds) {
+        /** The id of the URL elicitation this stream carried, or null. */
+        private volatile String elicited;
+
+        private SseTransport(McpLegacySessionHost host, EventSink sink, List<String> kinds) {
+            this.host = host;
             this.sink = sink;
             this.kinds = kinds;
         }
@@ -315,17 +336,21 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                         if (closed.getCount() == 0) {
                             return;
                         }
-                        // Recorded first: once the client has the event, its trace entry exists.
-                        if (kinds != null) {
-                            kinds.add(kind(message));
-                        }
                         try {
-                            sink.send(
-                                    ServerSentEvent.builder()
-                                            .id(messageId)
-                                            .event("message")
-                                            .data(MAPPER.writeValueAsString(writable(message)))
-                                            .build());
+                            String id = elicited;
+                            if (message instanceof McpSchema.JSONRPCResponse
+                                    && id != null
+                                    && host.completeElicitations) {
+                                send(
+                                        new McpSchema.JSONRPCNotification(
+                                                McpSchema.JSONRPC_VERSION,
+                                                McpSchema.METHOD_NOTIFICATION_ELICITATION_COMPLETE,
+                                                host.completion != null
+                                                        ? host.completion
+                                                        : Map.of("elicitationId", id)),
+                                        null);
+                            }
+                            send(message, messageId);
                         } catch (IOException e) {
                             close();
                             throw new McpTransportException("SSE write failed", e);
@@ -333,13 +358,35 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                     });
         }
 
+        private void send(McpSchema.JSONRPCMessage message, String messageId) throws IOException {
+            // Recorded first: once the client has the event, its trace entry exists.
+            if (kinds != null) {
+                kinds.add(kind(message));
+            }
+            sink.send(
+                    ServerSentEvent.builder()
+                            .id(messageId)
+                            .event("message")
+                            .data(MAPPER.writeValueAsString(writable(message)))
+                            .build());
+        }
+
         /**
          * The message, with an elicitation request's params as a map: the SDK's Jackson 3 mapper
-         * fails on the {@code mode} type id of {@code ElicitRequest} when it writes one.
+         * fails on the {@code mode} type id of {@code ElicitRequest} when it writes one. A sampling
+         * request gets the host's extra params, if any.
          */
-        private static Object writable(McpSchema.JSONRPCMessage message) {
+        private Object writable(McpSchema.JSONRPCMessage message) {
             if (!(message instanceof McpSchema.JSONRPCRequest rpc)) {
                 return message;
+            }
+            Map<String, Object> extras = host.samplingExtras;
+            if (rpc.params() instanceof McpSchema.CreateMessageRequest && extras != null) {
+                Map<String, Object> sampling =
+                        new LinkedHashMap<>(MAPPER.convertValue(rpc.params(), new TypeRef<>() {}));
+                sampling.putAll(extras);
+                return new McpSchema.JSONRPCRequest(
+                        rpc.jsonrpc(), rpc.method(), rpc.id(), sampling);
             }
             Map<String, Object> params = new LinkedHashMap<>();
             if (rpc.params() instanceof McpSchema.ElicitFormRequest form) {
@@ -351,6 +398,7 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                 params.put("message", url.message());
                 params.put("url", url.url());
                 params.put("elicitationId", url.elicitationId());
+                elicited = url.elicitationId();
             } else {
                 return message;
             }

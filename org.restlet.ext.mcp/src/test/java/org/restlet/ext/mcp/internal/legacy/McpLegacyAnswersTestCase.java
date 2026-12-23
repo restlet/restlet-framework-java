@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.restlet.ext.mcp.McpClientAdapter;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -44,7 +45,10 @@ class McpLegacyAnswersTestCase {
                             null, null),
                     null);
 
-    /** Nothing declared: every request is refused as not found, handlers or not. */
+    /**
+     * Nothing declared: every request is refused as not found, handlers or not, but a {@code ping},
+     * which gets an empty result (#1926).
+     */
     @Test
     void refusesEverythingByDefault() {
         var answers = new McpLegacyAnswers(McpLegacyEdge.Answers.NONE, WAIT, 4);
@@ -54,14 +58,20 @@ class McpLegacyAnswersTestCase {
                         McpSchema.METHOD_ROOTS_LIST,
                         McpSchema.METHOD_SAMPLING_CREATE_MESSAGE,
                         McpSchema.METHOD_ELICITATION_CREATE,
-                        McpSchema.METHOD_PING)) {
+                        "tools/list")) {
             assertEquals(McpSchema.ErrorCodes.METHOD_NOT_FOUND, code(answers, method, Map.of()));
         }
+        McpSchema.JSONRPCResponse pong =
+                answers.answer(request(McpSchema.METHOD_PING, null)).block(WAIT);
+        assertEquals("s1", pong.id());
+        assertNull(pong.error());
+        assertEquals(Map.of(), pong.result());
     }
 
     /**
      * {@code elicitation: {}} means form mode only: a form request, with or without a mode, is
-     * answered with the context given, a URL one or an unknown mode refused.
+     * answered with the context given, a URL one or an unknown mode refused with invalid params, as
+     * the revision {@code 2025-11-25} requires (#1926).
      */
     @Test
     void answersTheDeclaredModeOnly() {
@@ -92,13 +102,13 @@ class McpLegacyAnswersTestCase {
                     response.result());
         }
         assertEquals(
-                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                McpSchema.ErrorCodes.INVALID_PARAMS,
                 code(
                         answers,
                         McpSchema.METHOD_ELICITATION_CREATE,
                         Map.of("mode", "url", "message", "Go", "url", "https://example.com")));
         assertEquals(
-                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                McpSchema.ErrorCodes.INVALID_PARAMS,
                 code(answers, McpSchema.METHOD_ELICITATION_CREATE, with(form, "mode", "other")));
     }
 
@@ -141,7 +151,7 @@ class McpLegacyAnswersTestCase {
             var answers =
                     new McpLegacyAnswers(
                             new McpLegacyEdge.Answers(
-                                    FORM_ONLY, null, request -> outcome, null, null),
+                                    FORM_ONLY, null, request -> outcome, null, null, null),
                             Duration.ofMillis(200),
                             4);
             McpSchema.JSONRPCResponse response =
@@ -173,6 +183,7 @@ class McpLegacyAnswersTestCase {
                                                         never()
                                                 .doOnSubscribe(s -> started.incrementAndGet())
                                                 .doOnCancel(cancelled::countDown),
+                                null,
                                 null,
                                 null),
                         HANDLERS,
@@ -212,7 +223,7 @@ class McpLegacyAnswersTestCase {
         var answers =
                 new McpLegacyAnswers(
                         new McpLegacyEdge.Answers(
-                                FORM_ONLY, null, request -> Mono.never(), null, null),
+                                FORM_ONLY, null, request -> Mono.never(), null, null, null),
                         HANDLERS,
                         1);
         List<Sinks.Empty<Void>> replies = new CopyOnWriteArrayList<>();
@@ -261,6 +272,7 @@ class McpLegacyAnswersTestCase {
                                                         .doOnCancel(cancelled::countDown)
                                                 : result.asMono(),
                                 null,
+                                null,
                                 null),
                         HANDLERS,
                         1);
@@ -308,13 +320,16 @@ class McpLegacyAnswersTestCase {
         answers.close();
     }
 
-    /** A request no handler answers takes no place: refused as not found, even with none left. */
+    /**
+     * A request no handler answers takes no place: a {@code ping} answered, another refused as not
+     * found, even with none left.
+     */
     @Test
     void refusesUnansweredRequestsWithoutAPlace() {
         var answers =
                 new McpLegacyAnswers(
                         new McpLegacyEdge.Answers(
-                                FORM_ONLY, null, request -> Mono.never(), null, null),
+                                FORM_ONLY, null, request -> Mono.never(), null, null, null),
                         HANDLERS,
                         1);
         List<McpSchema.JSONRPCResponse> sent = new CopyOnWriteArrayList<>();
@@ -329,9 +344,128 @@ class McpLegacyAnswersTestCase {
         answers.answer(request(McpSchema.METHOD_ROOTS_LIST, Map.of()), Context.empty(), reply);
 
         assertEquals(2, sent.size());
-        assertEquals(McpSchema.ErrorCodes.METHOD_NOT_FOUND, sent.get(0).error().code());
+        assertNull(sent.get(0).error());
+        assertEquals(Map.of(), sent.get(0).result());
         assertEquals(McpSchema.ErrorCodes.METHOD_NOT_FOUND, sent.get(1).error().code());
         answers.close();
+    }
+
+    /**
+     * A sampling request offering tools, or a tool choice, is refused with invalid params without
+     * calling the handler: the modern types can't carry them, and {@code sampling.tools} is never
+     * declared (#1926).
+     */
+    @Test
+    void refusesSamplingWithTools() {
+        AtomicInteger calls = new AtomicInteger();
+        var answers =
+                answers(
+                        FORM_ONLY,
+                        request -> {
+                            calls.incrementAndGet();
+                            return Mono.never();
+                        },
+                        null);
+        Map<String, Object> tool =
+                Map.of("name", "get_weather", "inputSchema", Map.of("type", "object"));
+
+        assertEquals(
+                McpSchema.ErrorCodes.INVALID_PARAMS,
+                code(
+                        answers,
+                        McpSchema.METHOD_SAMPLING_CREATE_MESSAGE,
+                        with(sampling(), "tools", List.of(tool))));
+        assertEquals(
+                McpSchema.ErrorCodes.INVALID_PARAMS,
+                code(
+                        answers,
+                        McpSchema.METHOD_SAMPLING_CREATE_MESSAGE,
+                        with(sampling(), "toolChoice", Map.of("mode", "auto"))));
+        assertEquals(0, calls.get());
+        // Sampling not declared: not found, tools or not.
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                code(
+                        new McpLegacyAnswers(McpLegacyEdge.Answers.NONE, WAIT, 4),
+                        McpSchema.METHOD_SAMPLING_CREATE_MESSAGE,
+                        with(sampling(), "tools", List.of(tool))));
+    }
+
+    /**
+     * A URL elicitation keeps the server's {@code elicitationId} in the modern request's {@code
+     * _meta}, beside the server's own; one without an id is invalid (#1926).
+     */
+    @Test
+    void keepsTheElicitationId() {
+        List<io.modelcontextprotocol.modern.McpSchema.ElicitUrlRequest> asked =
+                new CopyOnWriteArrayList<>();
+        var answers =
+                new McpLegacyAnswers(
+                        new McpLegacyEdge.Answers(
+                                new io.modelcontextprotocol.modern.McpSchema.ClientCapabilities(
+                                        null,
+                                        null,
+                                        null,
+                                        new io.modelcontextprotocol.modern.McpSchema
+                                                .ClientCapabilities.Elicitation(
+                                                null,
+                                                new io.modelcontextprotocol.modern.McpSchema
+                                                        .ClientCapabilities.Elicitation.Url()),
+                                        null),
+                                null,
+                                null,
+                                null,
+                                request -> {
+                                    asked.add(request);
+                                    return Mono.just(
+                                            io.modelcontextprotocol.modern.McpSchema.ElicitResult
+                                                    .accept(null));
+                                },
+                                null),
+                        WAIT,
+                        4);
+        Map<String, Object> url =
+                Map.of(
+                        "mode",
+                        "url",
+                        "message",
+                        "Sign in",
+                        "url",
+                        "https://example.com/sign-in",
+                        "elicitationId",
+                        "e1",
+                        "_meta",
+                        Map.of("trace", "t1"));
+
+        McpSchema.JSONRPCResponse response =
+                answers.answer(request(McpSchema.METHOD_ELICITATION_CREATE, url)).block(WAIT);
+
+        assertNull(response.error());
+        assertEquals(1, asked.size());
+        assertEquals("https://example.com/sign-in", asked.getFirst().url());
+        assertEquals(
+                Map.of("trace", "t1", McpClientAdapter.LEGACY_ELICITATION_ID, "e1"),
+                asked.getFirst().meta());
+        var bare = new java.util.HashMap<>(url);
+        bare.remove("_meta");
+        answers.answer(request(McpSchema.METHOD_ELICITATION_CREATE, bare)).block(WAIT);
+        assertEquals(Map.of(McpClientAdapter.LEGACY_ELICITATION_ID, "e1"), asked.get(1).meta());
+        bare.put("elicitationId", " ");
+        assertEquals(
+                McpSchema.ErrorCodes.INVALID_PARAMS,
+                code(answers, McpSchema.METHOD_ELICITATION_CREATE, bare));
+        bare.remove("elicitationId");
+        assertEquals(
+                McpSchema.ErrorCodes.INVALID_PARAMS,
+                code(answers, McpSchema.METHOD_ELICITATION_CREATE, bare));
+        // Form mode isn't declared.
+        assertEquals(
+                McpSchema.ErrorCodes.INVALID_PARAMS,
+                code(
+                        answers,
+                        McpSchema.METHOD_ELICITATION_CREATE,
+                        Map.of("message", "Which?", "requestedSchema", Map.of())));
+        assertEquals(2, asked.size());
     }
 
     private static void awaitCalls(AtomicInteger calls, int count) throws InterruptedException {
@@ -352,14 +486,14 @@ class McpLegacyAnswersTestCase {
                             io.modelcontextprotocol.modern.McpSchema.ElicitFormRequest>
                     form) {
         return new McpLegacyAnswers(
-                new McpLegacyEdge.Answers(declared, null, sampling, form, null), WAIT, 4);
+                new McpLegacyEdge.Answers(declared, null, sampling, form, null, null), WAIT, 4);
     }
 
     private static int code(McpLegacyAnswers answers, String method, Map<String, Object> params) {
         return answers.answer(request(method, params)).block(WAIT).error().code();
     }
 
-    private static McpSchema.JSONRPCRequest request(String method, Map<String, Object> params) {
+    private static McpSchema.JSONRPCRequest request(String method, Object params) {
         return new McpSchema.JSONRPCRequest(McpSchema.JSONRPC_VERSION, method, "s1", params);
     }
 

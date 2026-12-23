@@ -19,6 +19,9 @@ import io.modelcontextprotocol.spec.McpError;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import reactor.core.publisher.Mono;
@@ -32,6 +35,8 @@ import reactor.core.publisher.Mono;
  * capability, are never called.
  */
 public final class McpLegacyClient implements McpLegacyEdge.Client {
+    private static final Logger LOGGER = Logger.getLogger(McpLegacyClient.class.getName());
+
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
 
     private static final String UNREACHED = "The MCP transport answers the server's requests";
@@ -73,11 +78,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                         options.sessionId(),
                         options.answers());
         return start(
-                transport,
-                transport,
-                options.versions(),
-                options.answers().capabilities(),
-                options.timeout());
+                transport, transport, options.versions(), options.answers(), options.timeout());
     }
 
     /**
@@ -85,15 +86,13 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
      *
      * @param transport The transport, offering the revisions accepted, and answering the requests
      *     the capabilities declared allow.
-     * @param capabilities The capabilities declared.
+     * @param answers What the client declares, and the handlers.
      * @param timeout The request timeout.
      * @return The started client.
      */
     public static McpLegacyClient stdio(
-            StdioMcpClientTransport transport,
-            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities capabilities,
-            Duration timeout) {
-        return start(transport, null, transport.protocolVersions(), capabilities, timeout);
+            StdioMcpClientTransport transport, McpLegacyEdge.Answers answers, Duration timeout) {
+        return start(transport, null, transport.protocolVersions(), answers, timeout);
     }
 
     /** Initializes the SDK client, closing the transport if that fails. */
@@ -101,7 +100,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             McpClientTransport transport,
             RestletMcpClientTransport http,
             List<String> versions,
-            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities capabilities,
+            McpLegacyEdge.Answers answers,
             Duration timeout) {
         McpAsyncClient sdk = null;
         try {
@@ -110,7 +109,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                                     McpClient.async(transport)
                                             .requestTimeout(timeout)
                                             .initializationTimeout(timeout),
-                                    capabilities)
+                                    answers)
                             .build();
             var initialized = sdk.initialize().block(timeout);
             if (initialized == null || !versions.contains(initialized.protocolVersion())) {
@@ -134,11 +133,12 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     /**
      * Declares the roots, sampling and elicitation capabilities given, on the legacy types. The SDK
      * client requires a handler for sampling and elicitation: the transport answers their requests
-     * first, so the one given only fails.
+     * first, so the one given only fails. With URL elicitation declared, the {@code elicitationId}
+     * of each {@code notifications/elicitation/complete} goes to the caller's consumer, if any.
      */
     private static McpClient.AsyncSpec declare(
-            McpClient.AsyncSpec spec,
-            io.modelcontextprotocol.modern.McpSchema.ClientCapabilities declared) {
+            McpClient.AsyncSpec spec, McpLegacyEdge.Answers answers) {
+        var declared = answers.capabilities();
         var elicitation = declared.elicitation();
         if (!declared.supportsRoots() && !declared.supportsSampling() && elicitation == null) {
             return spec;
@@ -173,7 +173,32 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             spec.elicitation(request -> Mono.error(new IllegalStateException(UNREACHED)));
             spec.urlElicitation(request -> Mono.error(new IllegalStateException(UNREACHED)));
         }
+        Consumer<String> completed = answers.completed();
+        if (declared.supportsElicitationUrl() && completed != null) {
+            // On the thread reading the server's messages: the consumer returns at once
+            spec.elicitationCompleteConsumer(
+                    notification -> Mono.fromRunnable(() -> completed(completed, notification)));
+        }
         return spec;
+    }
+
+    /**
+     * Hands an {@code elicitationId} over, a failing consumer ending neither call nor stream. A
+     * missing or blank one, which the SDK reads as blank and no URL elicitation was answered with,
+     * is ignored.
+     */
+    private static void completed(
+            Consumer<String> completed,
+            io.modelcontextprotocol.spec.McpSchema.ElicitationCompleteNotification notification) {
+        String id = notification == null ? null : notification.elicitationId();
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        try {
+            completed.accept(id);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "MCP elicitation completion not handled", e);
+        }
     }
 
     /** The revision negotiated last: a handshake after an expired session may change it. */

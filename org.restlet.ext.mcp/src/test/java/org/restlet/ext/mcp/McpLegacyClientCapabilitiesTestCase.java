@@ -92,7 +92,11 @@ class McpLegacyClientCapabilitiesTestCase {
                                 tool("sample", (exchange, request) -> sample(exchange)),
                                 tool("ask", (exchange, request) -> ask(exchange)),
                                 tool("visit", (exchange, request) -> visit(exchange)),
-                                tool("fire", (exchange, request) -> fire(exchange)))
+                                tool("fire", (exchange, request) -> fire(exchange)),
+                                tool(
+                                        "ping",
+                                        (exchange, request) ->
+                                                exchange.ping().map(pong -> "pong:" + pong)))
                         .build();
         Server server = new Server(new Context(), Protocol.HTTP, 0, host);
         server.start();
@@ -193,7 +197,7 @@ class McpLegacyClientCapabilitiesTestCase {
         }
         McpClientAdapter client = client(McpLegacyClientCapabilitiesTestCase::answering);
 
-        assertEquals(5, client.listTools(null, caller("alice")).tools().size());
+        assertEquals(6, client.listTools(null, caller("alice")).tools().size());
         client.listResources(null, caller("bob"));
         client.listResourceTemplates(null, caller("carol"));
         client.listPrompts(null, caller("dave"));
@@ -317,6 +321,127 @@ class McpLegacyClientCapabilitiesTestCase {
                                 "sample",
                                 Map.of(),
                                 reactor.util.context.Context.of(CALLER, "bob"))));
+    }
+
+    /**
+     * A {@code ping} from the server is answered with an empty result, nothing declared, and
+     * without waiting for the call slot: with one call at a time, the call carrying it holds the
+     * only one (#1926).
+     */
+    @Test
+    void answersAPing() {
+        McpClientAdapter client = client(adapter -> adapter.setMaxConcurrentCalls(1));
+
+        assertEquals("pong:{}", text(client.callTool("ping", Map.of())));
+        assertEquals(List.of("request", "response"), host.replies.get("ping"));
+        assertEquals("pong:{}", text(client.callTool("ping", Map.of())));
+    }
+
+    /**
+     * A sampling request offering tools is refused with invalid params, its handler never called:
+     * the client can't carry tools to it, nor tool use back, and declares no {@code sampling.tools}
+     * (#1926).
+     */
+    @Test
+    void refusesSamplingWithTools() {
+        java.util.concurrent.atomic.AtomicInteger sampled =
+                new java.util.concurrent.atomic.AtomicInteger();
+        McpClientAdapter client =
+                client(
+                        adapter -> {
+                            answering(adapter);
+                            var answer = adapter.getLegacySampling();
+                            adapter.setLegacySampling(
+                                    request -> {
+                                        sampled.incrementAndGet();
+                                        return answer.apply(request);
+                                    });
+                        });
+
+        // No sampling.tools
+        assertEquals(Map.of(), ((Map<?, ?>) host.capabilities.getFirst()).get("sampling"));
+        host.samplingExtras =
+                Map.of(
+                        "tools",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "get_weather",
+                                        "inputSchema",
+                                        Map.of("type", "object"))));
+        assertEquals("refused:-32602", text(client.callTool("sample", Map.of())));
+        host.samplingExtras = Map.of("toolChoice", Map.of("mode", "none"));
+        assertEquals("refused:-32602", text(client.callTool("sample", Map.of())));
+        assertEquals(0, sampled.get());
+
+        host.samplingExtras = null;
+        assertEquals("nobody:Hello", text(client.callTool("sample", Map.of())));
+        assertEquals(1, sampled.get());
+    }
+
+    /**
+     * A URL elicitation's handler finds the server's {@code elicitationId} in the request's {@code
+     * _meta}, and the server's {@code notifications/elicitation/complete} hands that id to the
+     * consumer set (#1926).
+     */
+    @Test
+    void keepsTheElicitationIdForItsCompletion() throws Exception {
+        List<Object> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.BlockingQueue<String> completed =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        McpClientAdapter client =
+                client(
+                        adapter -> {
+                            answering(adapter);
+                            adapter.setUrlElicitation(
+                                    request -> {
+                                        asked.add(
+                                                request.meta()
+                                                        .get(
+                                                                McpClientAdapter
+                                                                        .LEGACY_ELICITATION_ID));
+                                        return Mono.just(
+                                                io.modelcontextprotocol.modern.McpSchema
+                                                        .ElicitResult.accept(null));
+                                    });
+                            adapter.setLegacyElicitationComplete(completed::add);
+                        });
+        host.completeElicitations = true;
+
+        assertEquals("accept", text(client.callTool("visit", Map.of())));
+
+        assertEquals(List.of("e1"), asked);
+        assertEquals("e1", completed.poll(WAIT.toSeconds(), TimeUnit.SECONDS));
+        assertEquals(List.of("request", "notification", "response"), host.replies.get("visit"));
+        // A blank or missing id is ignored.
+        host.completion = Map.of("elicitationId", "");
+        assertEquals("accept", text(client.callTool("visit", Map.of())));
+        host.completion = Map.of();
+        assertEquals("accept", text(client.callTool("visit", Map.of())));
+        assertEquals(List.of("e1", "e1", "e1"), asked);
+        assertTrue(completed.isEmpty());
+        assertThrows(IllegalStateException.class, () -> client.setLegacyElicitationComplete(null));
+    }
+
+    /** A completion consumer failing ends neither the call nor the session. */
+    @Test
+    void aFailingCompletionConsumerEndsNothing() {
+        List<String> completed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        McpClientAdapter failing =
+                client(
+                        adapter -> {
+                            answering(adapter);
+                            adapter.setLegacyElicitationComplete(
+                                    id -> {
+                                        completed.add(id);
+                                        throw new IllegalStateException("unexpected");
+                                    });
+                        });
+        host.completeElicitations = true;
+
+        assertEquals("decline", text(failing.callTool("visit", Map.of())));
+        assertEquals("decline", text(failing.callTool("visit", Map.of())));
+        assertEquals(List.of("e1", "e1"), completed);
     }
 
     /** A declared capability needs its handler; only the three capabilities can be declared. */

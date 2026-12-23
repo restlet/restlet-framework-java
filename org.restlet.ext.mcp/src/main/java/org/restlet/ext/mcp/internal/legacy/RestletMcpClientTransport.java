@@ -63,8 +63,9 @@ import reactor.util.context.ContextView;
  * expiry fails the request. Either way, no listening {@code GET} stream is opened. A request the
  * server sends on a response stream, with or without a session, is answered by the handler of the
  * capability the client declared, with the Reactor context of the call whose stream carried it, or
- * else as not found. Notifications and replies, which open no stream, are sent on workers of their
- * own: they never wait for a call slot that the exchange they follow still holds.
+ * else refused, a {@code ping} excepted, which gets an empty result. Notifications and replies,
+ * which open no stream, are sent on workers of their own: they never wait for a call slot that the
+ * exchange they follow still holds.
  */
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
