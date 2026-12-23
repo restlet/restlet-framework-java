@@ -54,14 +54,15 @@ Changes log
           invalid first entry leaves the port or the scheme of the request unchanged. Issue #1385.
         - A `Directory` negotiating content served an arbitrary variant of an incomplete name, such
           as `test.txt` with the files `test.fr.txt` and `test.es.txt`, whatever the preferences of
-          the client, unless the default language of the `MetadataService` matched none of them:
-          the FILE client answered the name with the first file found with the same base name and
-          compatible metadata. When several files match such a name, the FILE client now lets the
-          `Directory` negotiate among them (`EntityClientHelper.ATTRIBUTE_CALLER_NEGOTIATES`
-          request attribute). A direct FILE request, a `Directory` without negotiation and a name
-          with a single matching file keep the former lookup. When it lists the variants, the
-          `Directory` now also keeps a base name with a dot whole, such as `report.2024` for
-          `report.2024.fr.pdf`, where it cut it at the first dot and found no variant. Issue #908.
+          the client, when the default language of the `MetadataService` matched one of them or was
+          not set: the FILE client answered the name with the first file found with the same base
+          name and compatible metadata. When several files match such a name, the FILE client now
+          lets the `Directory` negotiate among them
+          (`EntityClientHelper.ATTRIBUTE_CALLER_NEGOTIATES` request attribute). A direct FILE
+          request, a `Directory` without negotiation and a name with a single matching file keep the
+          former lookup. When it lists the variants, the `Directory` now also keeps a base name with
+          a dot whole, such as `report.2024` for `report.2024.fr.pdf`, where it cut it at the first
+          dot and found no variant. Issue #908.
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
           (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
           the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list
