@@ -53,6 +53,7 @@ import org.restlet.ext.mcp.internal.McpEras;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.routing.Filter;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
 
 /**
@@ -1093,7 +1094,10 @@ class McpDualEraClientTestCase {
         assertEquals("2025-06-18", legacy.host.versions.getLast());
     }
 
-    /** An expired session is reported to the SDK client, whose next request initializes again. */
+    /**
+     * An expired session is reported to the SDK client, which initializes again at once; the next
+     * request uses the new session.
+     */
     @Test
     void initializesAgainAfterTheSessionExpires() throws Exception {
         Legacy legacy = legacy();
@@ -1107,6 +1111,49 @@ class McpDualEraClientTestCase {
         assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
         assertFalse(legacy.host.sessions.containsKey(first));
         assertEquals(1, legacy.host.sessions.size());
+    }
+
+    /**
+     * The expired exchange frees its call slot before the SDK client hears of the expiry: with a
+     * single slot, the handshake the client starts at once is admitted, not refused and dropped.
+     */
+    @Test
+    void initializesAgainAfterTheSessionExpiresWithASingleCallSlot() throws Exception {
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+        Hooks.onErrorDropped(
+                error -> {
+                    // Reactor's hook is global: only a failed handshake is recorded
+                    if (String.valueOf(error.getCause()).contains("re-initializing")) {
+                        dropped.add(error);
+                    }
+                });
+        try {
+            Legacy legacy = legacy();
+            McpClientAdapter client =
+                    auto(
+                            legacy.target,
+                            adapter -> {
+                                adapter.setLegacySessions(true);
+                                adapter.setMaxConcurrentCalls(1);
+                            });
+            String first = legacy.host.sessions.keySet().iterator().next();
+
+            legacy.host.expire(first);
+            assertThrows(
+                    RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+            // The handshake starts with the expiry, before the next call
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (legacy.host.sessions.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(1, legacy.host.sessions.size(), "initialized again at once");
+
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
     }
 
     /** Auto is a known setting; an unknown revision is refused, and nothing is negotiated yet. */
