@@ -18,6 +18,7 @@ import io.modelcontextprotocol.spec.McpStreamableServerTransportProvider;
 import io.modelcontextprotocol.spec.McpTransportException;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -306,13 +307,37 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                                     ServerSentEvent.builder()
                                             .id(messageId)
                                             .event("message")
-                                            .data(MAPPER.writeValueAsString(message))
+                                            .data(MAPPER.writeValueAsString(writable(message)))
                                             .build());
                         } catch (IOException e) {
                             close();
                             throw new McpTransportException("SSE write failed", e);
                         }
                     });
+        }
+
+        /**
+         * The message, with an elicitation request's params as a map: the SDK's Jackson 3 mapper
+         * fails on the {@code mode} type id of {@code ElicitRequest} when it writes one.
+         */
+        private static Object writable(McpSchema.JSONRPCMessage message) {
+            if (!(message instanceof McpSchema.JSONRPCRequest rpc)) {
+                return message;
+            }
+            Map<String, Object> params = new LinkedHashMap<>();
+            if (rpc.params() instanceof McpSchema.ElicitFormRequest form) {
+                params.put("mode", McpSchema.ElicitFormRequest.MODE);
+                params.put("message", form.message());
+                params.put("requestedSchema", form.requestedSchema());
+            } else if (rpc.params() instanceof McpSchema.ElicitUrlRequest url) {
+                params.put("mode", McpSchema.ElicitUrlRequest.MODE);
+                params.put("message", url.message());
+                params.put("url", url.url());
+                params.put("elicitationId", url.elicitationId());
+            } else {
+                return message;
+            }
+            return new McpSchema.JSONRPCRequest(rpc.jsonrpc(), rpc.method(), rpc.id(), params);
         }
 
         private static String kind(McpSchema.JSONRPCMessage message) {

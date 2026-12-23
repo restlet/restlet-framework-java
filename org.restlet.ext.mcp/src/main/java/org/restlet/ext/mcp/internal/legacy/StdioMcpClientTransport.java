@@ -26,17 +26,20 @@ import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.McpProtocol;
+import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import org.restlet.ext.mcp.internal.McpMessages;
 import org.restlet.ext.mcp.internal.McpStdioChannel;
 import org.restlet.ext.mcp.internal.McpWorkers;
 import reactor.core.publisher.Mono;
+import reactor.util.context.Context;
 
 /**
  * Reads its frames from a stdio channel, whose reader it shares with the client that probed the
  * server before; finite outstanding IDs for admission only; the SDK owns correlation. An ID left
- * unanswered past the call timeout frees its slot, and its late reply is dropped. Requests the
- * server sends, such as sampling, roots or elicitation, are answered as not found without reaching
- * the SDK client: the legacy edge declares no capability and answers none.
+ * unanswered past the call timeout frees its slot, and its late reply is dropped. A request the
+ * server sends is answered without reaching the SDK client: by the handler of the capability the
+ * client declared, with an empty Reactor context since a request over stdio belongs to no call, or
+ * else as not found.
  */
 public final class StdioMcpClientTransport implements McpClientTransport, McpStdioChannel.Sink {
     private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
@@ -46,6 +49,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
     private final int maxMessageBytes;
     private final int maxPendingCalls;
     private final Duration timeout;
+    private final McpLegacyAnswers answers;
     private volatile McpWorkers writers;
     private final Map<Object, Long> outstanding = new HashMap<>();
     private final Set<Object> expired = new HashSet<>();
@@ -91,6 +95,33 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
             int maxMessageBytes,
             int maxPendingCalls,
             Duration timeout) {
+        this(
+                channel,
+                owned,
+                versions,
+                maxMessageBytes,
+                maxPendingCalls,
+                timeout,
+                McpLegacyEdge.Answers.NONE);
+    }
+
+    /**
+     * @param channel The channel.
+     * @param owned Whether closing the transport closes the channel, rather than detaching from it.
+     * @param versions The revisions offered, newest first.
+     * @param maxMessageBytes The largest message.
+     * @param maxPendingCalls The most requests awaiting a response.
+     * @param timeout The request timeout.
+     * @param answers What the client declared, and answers the server's requests with.
+     */
+    public StdioMcpClientTransport(
+            McpStdioChannel channel,
+            boolean owned,
+            List<String> versions,
+            int maxMessageBytes,
+            int maxPendingCalls,
+            Duration timeout,
+            McpLegacyEdge.Answers answers) {
         this.channel = Objects.requireNonNull(channel, "channel");
         this.owned = owned;
         this.versions = List.copyOf(versions);
@@ -105,6 +136,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
         this.maxMessageBytes = maxMessageBytes;
         this.maxPendingCalls = maxPendingCalls;
         this.timeout = timeout;
+        this.answers = new McpLegacyAnswers(answers, timeout, maxPendingCalls);
     }
 
     @Override
@@ -209,7 +241,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
             McpSchema.JSONRPCMessage message =
                     McpSchema.deserializeJsonRpcMessage(mapper, McpMessages.utf8(bytes));
             if (message instanceof McpSchema.JSONRPCRequest request) {
-                reject(request);
+                answer(request);
             } else if (!(message instanceof McpSchema.JSONRPCResponse response)
                     || correlate(response)) {
                 incoming.apply(Mono.just(message)).block(timeout);
@@ -231,22 +263,9 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
         }
     }
 
-    /** Answers a request from the server as not found, off the reader thread. */
-    private void reject(McpSchema.JSONRPCRequest request) {
-        sendMessage(
-                        new McpSchema.JSONRPCResponse(
-                                McpSchema.JSONRPC_VERSION,
-                                request.id(),
-                                null,
-                                new McpSchema.JSONRPCResponse.JSONRPCError(
-                                        McpSchema.ErrorCodes.METHOD_NOT_FOUND,
-                                        "Method not found: " + request.method(),
-                                        null)))
-                .subscribe(
-                        null,
-                        error ->
-                                Logger.getLogger(StdioMcpClientTransport.class.getName())
-                                        .log(Level.FINE, "MCP server request not answered", error));
+    /** Answers a request from the server, or refuses it, off the reader thread. */
+    private void answer(McpSchema.JSONRPCRequest request) {
+        answers.answer(request, Context.empty(), this::sendMessage);
     }
 
     @Override
@@ -259,6 +278,7 @@ public final class StdioMcpClientTransport implements McpClientTransport, McpStd
         return Mono.fromCallable(
                         () -> {
                             closed = true;
+                            answers.close();
                             IOException error = null;
                             try {
                                 if (owned) {

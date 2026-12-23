@@ -26,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.ext.mcp.internal.McpClientRefusedException;
@@ -38,6 +39,7 @@ import org.restlet.ext.mcp.internal.McpServerErrorException;
 import org.restlet.ext.mcp.internal.McpStdioChannel;
 import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
+import reactor.util.context.Context;
 import reactor.util.context.ContextView;
 
 /**
@@ -95,15 +97,17 @@ import reactor.util.context.ContextView;
  * late answer to the probe is dropped. No era is remembered: the process at the other end of the
  * stream serves this client only, and is probed once per start.
  *
- * <p>With a legacy server, the client exposes nothing 2026-07-28 deprecates or removes: it declares
- * no roots, sampling or elicitation capability, never sets a logging level, refuses the requests a
- * server sends, and opens no listening {@code GET} stream. It keeps no session unless asked to,
- * through {@link #setLegacySessions(boolean)} or {@link #setLegacySessionId(String)}.
+ * <p>With a legacy server, the client exposes little that 2026-07-28 deprecates or removes: it
+ * never sets a logging level, and opens no listening {@code GET} stream. It declares no roots,
+ * sampling or elicitation capability, and refuses the requests a server sends, unless asked to
+ * through {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)}. It keeps no session unless
+ * asked to, through {@link #setLegacySessions(boolean)} or {@link #setLegacySessionId(String)}.
  *
  * <p>{@link #getNegotiatedVersion()} tells the revision in use. {@link #listTools(String)}, {@link
  * #listResources(String)}, {@link #listResourceTemplates(String)}, {@link #listPrompts(String)},
  * {@link #callTool(String, Map)}, {@link #readResource(String)} and {@link #getPrompt(String, Map)}
- * work in both eras, on the modern types.
+ * work in both eras, on the modern types; the overloads of the last three taking a Reactor context
+ * make the request with it, which the handlers of the request then get.
  */
 public final class McpClientAdapter implements AutoCloseable {
     /** The default number of {@code input_required} rounds answered for one request. */
@@ -135,6 +139,10 @@ public final class McpClientAdapter implements AutoCloseable {
     private McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
     private boolean legacySessions;
     private String legacySessionId;
+    private McpSchema.ClientCapabilities legacyCapabilities = McpSchema.ClientCapabilities.NONE;
+    private Supplier<Mono<McpSchema.ListRootsResult>> legacyRoots;
+    private Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>>
+            legacySampling;
     private McpStdioChannel ownChannel;
     private Modern modern;
     private McpLegacyEdge.Client legacy;
@@ -282,8 +290,9 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Sets what answers the form elicitations of {@link McpProtocol#MODERN_VERSION} requests,
      * through {@code input_required} results, after which the request is retried. With a handler,
-     * each request declares the form elicitation capability. Legacy servers ask for no input: the
-     * legacy edge declares no elicitation capability.
+     * each request declares the form elicitation capability. A legacy server asks for input only if
+     * {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)} declares elicitation: the
+     * handler then answers its form {@code elicitation/create} requests too.
      *
      * @param value The handler, or null for none.
      */
@@ -300,7 +309,9 @@ public final class McpClientAdapter implements AutoCloseable {
 
     /**
      * Sets what answers the URL elicitations of {@link McpProtocol#MODERN_VERSION} requests, as
-     * {@link #setFormElicitation} does for forms.
+     * {@link #setFormElicitation} does for forms, legacy servers included. The modern request has
+     * no {@code elicitationId}: a legacy server's is dropped, so the handler can't match it with
+     * the server's {@code notifications/elicitation/complete}, which the client ignores anyway.
      *
      * @param value The handler, or null for none.
      */
@@ -389,8 +400,10 @@ public final class McpClientAdapter implements AutoCloseable {
      * <p><b>Legacy only.</b> MCP 2026-07-28 removed sessions: this property exists so the client
      * can reach legacy servers that require one, and goes away with the legacy edge. It has no
      * effect on modern servers. Even with a session, the client opens no listening {@code GET}
-     * stream, does not resume with {@code Last-Event-ID}, and refuses the requests the server
-     * sends, such as elicitation, sampling or roots, so servers depending on those will not work.
+     * stream and does not resume with {@code Last-Event-ID}. It answers the requests the server
+     * sends on a call's response stream only for the capabilities {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)} declares; the session stays the
+     * adapter's, shared by its calls, and carries no caller's identity.
      *
      * @param value True to keep a legacy server's session.
      */
@@ -436,11 +449,121 @@ public final class McpClientAdapter implements AutoCloseable {
         return legacy != null ? legacy.sessionId() : legacySessionId;
     }
 
+    /**
+     * Sets the client capabilities declared to a legacy server in {@code initialize}, none by
+     * default: {@code roots}, {@code sampling} and {@code elicitation}, in form or URL mode, each
+     * answered by its handler, which {@link #start()} requires: {@link #setLegacyRoots(Supplier)},
+     * {@link #setLegacySampling(Function)}, {@link #setFormElicitation} and {@link
+     * #setUrlElicitation}. A request the server sends for a capability not declared, or of another
+     * method, such as {@code ping}, is refused as not found.
+     *
+     * <p>Over HTTP, the server sends its requests on the response stream of a call, and a handler's
+     * {@link Mono} is subscribed with that call's Reactor context, as the log handler's is: one
+     * adapter serves concurrent calls, each answered for its own caller, through {@link
+     * #callTool(String, Map, ContextView)} and the other overloads taking a context. Over stdio, a
+     * request belongs to no call: the handler gets an empty context, and a handler that needs the
+     * caller refuses such a request. The handshake, and the legacy session if kept, are the
+     * adapter's, shared by its calls, and carry no caller's identity. A handler runs on a thread of
+     * its own, within the request timeout; failing with an {@link
+     * io.modelcontextprotocol.modern.McpException} answers with its JSON-RPC error, any other
+     * failure with an internal error. At most {@link #setMaxConcurrentCalls(int)} requests are
+     * answered at a time, as many others refused at once with an internal error, and any more
+     * dropped without a reply: the server's own timeout then applies. Over HTTP, a handler still
+     * running when its call is answered or its exchange ends is cancelled; any handler is when the
+     * adapter stops. Cancelling interrupts the handler's thread if it still runs there: a handler
+     * must stop on cancellation or interruption, or its work, such as a model call, goes on past
+     * its place.
+     *
+     * <p>The capabilities are declared before a revision is negotiated: a server speaking a
+     * revision before {@code 2025-11-25} knows no URL elicitation, and reads any {@code
+     * elicitation} capability as form mode, so declare form mode too for such a server.
+     *
+     * <p><b>Legacy only.</b> A {@link McpProtocol#MODERN_VERSION} request declares its capabilities
+     * in its own {@code _meta}, and 2026-07-28 deprecates roots and sampling: this property goes
+     * away with the legacy edge.
+     *
+     * @param value The capabilities, roots, sampling and elicitation only, or null for none.
+     * @throws IllegalArgumentException If experimental capabilities or extensions are declared.
+     */
+    public synchronized void setLegacyCapabilities(McpSchema.ClientCapabilities value) {
+        requireConfigurable();
+        if (value != null
+                && ((value.experimental() != null && !value.experimental().isEmpty())
+                        || (value.extensions() != null && !value.extensions().isEmpty()))) {
+            throw new IllegalArgumentException(
+                    "Only roots, sampling and elicitation can be declared to a legacy MCP server");
+        }
+        legacyCapabilities = value == null ? McpSchema.ClientCapabilities.NONE : value;
+    }
+
+    public synchronized McpSchema.ClientCapabilities getLegacyCapabilities() {
+        return legacyCapabilities;
+    }
+
+    /**
+     * Sets what answers the {@code roots/list} requests of a legacy server, once {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)} declares roots, with the Reactor
+     * context it describes. The roots never change for the server: no {@code listChanged} is
+     * declared. <b>Legacy only</b>, as that property.
+     *
+     * @param value The handler, or null for none.
+     */
+    public synchronized void setLegacyRoots(Supplier<Mono<McpSchema.ListRootsResult>> value) {
+        requireConfigurable();
+        legacyRoots = value;
+    }
+
+    public synchronized Supplier<Mono<McpSchema.ListRootsResult>> getLegacyRoots() {
+        return legacyRoots;
+    }
+
+    /**
+     * Sets what answers the {@code sampling/createMessage} requests of a legacy server, once {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)} declares sampling, with the Reactor
+     * context it describes. The request is read on the modern types, which have no tools: a
+     * server's {@code tools} and {@code toolChoice} are dropped. <b>Legacy only</b>, as that
+     * property.
+     *
+     * @param value The handler, or null for none.
+     */
+    public synchronized void setLegacySampling(
+            Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>> value) {
+        requireConfigurable();
+        legacySampling = value;
+    }
+
+    public synchronized Function<
+                    McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>>
+            getLegacySampling() {
+        return legacySampling;
+    }
+
+    /** Fails if a capability declared to a legacy server has no handler. */
+    private void requireLegacyHandlers() {
+        McpSchema.ClientCapabilities declared = legacyCapabilities;
+        if (declared.supportsRoots() && legacyRoots == null) {
+            throw new IllegalStateException("The legacy roots capability needs setLegacyRoots");
+        }
+        if (declared.supportsSampling() && legacySampling == null) {
+            throw new IllegalStateException(
+                    "The legacy sampling capability needs setLegacySampling");
+        }
+        if (declared.supportsElicitationForm() && formElicitation == null) {
+            throw new IllegalStateException(
+                    "The legacy form elicitation capability needs setFormElicitation");
+        }
+        if (declared.supportsElicitationUrl() && urlElicitation == null) {
+            throw new IllegalStateException(
+                    "The legacy URL elicitation capability needs setUrlElicitation");
+        }
+    }
+
     public synchronized void start() {
         if (started) {
             return;
         }
         requireConfigurable();
+        requireLegacyHandlers();
         configured = true;
         try {
             if (McpProtocol.MODERN_VERSION.equals(protocolVersion)) {
@@ -869,7 +992,12 @@ public final class McpClientAdapter implements AutoCloseable {
     private McpLegacyEdge.Client createLegacy(List<String> versions) {
         if (isStdio()) {
             return McpLegacyEdge.stdio(
-                    stdioChannel(), versions, maxMessageBytes, maxConcurrentCalls, requestTimeout);
+                    stdioChannel(),
+                    versions,
+                    maxMessageBytes,
+                    maxConcurrentCalls,
+                    requestTimeout,
+                    legacyAnswers());
         }
         return McpLegacyEdge.http(
                 new McpLegacyEdge.HttpOptions(
@@ -881,7 +1009,14 @@ public final class McpClientAdapter implements AutoCloseable {
                         requestCustomizer,
                         versions,
                         legacySessions,
-                        legacySessionId));
+                        legacySessionId,
+                        legacyAnswers()));
+    }
+
+    /** What the legacy client declares, and answers a server's requests with. */
+    private McpLegacyEdge.Answers legacyAnswers() {
+        return new McpLegacyEdge.Answers(
+                legacyCapabilities, legacyRoots, legacySampling, formElicitation, urlElicitation);
     }
 
     public synchronized boolean isStarted() {
@@ -972,14 +1107,38 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The tool's result.
      */
     public McpSchema.CallToolResult callTool(String name, Map<String, Object> arguments) {
+        return callTool(name, arguments, Context.empty());
+    }
+
+    /**
+     * Calls a tool, in either era, with a Reactor context. With a {@link
+     * McpProtocol#MODERN_VERSION} server, the elicitation handlers answering the call's {@code
+     * input_required} rounds run within it, and over HTTP the call customizer and the log handler
+     * get it. With a legacy server, only the handlers answering the requests the server sends
+     * during the call get it, over HTTP only (see {@link
+     * #setLegacyCapabilities(McpSchema.ClientCapabilities)}).
+     *
+     * @param name The tool.
+     * @param arguments Its arguments.
+     * @param context The context of the call.
+     * @return The tool's result.
+     * @see #setLegacyCapabilities(McpSchema.ClientCapabilities)
+     */
+    public McpSchema.CallToolResult callTool(
+            String name, Map<String, Object> arguments, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current == null) {
             return legacy().callTool(
                             new McpSchema.CallToolRequest(name, arguments, null, null, null))
+                    .contextWrite(context)
                     .block(requestTimeout);
         }
         var tool = current.tool(name);
-        return (arguments == null ? tool : tool.arguments(arguments)).call().block(requestTimeout);
+        return (arguments == null ? tool : tool.arguments(arguments))
+                .call()
+                .contextWrite(context)
+                .block(requestTimeout);
     }
 
     /**
@@ -990,12 +1149,26 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The resource's contents.
      */
     public McpSchema.ReadResourceResult readResource(String uri) {
+        return readResource(uri, Context.empty());
+    }
+
+    /**
+     * Reads a resource, in either era, with a Reactor context, as {@link #callTool(String, Map,
+     * ContextView)} does.
+     *
+     * @param uri The resource URI.
+     * @param context The context of the request.
+     * @return The resource's contents.
+     */
+    public McpSchema.ReadResourceResult readResource(String uri, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current == null) {
             return legacy().readResource(new McpSchema.ReadResourceRequest(uri, null, null, null))
+                    .contextWrite(context)
                     .block(requestTimeout);
         }
-        return current.resource(uri).read().block(requestTimeout);
+        return current.resource(uri).read().contextWrite(context).block(requestTimeout);
     }
 
     /**
@@ -1007,15 +1180,32 @@ public final class McpClientAdapter implements AutoCloseable {
      * @return The prompt.
      */
     public McpSchema.GetPromptResult getPrompt(String name, Map<String, String> arguments) {
+        return getPrompt(name, arguments, Context.empty());
+    }
+
+    /**
+     * Gets a prompt, in either era, with a Reactor context, as {@link #callTool(String, Map,
+     * ContextView)} does.
+     *
+     * @param name The prompt.
+     * @param arguments Its arguments.
+     * @param context The context of the request.
+     * @return The prompt.
+     */
+    public McpSchema.GetPromptResult getPrompt(
+            String name, Map<String, String> arguments, ContextView context) {
+        Objects.requireNonNull(context, "context");
         McpAsyncClient current = modernOrNull();
         if (current == null) {
             return legacy().getPrompt(
                             new McpSchema.GetPromptRequest(name, arguments, null, null, null))
+                    .contextWrite(context)
                     .block(requestTimeout);
         }
         var prompt = current.prompt(name);
         return (arguments == null ? prompt : prompt.arguments(arguments))
                 .get()
+                .contextWrite(context)
                 .block(requestTimeout);
     }
 

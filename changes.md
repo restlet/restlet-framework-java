@@ -24,6 +24,9 @@ Changes log
           to the `initialize` handshake. Select `McpProtocol.VERSION` for such a server, which also
           reaches its earlier revisions (#1900, #1898).
     - Bugs fixed
+        - The MCP client could refuse a call to a legacy server made right after the previous one
+          when `maxConcurrentCalls` left no other slot: the call now frees its slot before it hands
+          over its answer, as it does with a modern server (#1905).
         - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
           was still arriving when the server closed the connection, such as an error answered
           without reading a chunked body: the client got a connection reset instead of the
@@ -142,6 +145,17 @@ Changes log
           the request when a message is malformed or the handler fails. `setLogLevel()` asks each
           request for a level through `io.modelcontextprotocol/logLevel` in its `_meta`, unless the
           request sets one. Both work over HTTP only (#1896).
+        - `McpClientAdapter.setLegacyCapabilities()` declares client capabilities to a legacy
+          server in `initialize`, none by default: `roots`, `sampling` and `elicitation`, in form
+          or URL mode. `setLegacyRoots()`, `setLegacySampling()`, `setFormElicitation()` and
+          `setUrlElicitation()` answer the matching requests (`roots/list`,
+          `sampling/createMessage`, `elicitation/create`), and `start()` requires one for each
+          capability declared. Over HTTP, a handler gets the Reactor context of the call whose
+          response stream carried the request, so one adapter answers concurrent calls each for its
+          own caller; over stdio, where a request belongs to no call, an empty context. A request
+          for a capability not declared is still refused as not found. New `callTool()`,
+          `readResource()` and `getPrompt()` overloads take the Reactor context of the request, in
+          either era (#1905).
         - `McpClientAdapter.getEventsClient()` (experimental, over HTTP) is the client of the MCP
           Events extension (#1878): `McpEventsClient` reads the extension from `server/discover`,
           lists the event types, polls, streams with `events/stream`, opening it again from the

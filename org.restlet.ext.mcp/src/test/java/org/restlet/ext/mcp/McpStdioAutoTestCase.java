@@ -44,6 +44,7 @@ import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
 import org.restlet.ext.mcp.internal.McpStdioChannel;
 import org.restlet.util.StreamTransport;
+import reactor.core.publisher.Mono;
 
 /**
  * {@link McpProtocol#AUTO} over stdio: the client probes with {@code server/discover} on the stream
@@ -240,6 +241,68 @@ class McpStdioAutoTestCase {
                 received.stream().map(message -> message.get("method")).toList());
         Map<?, ?> initialize = (Map<?, ?>) received.getFirst().get("params");
         assertEquals(McpProtocol.VERSION, initialize.get("protocolVersion"));
+    }
+
+    /**
+     * Over stdio, a request of the server belongs to no call: a declared capability's handler
+     * answers it with an empty Reactor context, not the context of the call in flight (#1905).
+     */
+    @Test
+    void aLegacyServerRequestOverStdioGetsAnEmptyContext() throws Exception {
+        FakeServer fake =
+                new FakeServer(
+                        (message, server) -> {
+                            if ("tools/call".equals(message.get("method"))) {
+                                server.callId = message.get("id");
+                                server.send(
+                                        Map.of(
+                                                "jsonrpc",
+                                                "2.0",
+                                                "id",
+                                                "s1",
+                                                "method",
+                                                "roots/list"));
+                            } else if ("s1".equals(message.get("id"))) {
+                                Map<String, Object> content = new LinkedHashMap<>();
+                                content.put("type", "text");
+                                content.put("text", String.valueOf(message.get("result")));
+                                server.result(server.callId, Map.of("content", List.of(content)));
+                            } else {
+                                server.legacy(message);
+                            }
+                        });
+        McpClientAdapter client =
+                client(fake.clientStream(), McpProtocol.VERSION, Duration.ofSeconds(30));
+        client.setLegacyCapabilities(
+                new McpSchema.ClientCapabilities(
+                        null, new McpSchema.ClientCapabilities.Roots(), null, null, null));
+        client.setLegacyRoots(
+                () ->
+                        Mono.deferContextual(
+                                context ->
+                                        Mono.just(
+                                                McpSchema.ListRootsResult.of(
+                                                        List.of(
+                                                                new McpSchema.Root(
+                                                                        "file:///"
+                                                                                + context
+                                                                                        .getOrDefault(
+                                                                                                "caller",
+                                                                                                "nobody"),
+                                                                        null,
+                                                                        null))))));
+
+        client.start();
+
+        assertEquals(
+                "{roots=[{uri=file:///nobody}]}",
+                text(
+                        client.callTool(
+                                "roots",
+                                Map.of(),
+                                reactor.util.context.Context.of("caller", "alice"))));
+        Map<?, ?> initialize = (Map<?, ?>) fake.received.getFirst().get("params");
+        assertEquals(Map.of("roots", Map.of()), initialize.get("capabilities"));
     }
 
     /**
@@ -596,6 +659,7 @@ class McpStdioAutoTestCase {
         private final List<Map<String, Object>> received = new CopyOnWriteArrayList<>();
         private final OutputStream out;
         private final StreamTransport clientStream;
+        private volatile Object callId;
 
         FakeServer(BiConsumer<Map<String, Object>, FakeServer> script) throws IOException {
             Pipe requests = Pipe.open();

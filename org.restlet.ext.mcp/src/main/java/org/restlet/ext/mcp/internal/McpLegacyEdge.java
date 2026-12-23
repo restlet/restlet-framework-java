@@ -11,11 +11,14 @@ package org.restlet.ext.mcp.internal;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpSchema;
+import io.modelcontextprotocol.modern.client.McpAsyncElicitationHandler;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import org.restlet.Request;
 import org.restlet.data.Status;
 import org.restlet.ext.mcp.McpRequestContext;
@@ -31,9 +34,10 @@ import reactor.core.publisher.Mono;
  * org.restlet.ext.mcp.McpProtocol#LEGACY_VERSIONS}. Nothing else references the legacy package, so
  * dropping legacy support means deleting that package and this interface.
  *
- * <p>The edge exposes nothing 2026-07-28 deprecates or removes: no logging, sampling or roots, no
- * HTTP+SSE transport, no listening {@code GET} stream or resumption, and no server-issued session.
- * A client may only send a legacy server's session id when its caller opts in.
+ * <p>The edge exposes little that 2026-07-28 deprecates or removes: no logging, no HTTP+SSE
+ * transport, no listening {@code GET} stream or resumption, and no server-issued session. A client
+ * may only send a legacy server's session id when its caller opts in, and only declares the roots,
+ * sampling or elicitation capability its caller gives {@link Answers} for.
  */
 public interface McpLegacyEdge {
 
@@ -122,6 +126,32 @@ public interface McpLegacyEdge {
     }
 
     /**
+     * What a legacy client declares in {@code initialize}, and what answers the matching requests a
+     * server sends: {@code roots/list}, {@code sampling/createMessage} and {@code
+     * elicitation/create}, in form or URL mode. A request for a capability not declared, or without
+     * its handler, is refused as not found. Over HTTP, a handler's {@link Mono} is subscribed with
+     * the Reactor context of the call whose response stream carried the request; over stdio, where
+     * a request belongs to no call, with an empty one.
+     *
+     * @param capabilities The capabilities declared: roots, sampling and elicitation only.
+     * @param roots Answers {@code roots/list}, or null.
+     * @param sampling Answers {@code sampling/createMessage}, or null.
+     * @param form Answers a form {@code elicitation/create}, or null.
+     * @param url Answers a URL {@code elicitation/create}, or null.
+     */
+    record Answers(
+            McpSchema.ClientCapabilities capabilities,
+            Supplier<Mono<McpSchema.ListRootsResult>> roots,
+            Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>> sampling,
+            McpAsyncElicitationHandler<McpSchema.ElicitFormRequest> form,
+            McpAsyncElicitationHandler<McpSchema.ElicitUrlRequest> url) {
+
+        /** Declares nothing, and refuses every request. */
+        public static final Answers NONE =
+                new Answers(McpSchema.ClientCapabilities.NONE, null, null, null, null);
+    }
+
+    /**
      * The options of a legacy HTTP client.
      *
      * @param client The borrowed, started connector, not following redirects.
@@ -134,6 +164,7 @@ public interface McpLegacyEdge {
      * @param sessions Whether the session id a server returns on {@code initialize} is kept, sent
      *     and finally deleted.
      * @param sessionId A session id the caller owns, sent but never deleted, or null.
+     * @param answers What the client declares, and answers the server's requests with.
      */
     record HttpOptions(
             org.restlet.Client client,
@@ -144,7 +175,8 @@ public interface McpLegacyEdge {
             Consumer<Request> customizer,
             List<String> versions,
             boolean sessions,
-            String sessionId) {}
+            String sessionId,
+            Answers answers) {}
 
     /**
      * Creates the server edge of an adapter.
@@ -192,6 +224,7 @@ public interface McpLegacyEdge {
      * @param maxMessageBytes The largest message.
      * @param maxConcurrentCalls The most exchanges at once.
      * @param timeout The request timeout.
+     * @param answers What the client declares, and answers the server's requests with.
      * @return The started client.
      */
     static Client stdio(
@@ -199,7 +232,8 @@ public interface McpLegacyEdge {
             List<String> versions,
             int maxMessageBytes,
             int maxConcurrentCalls,
-            Duration timeout) {
+            Duration timeout,
+            Answers answers) {
         try {
             channel.open(maxMessageBytes);
         } catch (IOException e) {
@@ -207,7 +241,14 @@ public interface McpLegacyEdge {
         }
         return McpLegacyClient.stdio(
                 new StdioMcpClientTransport(
-                        channel, false, versions, maxMessageBytes, maxConcurrentCalls, timeout),
+                        channel,
+                        false,
+                        versions,
+                        maxMessageBytes,
+                        maxConcurrentCalls,
+                        timeout,
+                        answers),
+                answers.capabilities(),
                 timeout);
     }
 }
