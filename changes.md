@@ -27,6 +27,10 @@ Changes log
         - The MCP client could refuse a call to a legacy server made right after the previous one
           when `maxConcurrentCalls` left no other slot: the call now frees its slot before it hands
           over its answer, as it does with a modern server (#1905).
+        - When a legacy server expired its session while `maxConcurrentCalls` left no other slot,
+          the MCP client failed the `initialize` handshake it starts again at once, logging an
+          error, and initialized again only on the next call: the request that hit the expiry now
+          frees its slot first (#1924).
         - The Netty server could make a client lose the response to an HTTP/1.1 request whose body
           was still arriving when the server closed the connection, such as an error answered
           without reading a chunked body: the client got a connection reset instead of the

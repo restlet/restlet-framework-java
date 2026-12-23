@@ -319,6 +319,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 if (sent.equals(owned)) {
                     throw new IOException("MCP session " + sent + " expired");
                 }
+                // The SDK client initializes again as soon as it hears of the expiry: the
+                // handshake must not be refused for want of the slot this exchange still holds.
+                release.run();
                 expired(sent);
             }
             if (!response.getStatus().isSuccess()) {
@@ -374,8 +377,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
 
     /**
      * Fails a request whose session expired. If that session is still the current one, it is
-     * forgotten and the SDK client told, which initializes again; a delayed answer for a session
-     * already replaced leaves the replacement alone.
+     * forgotten and the SDK client told, which initializes again at once: the caller frees its call
+     * slot first, else that handshake would be refused for want of it. A delayed answer for a
+     * session already replaced leaves the replacement alone.
      */
     private void expired(String sent) throws IOException {
         boolean current;
