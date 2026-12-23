@@ -19,8 +19,10 @@ import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
@@ -46,15 +48,16 @@ import reactor.util.context.ContextView;
  *
  * <p>At most as many requests as the client makes calls at once are answered at a time: past it, a
  * request is refused at once with an internal error, without running its handler, so a server can't
- * start handlers (and their model calls) without bound. As many refusals at most are sent at a
- * time; past both, a request is dropped, logged at {@code FINE}, and the server's own timeout
- * applies. A place is freed once the reply is sent. A handler still running when the call whose
- * stream carried its request is answered, or the exchange ends, is cancelled, and nothing is sent:
- * the server no longer waits. Cancelling a handler interrupts its thread, if it still runs there: a
- * handler that blocks, or whose {@link Mono} goes on elsewhere, must stop on interruption or
- * cancellation, or its work goes on past the place it freed. A reply already being sent then goes
- * on, so the transport's reply slots, one per answer and per refusal, fall short only while a reply
- * that timed out still unwinds. Closing the client cancels everything.
+ * start handlers (and their model calls) without bound. A request no handler answers takes no
+ * place: it is refused as not found. As many refusals at most are sent at a time; past both, a
+ * request is dropped, logged at {@code FINE}, and the server's own timeout applies. A place is
+ * freed once the reply is sent, or when the call whose stream carried the request is answered or
+ * its exchange ends: a handler still running then is cancelled, and nothing is sent, as the server
+ * no longer waits. Cancelling a handler interrupts its thread, if it still runs there: a handler
+ * that blocks, or whose {@link Mono} goes on elsewhere, must stop on interruption or cancellation,
+ * or its work goes on past the place it freed. A reply already being sent then goes on, holding a
+ * reply slot of the transport, which has one per answer, per refusal and per reply so outliving its
+ * exchange. Closing the client cancels everything.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());
@@ -81,8 +84,9 @@ final class McpLegacyAnswers {
     /**
      * @param answers What the client declared, and the handlers.
      * @param timeout The time limit of a handler.
-     * @param maxAnswers The most requests answered at a time, and the most refused at a time for
-     *     being past it: the transport needs twice as many reply slots.
+     * @param maxAnswers The most requests answered at a time, and the most refused at a time: the
+     *     transport needs three times as many reply slots, as many replies outliving their
+     *     exchange.
      */
     McpLegacyAnswers(McpLegacyEdge.Answers answers, Duration timeout, int maxAnswers) {
         this.answers = Objects.requireNonNull(answers, "answers");
@@ -98,7 +102,8 @@ final class McpLegacyAnswers {
      * @param request The request.
      * @param context The Reactor context the handler gets.
      * @param reply Sends the response.
-     * @return What cancels the handler, if it hasn't answered yet: a reply being sent goes on.
+     * @return What cancels the handler, if it hasn't answered yet, and frees its place: a reply
+     *     being sent goes on.
      */
     Disposable answer(
             McpSchema.JSONRPCRequest request,
@@ -110,29 +115,42 @@ final class McpLegacyAnswers {
         }
         Mono<Void> answered;
         Sinks.Empty<Void> ended = Sinks.empty();
-        if (running.tryAcquire()) {
+        Runnable free = () -> {};
+        Supplier<Mono<?>> handler = handler(request);
+        if (handler != null && running.tryAcquire()) {
+            AtomicBoolean held = new AtomicBoolean(true);
+            free =
+                    () -> {
+                        if (held.compareAndSet(true, false)) {
+                            running.release();
+                        }
+                    };
+            Runnable release = free;
             answered =
                     answer(request)
                             .contextWrite(context)
                             // Cancels the handler only: once answered, the reply is sent.
                             .takeUntilOther(ended.asMono())
                             .flatMap(reply)
-                            .doFinally(signal -> running.release());
+                            .doFinally(signal -> release.run());
         } else if (refusing.tryAcquire()) {
+            // A request no handler answers is refused as not found, without taking a place
             answered =
                     Mono.defer(
                                     () ->
                                             reply.apply(
-                                                    new McpSchema.JSONRPCResponse(
-                                                            McpSchema.JSONRPC_VERSION,
-                                                            request.id(),
-                                                            null,
-                                                            new McpSchema.JSONRPCResponse
-                                                                    .JSONRPCError(
+                                                    handler == null
+                                                            ? refusal(
+                                                                    request,
+                                                                    McpSchema.ErrorCodes
+                                                                            .METHOD_NOT_FOUND,
+                                                                    "Method not found: "
+                                                                            + request.method())
+                                                            : refusal(
+                                                                    request,
                                                                     McpSchema.ErrorCodes
                                                                             .INTERNAL_ERROR,
-                                                                    "Too many requests at once",
-                                                                    null))))
+                                                                    "Too many requests at once")))
                             .doFinally(signal -> refusing.release());
         } else {
             LOGGER.log(Level.FINE, "MCP server request dropped: too many at once");
@@ -160,7 +178,21 @@ final class McpLegacyAnswers {
             pending.remove(subscription);
             subscription.dispose();
         }
-        return ended::tryEmitEmpty;
+        // The exchange's end frees the place at once: a reply still being sent holds a reply slot
+        Runnable freed = free;
+        return () -> {
+            ended.tryEmitEmpty();
+            freed.run();
+        };
+    }
+
+    private static McpSchema.JSONRPCResponse refusal(
+            McpSchema.JSONRPCRequest request, int code, String message) {
+        return new McpSchema.JSONRPCResponse(
+                McpSchema.JSONRPC_VERSION,
+                request.id(),
+                null,
+                new McpSchema.JSONRPCResponse.JSONRPCError(code, message, null));
     }
 
     /** Cancels the answers still running, and refuses none after: the client is closing. */
@@ -204,21 +236,39 @@ final class McpLegacyAnswers {
 
     /** The handler's result, or a refusal when the capability isn't declared or handled. */
     private Mono<?> result(McpSchema.JSONRPCRequest request) {
+        Supplier<Mono<?>> handler = handler(request);
+        return handler == null
+                ? Mono.error(
+                        new McpException(
+                                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                                "Method not found: " + request.method()))
+                : handler.get();
+    }
+
+    /**
+     * What answers a request: the handler of a declared capability, the mode of an elicitation
+     * included.
+     *
+     * @param request The request.
+     * @return Calls the handler, or null if none answers the request.
+     */
+    private Supplier<Mono<?>> handler(McpSchema.JSONRPCRequest request) {
         var declared = answers.capabilities();
         switch (request.method()) {
             case McpSchema.METHOD_ROOTS_LIST -> {
                 if (declared.supportsRoots() && answers.roots() != null) {
-                    return answers.roots().get();
+                    return () -> answers.roots().get();
                 }
             }
             case McpSchema.METHOD_SAMPLING_CREATE_MESSAGE -> {
                 if (declared.supportsSampling() && answers.sampling() != null) {
-                    return answers.sampling()
-                            .apply(
-                                    params(
-                                            request,
-                                            io.modelcontextprotocol.modern.McpSchema
-                                                    .CreateMessageRequest.class));
+                    return () ->
+                            answers.sampling()
+                                    .apply(
+                                            params(
+                                                    request,
+                                                    io.modelcontextprotocol.modern.McpSchema
+                                                            .CreateMessageRequest.class));
                 }
             }
             case McpSchema.METHOD_ELICITATION_CREATE -> {
@@ -226,34 +276,33 @@ final class McpLegacyAnswers {
                         request.params() instanceof Map<?, ?> params ? params.get("mode") : null;
                 if (io.modelcontextprotocol.modern.McpSchema.ElicitUrlRequest.MODE.equals(mode)) {
                     if (declared.supportsElicitationUrl() && answers.url() != null) {
-                        return answers.url()
-                                .elicit(
-                                        params(
-                                                request,
-                                                io.modelcontextprotocol.modern.McpSchema
-                                                        .ElicitUrlRequest.class));
+                        return () ->
+                                answers.url()
+                                        .elicit(
+                                                params(
+                                                        request,
+                                                        io.modelcontextprotocol.modern.McpSchema
+                                                                .ElicitUrlRequest.class));
                     }
                 } else if ((mode == null
                                 || io.modelcontextprotocol.modern.McpSchema.ElicitFormRequest.MODE
                                         .equals(mode))
                         && declared.supportsElicitationForm()
                         && answers.form() != null) {
-                    return answers.form()
-                            .elicit(
-                                    params(
-                                            request,
-                                            io.modelcontextprotocol.modern.McpSchema
-                                                    .ElicitFormRequest.class));
+                    return () ->
+                            answers.form()
+                                    .elicit(
+                                            params(
+                                                    request,
+                                                    io.modelcontextprotocol.modern.McpSchema
+                                                            .ElicitFormRequest.class));
                 }
             }
             default -> {
-                // Refused below.
+                // None.
             }
         }
-        return Mono.error(
-                new McpException(
-                        McpSchema.ErrorCodes.METHOD_NOT_FOUND,
-                        "Method not found: " + request.method()));
+        return null;
     }
 
     /** The request's params on the modern type, or an invalid params error. */

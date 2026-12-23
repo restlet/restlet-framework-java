@@ -172,10 +172,10 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         this.answers = new McpLegacyAnswers(answers, timeout, maxConcurrentCalls);
         workers = new McpWorkers(maxConcurrentCalls, timeout);
         // Notifications, and the answers and refusals to a server's requests, both bounded by the
-        // call limit (McpLegacyAnswers)
+        // call limit (McpLegacyAnswers), and as many answers still sent after their exchange ended
         replies =
                 new McpWorkers(
-                        (int) Math.min(Integer.MAX_VALUE, 2L * maxConcurrentCalls + 1), timeout);
+                        (int) Math.min(Integer.MAX_VALUE, 3L * maxConcurrentCalls + 1), timeout);
     }
 
     @Override

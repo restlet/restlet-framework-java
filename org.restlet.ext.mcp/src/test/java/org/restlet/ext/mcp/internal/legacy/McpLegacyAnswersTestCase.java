@@ -239,7 +239,7 @@ class McpLegacyAnswersTestCase {
 
     /**
      * The end of the exchange cancels a handler that hasn't answered, and nothing is sent; a reply
-     * already being sent goes on, holding its place until it is sent.
+     * already being sent goes on, but frees its place.
      */
     @Test
     void anExchangeEndCancelsTheHandlerOnly() throws Exception {
@@ -296,9 +296,41 @@ class McpLegacyAnswersTestCase {
         }
         assertEquals(1, sent.size());
         second.dispose();
-        // Still sending: a third request is refused, not answered.
+        // Still sending, but its exchange ended: the place came back, a third request is answered.
         answers.answer(sample, Context.empty(), reply);
-        assertEquals(McpSchema.ErrorCodes.INTERNAL_ERROR, sent.get(1).error().code());
+        awaitCalls(calls, 3);
+        deadline = System.nanoTime() + WAIT.toNanos();
+        while (sent.size() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(2, sent.size());
+        assertNull(sent.get(1).error());
+        answers.close();
+    }
+
+    /** A request no handler answers takes no place: refused as not found, even with none left. */
+    @Test
+    void refusesUnansweredRequestsWithoutAPlace() {
+        var answers =
+                new McpLegacyAnswers(
+                        new McpLegacyEdge.Answers(
+                                FORM_ONLY, null, request -> Mono.never(), null, null),
+                        HANDLERS,
+                        1);
+        List<McpSchema.JSONRPCResponse> sent = new CopyOnWriteArrayList<>();
+        java.util.function.Function<McpSchema.JSONRPCResponse, Mono<Void>> reply =
+                response -> Mono.fromRunnable(() -> sent.add(response));
+
+        answers.answer(
+                request(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, sampling()),
+                Context.empty(),
+                reply);
+        answers.answer(request(McpSchema.METHOD_PING, Map.of()), Context.empty(), reply);
+        answers.answer(request(McpSchema.METHOD_ROOTS_LIST, Map.of()), Context.empty(), reply);
+
+        assertEquals(2, sent.size());
+        assertEquals(McpSchema.ErrorCodes.METHOD_NOT_FOUND, sent.get(0).error().code());
+        assertEquals(McpSchema.ErrorCodes.METHOD_NOT_FOUND, sent.get(1).error().code());
         answers.close();
     }
 
