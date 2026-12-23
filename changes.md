@@ -37,6 +37,12 @@ Changes log
         - `Request.getOriginalRef()` now honours the `X-Forwarded-Proto` and `X-Forwarded-Port`
           headers whatever the case of their names (for example `x-forwarded-proto`, as sent over
           HTTP/2), as the other headers already are (#1261).
+        - `DefaultSslContextFactory` now keeps the order of the enabled cipher suites and protocols,
+          given by the `enabledCipherSuites` and `enabledProtocols` parameters or the setters, minus
+          the unsupported and disabled ones and the repeated ones: they were passed to the SSL
+          sockets and engines in a random order, so a server preferring its own order did not
+          prefer the first suites of the list. Without an enabled list, the order of the supported
+          suites and protocols is kept (#1910).
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
           (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
           the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list
