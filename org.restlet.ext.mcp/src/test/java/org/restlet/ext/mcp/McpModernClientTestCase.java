@@ -420,6 +420,43 @@ class McpModernClientTestCase {
     }
 
     /**
+     * The overloads of the listings taking a Reactor context make their requests with it, which the
+     * call customizer gets; the others with an empty one (#1925).
+     */
+    @Test
+    void aListingsCallCustomizerGetsItsReactorContext() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        start(
+                "HTTP2",
+                null,
+                configured ->
+                        configured.setCallCustomizer(
+                                (request, context) ->
+                                        seen.add(
+                                                String.valueOf(
+                                                        context.getOrDefault("caller", "none")))));
+        Map<String, Runnable> listings = new java.util.LinkedHashMap<>();
+        listings.put("alice", () -> client.listTools(null, caller("alice")));
+        listings.put("bob", () -> client.listResources(null, caller("bob")));
+        listings.put("carol", () -> client.listResourceTemplates(null, caller("carol")));
+        listings.put("dave", () -> client.listPrompts(null, caller("dave")));
+        listings.put("none", () -> client.listTools(null));
+
+        for (Map.Entry<String, Runnable> listing : listings.entrySet()) {
+            int from = seen.size();
+            listing.getValue().run();
+            List<String> sent = List.copyOf(seen.subList(from, seen.size()));
+            assertFalse(sent.isEmpty(), listing.getKey());
+            assertEquals(
+                    List.of(listing.getKey()), sent.stream().distinct().toList(), seen.toString());
+        }
+    }
+
+    private static reactor.util.context.Context caller(String name) {
+        return reactor.util.context.Context.of("caller", name);
+    }
+
+    /**
      * The body of a request can be read again, so a request customizer can hash it, as the signer
      * of AWS Signature Version 4 does (#1777).
      */
