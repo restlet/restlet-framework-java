@@ -15,8 +15,8 @@ import java.io.OutputStream;
 import java.security.Principal;
 import java.security.cert.Certificate;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
-import java.util.Iterator;
 import java.util.List;
 import java.util.logging.Level;
 
@@ -40,7 +40,7 @@ import org.restlet.util.Series;
  * @author Jerome Louvel
  * @deprecated Will be removed in next major release.
  */
-@Deprecated
+@Deprecated(since = "2.6.0")
 public class ServletCall extends ServerCall {
 
     /** The HTTP Servlet request to wrap. */
@@ -110,7 +110,7 @@ public class ServletCall extends ServerCall {
             return Arrays.asList(certificateArray);
         }
 
-        return null;
+        return Collections.emptyList();
     }
 
     @Override
@@ -130,13 +130,37 @@ public class ServletCall extends ServerCall {
     }
 
     /**
-     * Returns the server domain name.
+     * Returns the server domain name, with an IPv6 literal between brackets
+     * as in a URI.
      * 
      * @return The server domain name.
      */
     @Override
     public String getHostDomain() {
-        return getRequest().getServerName();
+        return toUriHost(getRequest().getServerName());
+    }
+
+    /**
+     * Returns a host name as written in the authority of a URI. Some servlet
+     * containers return an IPv6 literal without its brackets (for example
+     * "::1" for a "Host: [::1]:8080" header), which Restlet would then write
+     * as "http://::1:8080" in the host reference. Such a literal is put
+     * between brackets, and the "%" separating its zone ID, if any, is
+     * written "%25" (RFC 6874). A host name without colon, or already
+     * bracketed, is returned as is.
+     * 
+     * @param host
+     *            The host name returned by the container.
+     * @return The host name as written in the authority of a URI.
+     */
+    static String toUriHost(String host) {
+        if ((host == null) || (host.indexOf(':') == -1)
+                || host.startsWith("[")) {
+            return host;
+        }
+
+        // An unbracketed literal is in its raw form, its zone ID not encoded
+        return '[' + host.replace("%", "%25") + ']';
     }
 
     /**
@@ -289,8 +313,8 @@ public class ServletCall extends ServerCall {
         Object sessionId = getRequest().getAttribute(
                 "jakarta.servlet.request.ssl_session_id");
 
-        if (sessionId instanceof String) {
-            return (String) sessionId;
+        if (sessionId instanceof String id) {
+            return id;
         }
 
         /*
@@ -300,8 +324,8 @@ public class ServletCall extends ServerCall {
         sessionId = getRequest().getAttribute(
                 "jakarta.servlet.request.ssl_session");
 
-        if (sessionId instanceof String) {
-            return (String) sessionId;
+        if (sessionId instanceof String id) {
+            return id;
         }
 
         return null;
@@ -348,23 +372,10 @@ public class ServletCall extends ServerCall {
         // the Servlet containers are expected to commit their response.
         if (Status.isError(getStatusCode()) && (response.getEntity() == null)) {
             try {
-                // Add the response headers
-                Header header;
-
-                for (Iterator<Header> iter = getResponseHeaders().iterator(); iter
-                        .hasNext();) {
-                    header = iter.next();
-
-                    // We don't need to set the content length, especially
-                    // because it could send the response too early on some
-                    // containers (ex: Tomcat 5.0).
-                    if (!header.getName().equals(
-                            HeaderConstants.HEADER_CONTENT_LENGTH)) {
-                        getResponse().addHeader(header.getName(),
-                                header.getValue());
-                    }
-                }
-
+                // We don't need to set the content length, especially
+                // because it could send the response too early on some
+                // containers (ex: Tomcat 5.0).
+                addResponseHeadersExceptContentLength();
                 getResponse().sendError(getStatusCode(), getReasonPhrase());
             } catch (IOException ioe) {
                 getLogger().log(Level.WARNING,
@@ -377,21 +388,7 @@ public class ServletCall extends ServerCall {
             // Add the response headers after setting the status because
             // otherwise some containers (ex: Tomcat 5.0) immediately send
             // the response if a "Content-Length: 0" header is found.
-            Header header;
-            Header contentLengthHeader = null;
-
-            for (Iterator<Header> iter = getResponseHeaders().iterator(); iter
-                    .hasNext();) {
-                header = iter.next();
-
-                if (header.getName().equals(
-                        HeaderConstants.HEADER_CONTENT_LENGTH)) {
-                    contentLengthHeader = header;
-                } else {
-                    getResponse()
-                            .addHeader(header.getName(), header.getValue());
-                }
-            }
+            Header contentLengthHeader = addResponseHeadersExceptContentLength();
 
             if (contentLengthHeader != null) {
                 getResponse().addHeader(contentLengthHeader.getName(),
@@ -400,6 +397,26 @@ public class ServletCall extends ServerCall {
 
             super.sendResponse(response);
         }
+    }
+
+    /**
+     * Adds the response headers to the Servlet response, except the
+     * "Content-Length" header.
+     * 
+     * @return The "Content-Length" header that was skipped, or null.
+     */
+    private Header addResponseHeadersExceptContentLength() {
+        Header contentLengthHeader = null;
+
+        for (Header header : getResponseHeaders()) {
+            if (header.getName().equals(HeaderConstants.HEADER_CONTENT_LENGTH)) {
+                contentLengthHeader = header;
+            } else {
+                getResponse().addHeader(header.getName(), header.getValue());
+            }
+        }
+
+        return contentLengthHeader;
     }
 
 }
