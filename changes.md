@@ -52,6 +52,14 @@ Changes log
           a value that is not a port number. The first entry of the list is used, as for
           `X-Forwarded-Proto` (`https,http`), which was taken whole as the scheme. An empty or
           invalid first entry leaves the port or the scheme of the request unchanged. Issue #1385.
+        - A `Directory` negotiating content served an arbitrary variant of an incomplete name, such
+          as `test.txt` with the files `test.fr.txt` and `test.es.txt`, whatever the preferences of
+          the client, unless the default language of the `MetadataService` matched none of them:
+          the FILE client answered the name with the first file found with the same base name and
+          compatible metadata. When several files match such a name, the FILE client now lets the
+          `Directory` negotiate among them (`EntityClientHelper.ATTRIBUTE_CALLER_NEGOTIATES`
+          request attribute). A direct FILE request, a `Directory` without negotiation and a name
+          with a single matching file keep the former lookup. Issue #908.
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
           (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
           the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list
