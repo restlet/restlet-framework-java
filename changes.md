@@ -59,7 +59,9 @@ Changes log
           compatible metadata. When several files match such a name, the FILE client now lets the
           `Directory` negotiate among them (`EntityClientHelper.ATTRIBUTE_CALLER_NEGOTIATES`
           request attribute). A direct FILE request, a `Directory` without negotiation and a name
-          with a single matching file keep the former lookup. Issue #908.
+          with a single matching file keep the former lookup. When it lists the variants, the
+          `Directory` now also keeps a base name with a dot whole, such as `report.2024` for
+          `report.2024.fr.pdf`, where it cut it at the first dot and found no variant. Issue #908.
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
           (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
           the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list

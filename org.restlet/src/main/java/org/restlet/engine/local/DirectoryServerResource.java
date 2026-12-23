@@ -752,12 +752,9 @@ public class DirectoryServerResource extends ServerResource {
             String fullEntryName =
                     (lastSlashIndex == -1) ? entryUri : entryUri.substring(lastSlashIndex + 1);
 
-            // Remove the extensions from the base name
-            int firstDotIndex = fullEntryName.indexOf('.');
-            String baseEntryName =
-                    (firstDotIndex != -1)
-                            ? fullEntryName.substring(0, firstDotIndex)
-                            : fullEntryName;
+            // Remove the extensions from the base name, as for the base name of the target, so
+            // that a base name with a dot such as "report.2024" is kept whole.
+            String baseEntryName = Entity.getBaseName(fullEntryName, getMetadataService());
 
             if (baseEntryName.equals(this.baseName)) { // Valid variant
                 // Test if the variant is included in the base prototype variant

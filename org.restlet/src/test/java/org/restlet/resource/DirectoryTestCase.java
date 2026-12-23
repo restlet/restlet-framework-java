@@ -31,6 +31,7 @@ import static org.restlet.data.Status.SUCCESS_OK;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -318,21 +319,29 @@ class DirectoryTestCase {
     /**
      * Requesting a name with an extension, such as "test.txt", must let the Directory negotiate
      * between the variants sharing that name ("test.fr.txt" and "test.es.txt"), even when the
-     * default language matches one of them or is not set. Issue #908.
+     * default language matches one of them or is not set, and when the base name has a dot
+     * ("report.2024"). Issue #908.
      */
     @ParameterizedTest
     @CsvSource({
-        "true,,es",
-        "true,,fr",
-        "true,fr,es",
-        "true,es,fr",
-        "false,,es",
-        "false,,fr",
-        "false,fr,es",
-        "false,es,fr"
+        "true,,es,test",
+        "true,,fr,test",
+        "true,fr,es,test",
+        "true,es,fr,test",
+        "false,,es,test",
+        "false,,fr,test",
+        "false,fr,es,test",
+        "false,es,fr,test",
+        "true,,es,report.2024",
+        "true,fr,es,report.2024",
+        "false,,es,report.2024",
+        "false,fr,es,report.2024"
     })
     void testNegotiationOfAnIncompleteName(
-            boolean extensionsTunnel, String defaultLanguage, String acceptedLanguage)
+            boolean extensionsTunnel,
+            String defaultLanguage,
+            String acceptedLanguage,
+            String baseName)
             throws IOException {
         Language previousDefaultLanguage = application.getMetadataService().getDefaultLanguage();
         try {
@@ -343,11 +352,11 @@ class DirectoryTestCase {
                             (defaultLanguage == null) ? null : Language.valueOf(defaultLanguage));
             this.testDir = Files.createTempDirectory("testNegotiationOfAnIncompleteName").toFile();
             application.setTestDirectory(testDir);
-            Files.writeString(new File(testDir, "test.fr.txt").toPath(), "fr");
-            Files.writeString(new File(testDir, "test.es.txt").toPath(), "es");
+            Files.writeString(new File(testDir, baseName + ".fr.txt").toPath(), "fr");
+            Files.writeString(new File(testDir, baseName + ".es.txt").toPath(), "es");
 
             Response response =
-                    new TestRequest(this.webSiteURL, "test.txt")
+                    new TestRequest(this.webSiteURL, baseName + ".txt")
                             .baseRef(this.webSiteURL)
                             .accept(Language.valueOf(acceptedLanguage))
                             .handle(GET);
@@ -357,7 +366,7 @@ class DirectoryTestCase {
             // The complete name still targets its file, whatever the preferences.
             String otherLanguage = "fr".equals(acceptedLanguage) ? "es" : "fr";
             response =
-                    new TestRequest(this.webSiteURL, "test." + otherLanguage + ".txt")
+                    new TestRequest(this.webSiteURL, baseName + "." + otherLanguage + ".txt")
                             .baseRef(this.webSiteURL)
                             .accept(Language.valueOf(acceptedLanguage))
                             .handle(GET);
@@ -370,7 +379,7 @@ class DirectoryTestCase {
 
     /**
      * A Directory that does not negotiate content keeps serving a variant of an incomplete name, as
-     * before the fix of issue #908.
+     * before the fix of issue #908, even with several variants.
      */
     @Test
     void testIncompleteNameWithoutNegotiation() throws IOException {
@@ -383,13 +392,14 @@ class DirectoryTestCase {
             application.setTestDirectory(testDir);
             application.getDirectory().setNegotiatingContent(false);
             Files.writeString(new File(testDir, "test.fr.txt").toPath(), "fr");
+            Files.writeString(new File(testDir, "test.es.txt").toPath(), "es");
 
             Response response =
                     new TestRequest(this.webSiteURL, "test.txt")
                             .baseRef(this.webSiteURL)
                             .handle(GET);
             assertEquals(SUCCESS_OK, response.getStatus());
-            assertEquals("fr", response.getEntityAsText());
+            assertTrue(Set.of("fr", "es").contains(response.getEntityAsText()));
         } finally {
             application.getMetadataService().setDefaultLanguage(previousDefaultLanguage);
         }
