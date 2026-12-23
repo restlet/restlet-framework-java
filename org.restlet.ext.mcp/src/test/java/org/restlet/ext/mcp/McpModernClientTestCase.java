@@ -445,7 +445,7 @@ class McpModernClientTestCase {
         for (Map.Entry<String, Runnable> listing : listings.entrySet()) {
             int from = seen.size();
             listing.getValue().run();
-            List<String> sent = seen.subList(from, seen.size());
+            List<String> sent = List.copyOf(seen.subList(from, seen.size()));
             assertFalse(sent.isEmpty(), listing.getKey());
             assertEquals(
                     List.of(listing.getKey()), sent.stream().distinct().toList(), seen.toString());

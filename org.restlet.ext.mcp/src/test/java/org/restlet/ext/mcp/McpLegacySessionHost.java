@@ -221,7 +221,8 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                                 var stream = session.responseStream(new SseTransport(sink, kinds));
                                 (first == null
                                                 ? Mono.empty()
-                                                : first.apply(stream).onErrorComplete())
+                                                : Mono.defer(() -> first.apply(stream))
+                                                        .onErrorComplete())
                                         .then(Mono.defer(() -> stream.handle(rpc)))
                                         .block(timeout);
                             }));
