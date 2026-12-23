@@ -20,6 +20,7 @@ import java.security.*;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
@@ -56,14 +57,16 @@ import java.util.Set;
  * <td>String</td>
  * <td>null</td>
  * <td>Whitespace-separated list of enabled cipher suites and/or can be
- * specified multiple times</td>
+ * specified multiple times, in preference order. The cipher suites are used
+ * in this order, minus the unsupported and disabled ones.</td>
  * </tr>
  * <tr>
  * <td>enabledProtocols</td>
  * <td>String (see Java Secure Socket Extension (JSSE) reference guide)</td>
  * <td>null</td>
  * <td>Whitespace-separated list of enabled SSL/TLS protocol names and/or can be
- * specified multiple times. Used when creating SSL sockets and engines.</td>
+ * specified multiple times. Used when creating SSL sockets and engines, in this
+ * order, minus the unsupported and disabled ones.</td>
  * </tr>
  * <tr>
  * <td>keyManagerAlgorithm</td>
@@ -170,6 +173,44 @@ import java.util.Set;
  */
 public class DefaultSslContextFactory extends SslContextFactory {
 
+	/** The system property giving the password of the key in the keystore. */
+	private static final String PROPERTY_KEY_PASSWORD = "javax.net.ssl.keyPassword";
+
+	/** The system property giving the password of the keystore. */
+	private static final String PROPERTY_KEY_STORE_PASSWORD = "javax.net.ssl.keyStorePassword";
+
+	/** The system property giving the password of the trust store. */
+	private static final String PROPERTY_TRUST_STORE_PASSWORD = "javax.net.ssl.trustStorePassword";
+
+	/** The system property giving the home directory of the user. */
+	private static final String PROPERTY_USER_HOME = "user.home";
+
+	/**
+	 * Returns the default keystore path, the ".keystore" file in the home
+	 * directory of the user.
+	 *
+	 * @return The default keystore path, or null if the home directory is unknown.
+	 */
+	private static String getDefaultKeyStorePath() {
+		String userHome = System.getProperty(PROPERTY_USER_HOME);
+
+		if (userHome == null) {
+			return null;
+		}
+
+		return userHome.endsWith("/") ? userHome + ".keystore" : userHome + "/.keystore";
+	}
+
+	/**
+	 * Returns the characters of a value.
+	 *
+	 * @param value The value, or null.
+	 * @return The characters of the value, or null.
+	 */
+	private static char[] toCharArray(String value) {
+		return (value != null) ? value.toCharArray() : null;
+	}
+
 	/** The whitespace-separated list of disabled cipher suites. */
 	private volatile String[] disabledCipherSuites = null;
 
@@ -188,22 +229,14 @@ public class DefaultSslContextFactory extends SslContextFactory {
 			javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
 
 	/** The password for the key in the keystore (as a String). */
-	private volatile char[] keyStoreKeyPassword = (System.getProperty("javax.net.ssl.keyPassword",
-			System.getProperty("javax.net.ssl.keyStorePassword")) != null) ? System
-					.getProperty("javax.net.ssl.keyPassword", System.getProperty("javax.net.ssl.keyStorePassword"))
-					.toCharArray() : null;
+	private volatile char[] keyStoreKeyPassword = toCharArray(
+			System.getProperty(PROPERTY_KEY_PASSWORD, System.getProperty(PROPERTY_KEY_STORE_PASSWORD)));
 
 	/** The password for the keystore (as a String). */
-	private volatile char[] keyStorePassword = (System.getProperty("javax.net.ssl.keyStorePassword") != null)
-			? System.getProperty("javax.net.ssl.keyStorePassword").toCharArray()
-			: null;
+	private volatile char[] keyStorePassword = toCharArray(System.getProperty(PROPERTY_KEY_STORE_PASSWORD));
 
 	/** The path to the KeyStore file. */
-	private volatile String keyStorePath = System
-			.getProperty("javax.net.ssl.keyStore",
-					(System.getProperty("user.home") != null) ? ((System.getProperty("user.home").endsWith("/"))
-							? System.getProperty("user.home") + ".keystore"
-							: System.getProperty("user.home") + "/.keystore") : null);
+	private volatile String keyStorePath = System.getProperty("javax.net.ssl.keyStore", getDefaultKeyStorePath());
 
 	/** The name of the keystore provider. */
 	private volatile String keyStoreProvider = System.getProperty("javax.net.ssl.keyStoreProvider");
@@ -226,9 +259,7 @@ public class DefaultSslContextFactory extends SslContextFactory {
 			javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
 
 	/** The password for the trust store keystore. */
-	private volatile char[] trustStorePassword = (System.getProperty("javax.net.ssl.trustStorePassword") != null)
-			? System.getProperty("javax.net.ssl.trustStorePassword").toCharArray()
-			: null;
+	private volatile char[] trustStorePassword = toCharArray(System.getProperty(PROPERTY_TRUST_STORE_PASSWORD));
 
 	/** The path to the trust store (keystore) file. */
 	private volatile String trustStorePath = System.getProperty("javax.net.ssl.trustStore");
@@ -428,53 +459,59 @@ public class DefaultSslContextFactory extends SslContextFactory {
 	}
 
 	/**
-	 * Returns the selected cipher suites. The selection is the subset of supported
-	 * suites that are both in the enabled suites and out of the disabled suites.
-	 * 
+	 * Returns the selected cipher suites. Each supported suite is kept unless it is disabled or, when
+	 * enabled suites are set, absent from them. The order is that of the enabled suites when they are
+	 * set, otherwise that of the supported suites: a server honoring its own preference picks the
+	 * first one that the client supports. A suite listed several times is kept once.
+	 *
 	 * @param supportedCipherSuites The initial cipher suites to restrict.
 	 * @return The selected cipher suites.
 	 */
 	public String[] getSelectedCipherSuites(String[] supportedCipherSuites) {
-		Set<String> resultSet = new HashSet<String>();
-
-		if (supportedCipherSuites != null) {
-			for (String supportedCipherSuite : supportedCipherSuites) {
-				if (((getEnabledCipherSuites() == null)
-						|| Arrays.asList(getEnabledCipherSuites()).contains(supportedCipherSuite))
-						&& ((getDisabledCipherSuites() == null)
-								|| !Arrays.asList(getDisabledCipherSuites()).contains(supportedCipherSuite))) {
-					resultSet.add(supportedCipherSuite);
-				}
-			}
-		}
-
-		String[] result = new String[resultSet.size()];
-		return resultSet.toArray(result);
+		return select(supportedCipherSuites, getEnabledCipherSuites(), getDisabledCipherSuites());
 	}
 
 	/**
-	 * Returns the selected SSL protocols. The selection is the subset of supported
-	 * protocols whose name starts with the name of {@link #getEnabledProtocols()} name.
-	 * 
-	 * @param supportedProtocols The selected SSL protocols.
+	 * Returns the selected SSL protocols. Each supported protocol is kept unless it is disabled or,
+	 * when enabled protocols are set, absent from them. The order is that of the enabled protocols
+	 * when they are set, otherwise that of the supported protocols. A protocol listed several times
+	 * is kept once.
+	 *
+	 * @param supportedProtocols The initial SSL protocols to restrict.
 	 * @return The selected SSL protocols.
 	 */
 	public String[] getSelectedSslProtocols(String[] supportedProtocols) {
-		Set<String> resultSet = new HashSet<String>();
+		return select(supportedProtocols, getEnabledProtocols(), getDisabledProtocols());
+	}
 
-		if (supportedProtocols != null) {
-			for (String supportedProtocol : supportedProtocols) {
-				if (((getEnabledProtocols() == null)
-						|| Arrays.asList(getEnabledProtocols()).contains(supportedProtocol))
-						&& ((getDisabledProtocols() == null)
-								|| !Arrays.asList(getDisabledProtocols()).contains(supportedProtocol))) {
-					resultSet.add(supportedProtocol);
-				}
+	/**
+	 * Selects among supported names, in the order of the enabled ones if any.
+	 *
+	 * @param supported The supported names.
+	 * @param enabled The enabled names, in preference order, or null to keep all supported names in
+	 *     their order.
+	 * @param disabled The disabled names, or null.
+	 * @return The selected names, without duplicates.
+	 */
+	private static String[] select(String[] supported, String[] enabled, String[] disabled) {
+		if (supported == null) {
+			return new String[0];
+		}
+
+		Set<String> supportedSet = new HashSet<>(Arrays.asList(supported));
+		Set<String> disabledSet =
+				(disabled == null)
+						? Collections.<String>emptySet()
+						: new HashSet<>(Arrays.asList(disabled));
+		Set<String> result = new LinkedHashSet<>();
+
+		for (String name : (enabled == null) ? supported : enabled) {
+			if (supportedSet.contains(name) && !disabledSet.contains(name)) {
+				result.add(name);
 			}
 		}
 
-		String[] result = new String[resultSet.size()];
-		return resultSet.toArray(result);
+		return result.toArray(new String[0]);
 	}
 
 	/**
@@ -523,6 +560,28 @@ public class DefaultSslContextFactory extends SslContextFactory {
 	}
 
 	/**
+	 * Parses the names given by a parameter as whitespace-separated lists, possibly repeated. The
+	 * order of the names is kept and a name given several times is kept once.
+	 *
+	 * @param parameters The parameters.
+	 * @param name The name of the parameter.
+	 * @return The names in the order given, or null if there are none.
+	 */
+	private static String[] parseNames(Series<Parameter> parameters, String name) {
+		Set<String> result = new LinkedHashSet<>();
+
+		for (String series : parameters.getValuesArray(name)) {
+			for (String value : series.trim().split("\\s+")) {
+				if (!value.isEmpty()) {
+					result.add(value);
+				}
+			}
+		}
+
+		return result.isEmpty() ? null : result.toArray(new String[0]);
+	}
+
+	/**
 	 * Sets the following options according to parameters that may have been set up
 	 * directly in the HttpsClientHelper or HttpsServerHelper parameters. See class
 	 * Javadocs for the list of parameters supported.
@@ -532,77 +591,18 @@ public class DefaultSslContextFactory extends SslContextFactory {
 	 */
 	@Override
 	public void init(Series<Parameter> helperParameters) {
-		// Parses and set the disabled cipher suites
-		String[] disabledCipherSuitesArray = helperParameters.getValuesArray("disabledCipherSuites");
-		Set<String> disabledCipherSuites = new HashSet<>();
-
-		for (String disabledCipherSuiteSeries : disabledCipherSuitesArray) {
-            Collections.addAll(disabledCipherSuites, disabledCipherSuiteSeries.split(" "));
-		}
-
-        if (disabledCipherSuites.isEmpty()) {
-            setDisabledCipherSuites(null);
-        } else {
-            disabledCipherSuitesArray = new String[disabledCipherSuites.size()];
-            disabledCipherSuites.toArray(disabledCipherSuitesArray);
-            setDisabledCipherSuites(disabledCipherSuitesArray);
-        }
-
-        // Parses and set the disabled protocols
-		String[] disabledProtocolsArray = helperParameters.getValuesArray("disabledProtocols");
-		Set<String> disabledProtocols = new HashSet<>();
-
-		for (String disabledProtocolsSeries : disabledProtocolsArray) {
-            Collections.addAll(disabledProtocols, disabledProtocolsSeries.split(" "));
-		}
-
-        if (disabledProtocols.isEmpty()) {
-            setDisabledProtocols(null);
-        } else {
-            disabledProtocolsArray = new String[disabledProtocols.size()];
-            disabledProtocols.toArray(disabledProtocolsArray);
-            setDisabledProtocols(disabledProtocolsArray);
-        }
-
-        // Parses and set the enabled cipher suites
-		String[] enabledCipherSuitesArray = helperParameters.getValuesArray("enabledCipherSuites");
-		Set<String> enabledCipherSuites = new HashSet<>();
-
-		for (String enabledCipherSuiteSeries : enabledCipherSuitesArray) {
-            Collections.addAll(enabledCipherSuites, enabledCipherSuiteSeries.split(" "));
-		}
-
-        if (enabledCipherSuites.isEmpty()) {
-            setEnabledCipherSuites(null);
-        } else {
-            enabledCipherSuitesArray = new String[enabledCipherSuites.size()];
-            enabledCipherSuites.toArray(enabledCipherSuitesArray);
-            setEnabledCipherSuites(enabledCipherSuitesArray);
-        }
-
-        // Parses and set the enabled protocols
-		String[] enabledProtocolsArray = helperParameters.getValuesArray("enabledProtocols");
-		Set<String> enabledProtocols = new HashSet<>();
-
-		for (String enabledProtocolSeries : enabledProtocolsArray) {
-            Collections.addAll(enabledProtocols, enabledProtocolSeries.split(" "));
-		}
-
-        if (enabledProtocols.isEmpty()) {
-            setEnabledProtocols(null);
-        } else {
-            enabledProtocolsArray = new String[enabledProtocols.size()];
-            enabledProtocols.toArray(enabledProtocolsArray);
-            setEnabledProtocols(enabledProtocolsArray);
-        }
+		setDisabledCipherSuites(parseNames(helperParameters, "disabledCipherSuites"));
+		setDisabledProtocols(parseNames(helperParameters, "disabledProtocols"));
+		setEnabledCipherSuites(parseNames(helperParameters, "enabledCipherSuites"));
+		setEnabledProtocols(parseNames(helperParameters, "enabledProtocols"));
 
         setKeyManagerAlgorithm(helperParameters.getFirstValue("keyManagerAlgorithm", true,
 				System.getProperty("ssl.KeyManagerFactory.algorithm",
 						javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())));
 		setKeyStorePassword(helperParameters.getFirstValue("keyStorePassword", true,
-				System.getProperty("javax.net.ssl.keyStorePassword", "")));
+				System.getProperty(PROPERTY_KEY_STORE_PASSWORD, "")));
 		setKeyStoreKeyPassword(
-				helperParameters.getFirstValue("keyPassword", true, System.getProperty("javax.net.ssl.keyPassword")));
+				helperParameters.getFirstValue("keyPassword", true, System.getProperty(PROPERTY_KEY_PASSWORD)));
 
 		if (this.keyStoreKeyPassword == null) {
 			this.keyStoreKeyPassword = this.keyStorePassword;
@@ -620,7 +620,7 @@ public class DefaultSslContextFactory extends SslContextFactory {
 				System.getProperty("ssl.TrustManagerFactory.algorithm",
 						javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())));
 		setTrustStorePassword(helperParameters.getFirstValue("trustStorePassword", true,
-				System.getProperty("javax.net.ssl.trustStorePassword")));
+				System.getProperty(PROPERTY_TRUST_STORE_PASSWORD)));
 		setTrustStorePath(
 				helperParameters.getFirstValue("trustStorePath", true, System.getProperty("javax.net.ssl.trustStore")));
 		setTrustStoreType(helperParameters.getFirstValue("trustStoreType", true,
@@ -656,6 +656,7 @@ public class DefaultSslContextFactory extends SslContextFactory {
 	 * @return a keystore.
 	 * @throws Exception
 	 */
+	@SuppressWarnings("java:S112") // Kept for the subclasses that override this method.
 	protected KeyStore loadKeyStore(String path, String provider, String type, char[] password) throws Exception {
 		final String nonNullKeyStoreType = (type != null) ? type : KeyStore.getDefaultType();
 		final KeyStore keyStore = (provider != null)
