@@ -16,6 +16,7 @@ import io.modelcontextprotocol.spec.McpSchema;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,20 +48,28 @@ import reactor.util.context.ContextView;
  * request is refused at once with an internal error, without running its handler, so a server can't
  * start handlers (and their model calls) without bound. As many refusals at most are sent at a
  * time; past both, a request is dropped, logged at {@code FINE}, and the server's own timeout
- * applies. A place is freed once the reply is sent. A handler still running when the exchange whose
- * stream carried its request ends is cancelled, and nothing is sent: the server no longer waits. A
- * reply already being sent then goes on, so the transport's reply slots, one per answer and per
- * refusal, fall short only while a reply that timed out still unwinds. Closing the client cancels everything.
+ * applies. A place is freed once the reply is sent. A handler still running when the call whose
+ * stream carried its request is answered, or the exchange ends, is cancelled, and nothing is sent:
+ * the server no longer waits. Cancelling a handler interrupts its thread, if it still runs there: a
+ * handler that blocks, or whose {@link Mono} goes on elsewhere, must stop on interruption or
+ * cancellation, or its work goes on past the place it freed. A reply already being sent then goes
+ * on, so the transport's reply slots, one per answer and per refusal, fall short only while a reply
+ * that timed out still unwinds. Closing the client cancels everything.
  */
 final class McpLegacyAnswers {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyAnswers.class.getName());
 
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
 
-    /** The handlers' threads: one virtual thread each, no shared pool to exhaust. */
+    /**
+     * The handlers' threads: one virtual thread each, no shared pool to exhaust. An executor
+     * service, so that cancelling a handler interrupts its thread.
+     */
     private static final Scheduler HANDLERS =
-            Schedulers.fromExecutor(
-                    task -> Thread.ofVirtual().name("restlet-mcp-legacy-answer").start(task));
+            Schedulers.fromExecutorService(
+                    Executors.newThreadPerTaskExecutor(
+                            Thread.ofVirtual().name("restlet-mcp-legacy-answer").factory()),
+                    "restlet-mcp-legacy-answer");
 
     private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
     private final McpLegacyEdge.Answers answers;

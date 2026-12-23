@@ -48,6 +48,7 @@ import org.restlet.representation.EventStreamReader;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
+import reactor.util.context.Context;
 import reactor.util.context.ContextView;
 
 /**
@@ -237,21 +238,44 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // A reply to a server request, or a notification such as notifications/initialized, may be
         // sent while the exchange it follows still holds its call slot: it takes a reply slot.
         McpWorkers admission = message instanceof McpSchema.JSONRPCRequest ? workers : replies;
-        // The context of the call: the requests the server sends on its stream are answered with it
+        // The context of the call: the requests the server sends on its stream are answered with
+        // it.
+        // Its slot is freed before its response is handed over, which may start the next call.
         return Mono.deferContextual(
                 context ->
                         admission.submit(
-                                () -> exchange(message, active, context),
+                                release -> exchange(message, active, context, release),
                                 () -> {
                                     Request request = active.get();
                                     if (request != null) {
                                         request.abort();
                                     }
-                                }));
+                                },
+                                timeout));
     }
 
+    /**
+     * What an exchange needs while reading its response.
+     *
+     * @param id The id of the request awaiting its response.
+     * @param initializing Whether the request is {@code initialize}.
+     * @param context The context the server's requests on the stream are answered with.
+     * @param answers The answers to the server's requests, cancelled once the call is answered or
+     *     the exchange ends.
+     * @param release Frees the call slot of the exchange.
+     */
+    private record Exchange(
+            Object id,
+            boolean initializing,
+            ContextView context,
+            Disposable.Composite answers,
+            Runnable release) {}
+
     private void exchange(
-            McpSchema.JSONRPCMessage message, AtomicReference<Request> active, ContextView context)
+            McpSchema.JSONRPCMessage message,
+            AtomicReference<Request> active,
+            ContextView context,
+            Runnable release)
             throws IOException {
         if (closed || incoming == null) {
             throw new IOException("MCP transport is not connected");
@@ -318,12 +342,15 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 accepted(response);
                 return;
             }
+            // A handshake, after an expired session too, is the SDK's own: not the call's
             readResponse(
                     response,
-                    ((McpSchema.JSONRPCRequest) message).id(),
-                    initializing,
-                    context,
-                    exchangeAnswers);
+                    new Exchange(
+                            ((McpSchema.JSONRPCRequest) message).id(),
+                            initializing,
+                            initializing ? Context.empty() : context,
+                            exchangeAnswers,
+                            release));
         } finally {
             exchangeAnswers.dispose();
             if (response != null && response.getEntity() != null) {
@@ -366,13 +393,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         throw new IOException("MCP session " + sent + " expired", expired);
     }
 
-    private void readResponse(
-            Response response,
-            Object id,
-            boolean initializing,
-            ContextView context,
-            Disposable.Composite exchangeAnswers)
-            throws IOException {
+    private void readResponse(Response response, Exchange exchange) throws IOException {
         if (response.getEntity() == null || response.getEntity().getMediaType() == null) {
             throw new IOException("Missing MCP response entity or media type");
         }
@@ -386,27 +407,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 if (!deliver(
                         McpSchema.deserializeJsonRpcMessage(
                                 mapper, McpMessages.utf8(McpMessages.read(input, maxMessageBytes))),
-                        id,
-                        initializing,
-                        context,
-                        exchangeAnswers)) {
+                        exchange)) {
                     throw new IOException("MCP JSON response must contain the correlated response");
                 }
             } else if (MediaType.TEXT_EVENT_STREAM.isCompatible(mediaType)) {
-                readEvents(input, id, initializing, context, exchangeAnswers);
+                readEvents(input, exchange);
             } else {
                 throw new IOException("Unsupported MCP response media type: " + mediaType);
             }
         }
     }
 
-    private void readEvents(
-            InputStream input,
-            Object id,
-            boolean initializing,
-            ContextView context,
-            Disposable.Composite exchangeAnswers)
-            throws IOException {
+    private void readEvents(InputStream input, Exchange exchange) throws IOException {
         Reader decoded =
                 new InputStreamReader(
                         input,
@@ -421,10 +433,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                         && !event.getData().isEmpty()
                         && deliver(
                                 McpSchema.deserializeJsonRpcMessage(mapper, event.getData()),
-                                id,
-                                initializing,
-                                context,
-                                exchangeAnswers)) {
+                                exchange)) {
                     return;
                 }
             }
@@ -432,29 +441,32 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         }
     }
 
-    private boolean deliver(
-            McpSchema.JSONRPCMessage message,
-            Object id,
-            boolean initializing,
-            ContextView context,
-            Disposable.Composite exchangeAnswers)
+    private boolean deliver(McpSchema.JSONRPCMessage message, Exchange exchange)
             throws IOException {
-        if (message instanceof McpSchema.JSONRPCResponse rpc && !Objects.equals(id, rpc.id())) {
+        if (message instanceof McpSchema.JSONRPCResponse rpc
+                && !Objects.equals(exchange.id(), rpc.id())) {
             throw new IOException("MCP response id does not match its HTTP request");
         }
         if (message instanceof McpSchema.JSONRPCRequest request) {
             // Answered, or refused, on its own exchange, without holding up the stream: by the
             // handler of a declared capability, with the context of the call this stream answers.
-            // Its handler is cancelled when this exchange ends: the server no longer awaits it.
-            exchangeAnswers.add(answers.answer(request, context, this::sendMessage));
+            // Its handler is cancelled once the call is answered or this exchange ends: the server
+            // no longer awaits it.
+            exchange.answers().add(answers.answer(request, exchange.context(), this::sendMessage));
             return false;
         }
-        if (initializing
+        if (exchange.initializing()
                 && message instanceof McpSchema.JSONRPCResponse rpc
                 && rpc.result() instanceof java.util.Map<?, ?> result
                 && result.get("protocolVersion") instanceof String version
                 && versions.contains(version)) {
             negotiated = version;
+        }
+        if (message instanceof McpSchema.JSONRPCResponse) {
+            // The call is answered: its handlers left are cancelled, freeing their places, and its
+            // slot is free, for the call its caller may make next.
+            exchange.answers().dispose();
+            exchange.release().run();
         }
         incoming.apply(Mono.just(message)).block(timeout);
         return message instanceof McpSchema.JSONRPCResponse;

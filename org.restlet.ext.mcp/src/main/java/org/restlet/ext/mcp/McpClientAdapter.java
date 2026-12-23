@@ -469,7 +469,10 @@ public final class McpClientAdapter implements AutoCloseable {
      * failure with an internal error. At most {@link #setMaxConcurrentCalls(int)} requests are
      * answered at a time, as many others refused at once with an internal error, and any more
      * dropped without a reply: the server's own timeout then applies. Over HTTP, a handler still
-     * running when its call's exchange ends is cancelled; any handler is when the adapter stops.
+     * running when its call is answered or its exchange ends is cancelled; any handler is when the
+     * adapter stops. Cancelling interrupts the handler's thread if it still runs there: a handler
+     * must stop on cancellation or interruption, or its work, such as a model call, goes on past
+     * its place.
      *
      * <p>The capabilities are declared before a revision is negotiated: a server speaking a
      * revision before {@code 2025-11-25} knows no URL elicitation, and reads any {@code
