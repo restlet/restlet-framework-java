@@ -1052,7 +1052,6 @@ public final class McpClientAdapter implements AutoCloseable {
      * @param cursor The cursor of the page, or null for the first.
      * @param context The context of the request.
      * @return The page of tools.
-     * @see #setLegacyCapabilities(McpSchema.ClientCapabilities)
      */
     public McpSchema.ListToolsResult listTools(String cursor, ContextView context) {
         Objects.requireNonNull(context, "context");

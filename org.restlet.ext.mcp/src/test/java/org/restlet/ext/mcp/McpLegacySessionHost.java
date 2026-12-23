@@ -82,7 +82,8 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
 
     /**
      * What the response stream of a request sends before the request is handled, by method, such as
-     * a request to the client during a listing, which the SDK's own list handlers never send.
+     * a request to the client during a listing, which the SDK's own list handlers never send. The
+     * request is handled even if what is sent first fails.
      */
     final Map<
                     String,
@@ -218,7 +219,9 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                     new EventStreamRepresentation(
                             sink -> {
                                 var stream = session.responseStream(new SseTransport(sink, kinds));
-                                (first == null ? Mono.empty() : first.apply(stream))
+                                (first == null
+                                                ? Mono.empty()
+                                                : first.apply(stream).onErrorComplete())
                                         .then(Mono.defer(() -> stream.handle(rpc)))
                                         .block(timeout);
                             }));
