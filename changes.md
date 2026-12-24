@@ -34,6 +34,11 @@ Changes log
         - The same happened when the expiry was found by the MCP client's reply to a request a
           legacy server sent during a call: the reply now fails that call, whose answer can no
           longer come, and frees that call's slot first (#1934).
+        - The MCP client's reply to a request a legacy server sent during a call now carries the
+          `MCP-Protocol-Version` of that call, as it carries its session, where it carried the
+          current one: after a new handshake, or while one is due, a server checking the version
+          first could refuse a late reply with a `400`, leaving the call it answers reading its
+          stream (#1937).
         - The MCP client now answers a legacy server's `ping` with an empty result, where it
           refused it as not found, as the 2025-11-25 revision requires. It keeps the
           `elicitationId` of a legacy server's URL elicitation, which it dropped: the handler finds

@@ -31,8 +31,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1262,6 +1264,85 @@ class McpDualEraClientTestCase {
             Hooks.resetOnErrorDropped();
         }
         assertEquals(List.of(), dropped);
+    }
+
+    /**
+     * A late reply to a server request is sent with the revision of the stream that carried the
+     * request, not the one a handshake made since negotiated: a server checking the revision first
+     * would refuse it with a {@code 400}, rather than find its session expired.
+     */
+    @Test
+    void repliesWithTheRevisionOfTheStreamAfterInitializingAgain() throws Exception {
+        var replied = new CompletableFuture<String>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            // Records the revision of the first reply to a server request
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            if (Method.POST.equals(request.getMethod())) {
+                                                try {
+                                                    record(request);
+                                                } catch (IOException e) {
+                                                    response.setStatus(
+                                                            Status.CLIENT_ERROR_BAD_REQUEST);
+                                                    return STOP;
+                                                }
+                                            }
+                                            return CONTINUE;
+                                        }
+
+                                        private void record(Request request) throws IOException {
+                                            String text = request.getEntity().getText();
+                                            request.setEntity(
+                                                    new StringRepresentation(
+                                                            text, MediaType.APPLICATION_JSON));
+                                            if (!text.contains("\"method\"")) {
+                                                replied.complete(
+                                                        request.getHeaders()
+                                                                .getFirstValue(
+                                                                        McpProtocol.VERSION_HEADER,
+                                                                        true));
+                                            }
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        legacy.host.negotiate = "2025-06-18";
+        McpClientAdapter client = sessions(legacy.target);
+        assertEquals("2025-06-18", client.getNegotiatedVersion());
+        // The first call's stream sends its ping only once the gate opens
+        var gate = new CompletableFuture<Void>();
+        AtomicBoolean first = new AtomicBoolean(true);
+        legacy.host.before.put(
+                "tools/call",
+                stream -> first.compareAndSet(true, false) ? Mono.fromFuture(gate) : Mono.empty());
+        String stale = legacy.host.sessions.keySet().iterator().next();
+        var late = CompletableFuture.runAsync(() -> client.callTool("ping", Map.of()));
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (!legacy.host.methods.contains("tools/call") && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertTrue(legacy.host.methods.contains("tools/call"), "called");
+
+        // The server forgets the session, without ending its streams, and the client initializes
+        // again, negotiating another revision
+        McpStreamableServerSession forgotten = legacy.host.sessions.remove(stale);
+        closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
+        legacy.host.negotiate = null;
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+        assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+        assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
+
+        // The late ping is answered with the revision of its stream
+        gate.complete(null);
+        assertEquals("2025-06-18", replied.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        assertThrows(
+                ExecutionException.class, () -> late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
     }
 
     /** Auto is a known setting; an unknown revision is refused, and nothing is negotiated yet. */
