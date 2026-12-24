@@ -1371,6 +1371,96 @@ class McpDualEraClientTestCase {
         assertEquals(List.of(), dropped);
     }
 
+    /**
+     * A call that finds the session expired fails the other calls on that session, even one that
+     * waits on its answer with no server request in flight, and frees their slots: they are aborted
+     * at once, rather than read until the server ends their streams, and both slots serve the new
+     * session.
+     */
+    @Test
+    void initializesAgainWhenACallFindsTheSessionExpiredWithAnIdleCallBusy() throws Exception {
+        List<Throwable> dropped = recordDropped();
+        try {
+            Legacy legacy = legacy();
+            // The exchanges of the calls that never answer, in the order sent
+            var holds = new CopyOnWriteArrayList<Request>();
+            var transport =
+                    new org.restlet.ext.mcp.internal.legacy.RestletMcpClientTransport(
+                            connector,
+                            legacy.target,
+                            McpProtocol.DEFAULT_MAX_MESSAGE_BYTES,
+                            2,
+                            WAIT,
+                            request -> {
+                                if (request.getEntity() instanceof StringRepresentation entity
+                                        && entity.getText().contains("\"hold\"")) {
+                                    holds.add(request);
+                                }
+                            },
+                            List.of(McpProtocol.VERSION),
+                            true,
+                            null);
+            var sdk =
+                    io.modelcontextprotocol.client.McpClient.async(transport)
+                            .requestTimeout(WAIT)
+                            .initializationTimeout(WAIT)
+                            .build();
+            closing.add(() -> sdk.closeGracefully().onErrorComplete().block(WAIT));
+            sdk.initialize().block(WAIT);
+            String first = legacy.host.sessions.keySet().iterator().next();
+
+            var idle = new CompletableFuture<Throwable>();
+            sdk.callTool(new McpSchema.CallToolRequest("hold", Map.of(), null))
+                    .subscribe(result -> idle.complete(null), idle::complete);
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            // Recorded once the server found the session the call was sent with
+            while (!legacy.host.replies.containsKey("hold") && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(legacy.host.replies.containsKey("hold"), "call reached the server");
+            // Forgets the session without ending the idle call's stream, which stays open
+            McpStreamableServerSession forgotten = legacy.host.sessions.remove(first);
+            closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
+            assertThrows(
+                    RuntimeException.class,
+                    () ->
+                            sdk.callTool(
+                                            new McpSchema.CallToolRequest(
+                                                    "echo", Map.of("text", "a"), null))
+                                    .block(WAIT));
+
+            // The idle call fails and its exchange is aborted at once, not at the request timeout
+            assertNotNull(idle.get(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS), "idle call failed");
+            var aborted = new CompletableFuture<Object>();
+            holds.getFirst().getDisconnectSignal().thenAccept(aborted::complete);
+            aborted.get(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS);
+            // The handshake starts with the expiry, before the next call
+            deadline = System.nanoTime() + WAIT.toNanos();
+            while (legacy.host.sessions.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(1, legacy.host.sessions.size(), "initialized again at once");
+
+            // Both slots serve the new session while the idle call's stream would still be open: a
+            // call that never answers takes one, and the next call the other
+            sdk.callTool(new McpSchema.CallToolRequest("hold", Map.of(), null))
+                    .subscribe(result -> {}, error -> {});
+            deadline = System.nanoTime() + WAIT.toNanos();
+            while (holds.size() < 2 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(2, holds.size(), "second idle call sent");
+            var echo =
+                    sdk.callTool(new McpSchema.CallToolRequest("echo", Map.of("text", "b"), null))
+                            .block(WAIT);
+            assertEquals("echo:b", ((McpSchema.TextContent) echo.content().getFirst()).text());
+            assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
+    }
+
     /** Auto is a known setting; an unknown revision is refused, and nothing is negotiated yet. */
     @Test
     void acceptsAutoAndOnlyKnownRevisions() {
