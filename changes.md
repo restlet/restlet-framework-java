@@ -178,7 +178,9 @@ Changes log
           that doesn't deliver it, and on each recovery pass, which stops the pumps of the
           subscriptions another replica took over or removed, and is asked even when the
           subscription can't be read (#1927); `updateCursor()` saves the delivery position alone,
-          so that a refresh stored meanwhile by another replica keeps its expiry and secret.
+          so that a refresh stored meanwhile by another replica keeps its expiry and secret. A
+          store failing to read one expired subscription no longer holds up the checks of the
+          others (#1932).
         - `McpClientAdapter.setLogHandler()` receives the log messages (`notifications/message`) a
           2026-07-28 server sends on the stream of a request, before its response, which the MCP
           Java SDK's client dropped: in order, with the request's Reactor context, without failing
