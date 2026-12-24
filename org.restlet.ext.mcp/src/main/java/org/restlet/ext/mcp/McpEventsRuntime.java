@@ -1142,8 +1142,9 @@ final class McpEventsRuntime {
         if (pump != null) {
             pump.stop();
         }
-        settings.store().delete(id).block(readTimeout);
+        // Before the delete, which may fail, as the status goes with the pump.
         statuses.remove(id);
+        settings.store().delete(id).block(readTimeout);
     }
 
     // ---------------------------------------------------------------- events/unsubscribe
@@ -1379,12 +1380,30 @@ final class McpEventsRuntime {
                             return recent.isEmpty() ? null : recent;
                         });
             }
+            int unchecked = 0;
+            RuntimeException failure = null;
             for (McpWebhookPump pump : List.copyOf(pumps.values())) {
                 if (pump.isExpired(now)) {
-                    expire(pump, now);
+                    RuntimeException e = expire(pump, now);
+                    if (e != null) {
+                        unchecked++;
+                        failure = failure == null ? e : failure;
+                    }
                 } else {
                     pump.wake();
                 }
+            }
+            if (failure != null) {
+                // Once per tick, however many pumps expired while the store is down.
+                int count = unchecked;
+                LOGGER.log(
+                        Level.WARNING,
+                        failure,
+                        () ->
+                                "Unable to check "
+                                        + count
+                                        + " expired MCP webhook subscription(s), checked again"
+                                        + " on the next tick");
             }
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Unable to check the MCP webhook subscriptions", e);
@@ -1395,8 +1414,10 @@ final class McpEventsRuntime {
      * Forgets an expired subscription, or takes the later expiry another replica stored for it;
      * when the store fails to answer, leaves the pump as it is until the next tick, so that the
      * other pumps are still checked.
+     *
+     * @return The store's failure, or null.
      */
-    private void expire(McpWebhookPump pump, Instant now) {
+    private RuntimeException expire(McpWebhookPump pump, Instant now) {
         String id = pump.id();
         synchronized (lock(id)) {
             try {
@@ -1406,11 +1427,13 @@ final class McpEventsRuntime {
                 } else {
                     pump.setExpiresAt(stored.expiresAt());
                 }
+                return null;
             } catch (RuntimeException e) {
                 LOGGER.log(
-                        Level.WARNING,
+                        Level.FINE,
                         e,
-                        () -> "Unable to read the expired MCP webhook subscription " + id);
+                        () -> "Unable to check the expired MCP webhook subscription " + id);
+                return e;
             }
         }
     }

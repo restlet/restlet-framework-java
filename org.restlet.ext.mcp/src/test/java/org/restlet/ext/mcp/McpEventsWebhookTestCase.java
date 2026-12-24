@@ -29,6 +29,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -621,11 +622,11 @@ class McpEventsWebhookTestCase {
         }
     }
 
-    // ---------------------------------------------------------------- helpers
-
     /**
      * A read that fails for one expired subscription doesn't keep the other pumps from being woken
      * on that tick, and the expired one is handled on a later tick once the store answers (#1932).
+     * The pumps are checked in hash map order: without the fix, the test passes only when the 4
+     * live pumps come before the 4 expired ones, 1 run in 70.
      */
     @Test
     void aFailedReadOfOneExpiredSubscriptionStillWakesTheOthers() throws Exception {
@@ -639,13 +640,16 @@ class McpEventsWebhookTestCase {
         replica.getEvents().setClock(clock);
         replica.start();
 
-        // Expire at +60s (the minimum TTL), ahead of the one subscribed 30s later.
+        // Expire at +60s (the minimum TTL), ahead of the ones subscribed 30s later.
         List<String> expiring = new ArrayList<>();
         for (String user : List.of("alice", "carol", "dave", "erin")) {
             expiring.add(subscribeBriefly(user, replica, url));
         }
         clock.advance(Duration.ofSeconds(30));
-        String live = subscribeBriefly("bob", replica, url);
+        Set<String> live = new HashSet<>();
+        for (String user : List.of("bob", "frank", "grace", "heidi")) {
+            live.add(subscribeBriefly(user, replica, url));
+        }
         while (received.poll(500, TimeUnit.MILLISECONDS) != null) {
             // the challenges
         }
@@ -654,9 +658,13 @@ class McpEventsWebhookTestCase {
 
         // Only a tick wakes a pump for an event emitted on another replica.
         source.getEvents().emit(ORDERS, Map.of("n", 1));
-        Received delivered = next();
-        assertEquals(live, delivered.headers().get("x-mcp-subscription-id"));
-        assertEquals(Map.of("n", 1), delivered.json().get("data"));
+        Set<String> delivered = new HashSet<>();
+        for (int i = 0; i < live.size(); i++) {
+            Received got = next();
+            assertEquals(Map.of("n", 1), got.json().get("data"));
+            delivered.add(got.headers().get("x-mcp-subscription-id"));
+        }
+        assertEquals(live, delivered);
         for (String id : expiring) {
             assertTrue(replica.getEvents().runtime().delivers(id), id);
         }
@@ -670,8 +678,12 @@ class McpEventsWebhookTestCase {
         for (String id : expiring) {
             assertFalse(replica.getEvents().runtime().delivers(id), id);
         }
-        assertTrue(replica.getEvents().runtime().delivers(live));
+        for (String id : live) {
+            assertTrue(replica.getEvents().runtime().delivers(id), id);
+        }
     }
+
+    // ---------------------------------------------------------------- helpers
 
     /** Subscribes {@code user} with the minimum TTL, giving the subscription's identifier. */
     private String subscribeBriefly(String user, McpServerAdapter adapter, String url)
