@@ -199,6 +199,126 @@ class McpDualEraClientTestCase {
         assertTrue(seen.stream().allMatch("POST relayed-1"::equals), seen.toString());
     }
 
+    /**
+     * After a handshake, the client tells what it negotiated, for the caller to keep with the
+     * session id; nothing before it starts.
+     */
+    @Test
+    void reportsTheLegacyHandshake() throws Exception {
+        Legacy legacy = legacy();
+        McpClientAdapter client = adapter(legacy.target);
+        client.setLegacySessions(true);
+        assertNull(client.getLegacyHandshake());
+
+        client.start();
+
+        McpLegacyHandshake handshake = client.getLegacyHandshake();
+        assertEquals(McpProtocol.VERSION, handshake.protocolVersion());
+        assertTrue(handshake.capabilities().tools() != null);
+        assertEquals("legacy", handshake.serverInfo().name());
+        assertEquals("1", handshake.serverInfo().version());
+        assertEquals(List.of("notifications/initialized"), legacy.host.notified);
+    }
+
+    /**
+     * A session resumed with what its handshake negotiated gets neither {@code initialize} nor
+     * {@code notifications/initialized} again, and is not deleted when the client stops.
+     */
+    @Test
+    void resumesALegacySessionWithoutInitializingAgain() throws Exception {
+        Legacy legacy = legacy();
+        McpClientAdapter first = sessions(legacy.target);
+        String session = first.getLegacySessionId();
+        McpLegacyHandshake handshake = first.getLegacyHandshake();
+        legacy.host.methods.clear();
+        legacy.host.notified.clear();
+
+        McpClientAdapter client = adapter(legacy.target);
+        client.setLegacySessionId(session);
+        client.setLegacyResumedHandshake(handshake);
+        assertEquals(handshake, client.getLegacyResumedHandshake());
+        client.start();
+
+        assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
+        assertEquals(handshake, client.getLegacyHandshake());
+        assertEquals("echo:x", text(client.callTool("echo", Map.of("text", "x"))));
+        assertEquals(session, client.getLegacySessionId());
+        assertEquals(List.of("tools/call"), legacy.host.methods);
+        assertEquals(List.of(), legacy.host.notified);
+        assertEquals(McpProtocol.VERSION, legacy.host.versions.getLast());
+
+        client.stop();
+        assertEquals(0, legacy.host.deleted.get());
+        assertTrue(legacy.host.sessions.containsKey(session));
+    }
+
+    /**
+     * A resumed session found expired fails the request that found it, and the client initializes
+     * again without it, keeping the session the server opens, which it reports and doesn't delete.
+     */
+    @Test
+    void initializesAgainWhenTheResumedSessionExpired() throws Exception {
+        Legacy legacy = legacy();
+        McpClientAdapter first = sessions(legacy.target);
+        String session = first.getLegacySessionId();
+        McpLegacyHandshake handshake = first.getLegacyHandshake();
+        legacy.host.expire(session);
+        legacy.host.methods.clear();
+
+        McpClientAdapter client = adapter(legacy.target);
+        client.setLegacySessionId(session);
+        client.setLegacyResumedHandshake(
+                new McpLegacyHandshake(
+                        handshake.protocolVersion(), handshake.capabilities(), null));
+        client.start();
+        assertNull(client.getLegacyHandshake().serverInfo());
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+
+        assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+        assertEquals(List.of("tools/call", "initialize", "tools/call"), legacy.host.methods);
+        String renewed = client.getLegacySessionId();
+        assertFalse(session.equals(renewed));
+        assertTrue(legacy.host.sessions.containsKey(renewed));
+        assertEquals("legacy", client.getLegacyHandshake().serverInfo().name());
+
+        client.stop();
+        assertEquals(0, legacy.host.deleted.get());
+        assertTrue(legacy.host.sessions.containsKey(renewed));
+    }
+
+    /** A modern server ignores a resumed legacy session: the client speaks 2026-07-28. */
+    @Test
+    void resumesNoLegacySessionWithAModernServer() throws Exception {
+        McpServerAdapter served = new McpServerAdapter();
+        McpServerAdapterTestCase.addEcho(served);
+        String target = serve(served, served::stop);
+
+        McpClientAdapter client =
+                auto(
+                        target,
+                        adapter -> {
+                            adapter.setLegacySessionId("resumed-1");
+                            adapter.setLegacyResumedHandshake(
+                                    new McpLegacyHandshake(McpProtocol.VERSION, null, null));
+                        });
+
+        assertEquals(McpProtocol.MODERN_VERSION, client.getNegotiatedVersion());
+        assertNull(client.getLegacyHandshake());
+        assertEquals("echo:y", text(client.callTool("echo", Map.of("text", "y"))));
+    }
+
+    /** A resumed handshake needs the session id, and a legacy revision. */
+    @Test
+    void refusesAResumedHandshakeWithoutASession() {
+        McpClientAdapter client = adapter("http://localhost:1/mcp");
+        client.setLegacyResumedHandshake(new McpLegacyHandshake(McpProtocol.VERSION, null, null));
+
+        assertThrows(IllegalStateException.class, client::start);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new McpLegacyHandshake(McpProtocol.MODERN_VERSION, null, null));
+    }
+
     /** The era found is remembered: the next client to the endpoint skips the probe. */
     @Test
     void remembersTheEraOfAnEndpoint() throws Exception {

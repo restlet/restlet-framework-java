@@ -356,6 +356,13 @@ Changes log
           response sending bytes slowly: the call fails with a 1001 (communication error) status
           holding a `SocketTimeoutException`, or, after the response head, reading the rest of the
           entity fails and the connection is closed.
+        - The MCP client can resume a legacy server's session that an earlier client opened
+          without sending `initialize` again, which strict legacy servers refuse:
+          `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of
+          `setLegacySessionId`, what that session's handshake negotiated, a new
+          `McpLegacyHandshake`, which `getLegacyHandshake` tells after a start. Once the server
+          answers that the session expired, the client initializes again without it. Legacy only,
+          over HTTP (#1933).
     - Misc
         - The MCP extension now depends on the Crypto extension, whose `StandardWebhooks` signs the
           MCP Events webhook deliveries and checks the signatures that `McpWebhookReceiver`

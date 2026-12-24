@@ -22,11 +22,13 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -40,6 +42,7 @@ import org.restlet.data.Method;
 import org.restlet.data.Preference;
 import org.restlet.data.Reference;
 import org.restlet.data.ServerSentEvent;
+import org.restlet.ext.mcp.McpLegacyHandshake;
 import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
@@ -62,7 +65,12 @@ import reactor.util.context.ContextView;
  * sessions on, the session a server opens with {@code initialize} is kept, sent with each request,
  * and deleted when the transport closes; once expired, the SDK client initializes again. A session
  * id the caller owns is sent with each request instead, never replaced and never deleted, and its
- * expiry fails the request. Either way, no listening {@code GET} stream is opened. A request the
+ * expiry fails the request. A session the caller resumes, with what its {@code initialize}
+ * negotiated, is sent with each request too: the SDK client's handshake is answered with what was
+ * negotiated, without asking the server, and its {@code notifications/initialized} is not sent.
+ * Once that session expires, the SDK client initializes again without it, as when sessions are on,
+ * and the session the server then opens is kept; neither is deleted, the caller keeping them to
+ * resume. Either way, no listening {@code GET} stream is opened. A request the
  * server sends on a response stream, with or without a session, is answered by the handler of the
  * capability the client declared, with the Reactor context of the call whose stream carried it, or
  * else refused, a {@code ping} excepted, which gets an empty result. Notifications and replies,
@@ -74,6 +82,8 @@ import reactor.util.context.ContextView;
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
             Logger.getLogger(RestletMcpClientTransport.class.getName());
+
+    private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
 
     private final Client client;
     private final String target;
@@ -90,6 +100,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private final Consumer<Request> customizer;
     private final List<String> versions;
     private final boolean sessions;
+    private final boolean resumes;
     private final String owned;
     private final McpLegacyAnswers answers;
     private volatile Function<Mono<McpSchema.JSONRPCMessage>, Mono<McpSchema.JSONRPCMessage>>
@@ -97,6 +108,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private volatile Consumer<Throwable> exceptionHandler = error -> {};
     private volatile String session;
     private volatile String negotiated;
+    private volatile McpLegacyHandshake handshake;
+    private volatile McpLegacyHandshake resuming;
+    private final AtomicBoolean resumed = new AtomicBoolean();
     private volatile boolean closed;
 
     /**
@@ -160,6 +174,52 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             boolean sessions,
             String owned,
             McpLegacyEdge.Answers answers) {
+        this(
+                client,
+                target,
+                maxMessageBytes,
+                maxConcurrentCalls,
+                timeout,
+                customizer,
+                versions,
+                sessions,
+                owned,
+                null,
+                answers);
+    }
+
+    /**
+     * Creates the transport of a legacy client answering the server's requests, which may resume a
+     * session without initializing again.
+     *
+     * @param client The borrowed, started connector, not following redirects.
+     * @param target The endpoint URI.
+     * @param maxMessageBytes The largest message.
+     * @param maxConcurrentCalls The most exchanges at once.
+     * @param timeout The request timeout.
+     * @param customizer Customizes each request.
+     * @param versions The revisions offered, newest first.
+     * @param sessions Whether a session the server opens is kept, sent and finally deleted.
+     * @param sessionId A session id the caller owns, sent with each request, or null.
+     * @param resume What {@code initialize} negotiated on that session, which is then resumed
+     *     rather than owned, or null.
+     * @param answers What the client declared, and answers the server's requests with.
+     */
+    public RestletMcpClientTransport(
+            Client client,
+            String target,
+            int maxMessageBytes,
+            int maxConcurrentCalls,
+            Duration timeout,
+            Consumer<Request> customizer,
+            List<String> versions,
+            boolean sessions,
+            String sessionId,
+            McpLegacyHandshake resume,
+            McpLegacyEdge.Answers answers) {
+        if (resume != null && sessionId == null) {
+            throw new IllegalArgumentException("A resumed MCP session needs its id");
+        }
         this.client = Objects.requireNonNull(client, "client");
         Reference reference = new Reference(target);
         if (!"http".equals(reference.getScheme()) && !"https".equals(reference.getScheme())) {
@@ -176,8 +236,12 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         this.timeout = Objects.requireNonNull(timeout, "timeout");
         this.customizer = Objects.requireNonNull(customizer, "customizer");
         this.versions = List.copyOf(versions);
-        this.sessions = sessions;
-        this.owned = owned;
+        // A resumed session is replaced once expired, as a kept one, but never deleted
+        this.sessions = sessions || resume != null;
+        this.resumes = resume != null;
+        this.owned = resume == null ? sessionId : null;
+        this.session = resume == null ? null : sessionId;
+        this.resuming = resume;
         this.answers = new McpLegacyAnswers(answers, timeout, maxConcurrentCalls);
         workers = new McpWorkers(maxConcurrentCalls, timeout);
         // Notifications, and the answers and refusals to a server's requests, both bounded by the
@@ -242,8 +306,24 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         return negotiated;
     }
 
+    /**
+     * What the last {@code initialize} handshake negotiated, or the one the session resumed, which
+     * a handshake after an expired session may change.
+     *
+     * @return The handshake, or null before one completes.
+     */
+    public McpLegacyHandshake getHandshake() {
+        return handshake;
+    }
+
     @Override
     public Mono<Void> sendMessage(McpSchema.JSONRPCMessage message) {
+        // A resumed session was initialized already: the server must not hear of it again.
+        if (message instanceof McpSchema.JSONRPCNotification notification
+                && McpSchema.METHOD_NOTIFICATION_INITIALIZED.equals(notification.method())
+                && resumed.compareAndSet(true, false)) {
+            return Mono.empty();
+        }
         return send(message, null);
     }
 
@@ -320,9 +400,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 message instanceof McpSchema.JSONRPCRequest rpc
                         && McpSchema.METHOD_INITIALIZE.equals(rpc.method());
         if (initializing) {
-            // A new handshake, after an expired session too, starts without one.
+            McpLegacyHandshake resume = resuming;
+            if (resume != null) {
+                resuming = null;
+                resume((McpSchema.JSONRPCRequest) message, resume, release);
+                return;
+            }
+            // A new handshake, after an expired session too, starts without one, and its
+            // notifications/initialized is sent.
             session = null;
             negotiated = null;
+            handshake = null;
+            resumed.set(false);
         }
         // A reply belongs to the session of the stream that carried the request it answers: sent
         // with a newer one, it would be lost, and the stale call left reading.
@@ -445,6 +534,61 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         return stale;
     }
 
+    /**
+     * Answers the SDK client's first handshake with what the resumed session negotiated, without
+     * asking the server, which initialized that session already. The SDK client requires the
+     * server's information: an unknown one is sent blank.
+     */
+    private void resume(McpSchema.JSONRPCRequest rpc, McpLegacyHandshake resume, Runnable release) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("protocolVersion", resume.protocolVersion());
+        result.put("capabilities", mapper.convertValue(resume.capabilities(), MAP));
+        result.put(
+                "serverInfo",
+                resume.serverInfo() == null
+                        ? Map.of("name", "", "version", "")
+                        : mapper.convertValue(resume.serverInfo(), MAP));
+        negotiated = resume.protocolVersion();
+        handshake = resume;
+        resumed.set(true);
+        release.run();
+        incoming.apply(
+                        Mono.just(
+                                new McpSchema.JSONRPCResponse(
+                                        McpSchema.JSONRPC_VERSION, rpc.id(), result, null)))
+                .block(timeout);
+    }
+
+    /**
+     * What a server's {@code initialize} result negotiated. Capabilities or information the modern
+     * types can't hold are left out rather than failing the handshake, which the SDK client checks.
+     */
+    private McpLegacyHandshake handshake(String version, Map<?, ?> result) {
+        io.modelcontextprotocol.modern.McpSchema.ServerCapabilities capabilities = null;
+        io.modelcontextprotocol.modern.McpSchema.Implementation info = null;
+        try {
+            if (result.get("capabilities") != null) {
+                capabilities =
+                        mapper.convertValue(
+                                result.get("capabilities"),
+                                io.modelcontextprotocol.modern.McpSchema.ServerCapabilities.class);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "MCP server capabilities not kept", e);
+        }
+        try {
+            if (result.get("serverInfo") != null) {
+                info =
+                        mapper.convertValue(
+                                result.get("serverInfo"),
+                                io.modelcontextprotocol.modern.McpSchema.Implementation.class);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "MCP server information not kept", e);
+        }
+        return new McpLegacyHandshake(version, capabilities, info);
+    }
+
     /** A notification, or an answer to a server request, gets an empty acceptance. */
     private static void accepted(Response response) throws IOException {
         if (response.getStatus().getCode() != 202 && response.getStatus().getCode() != 204) {
@@ -471,6 +615,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             if (current) {
                 session = null;
                 negotiated = null;
+                handshake = null;
             }
         }
         var expired = new McpTransportSessionNotFoundException(sent);
@@ -551,6 +696,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 && result.get("protocolVersion") instanceof String version
                 && versions.contains(version)) {
             negotiated = version;
+            handshake = handshake(version, result);
         }
         if (message instanceof McpSchema.JSONRPCResponse) {
             // The call is answered: its handlers left are cancelled, freeing their places, and its
@@ -578,7 +724,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                             requests.forEach(Request::abort);
                             try {
                                 workers.close();
-                                deleteSession();
+                                if (!resumes) {
+                                    deleteSession();
+                                }
                             } finally {
                                 replies.close();
                             }

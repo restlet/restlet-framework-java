@@ -21,6 +21,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import org.restlet.Request;
 import org.restlet.data.Status;
+import org.restlet.ext.mcp.McpLegacyHandshake;
 import org.restlet.ext.mcp.McpRequestContext;
 import org.restlet.ext.mcp.internal.legacy.McpLegacyClient;
 import org.restlet.ext.mcp.internal.legacy.McpLegacyServer;
@@ -107,6 +108,14 @@ public interface McpLegacyEdge {
          */
         String sessionId();
 
+        /**
+         * What the last {@code initialize} handshake negotiated, or the one resumed without it,
+         * which may change when a session expires and the client initializes again.
+         *
+         * @return The handshake.
+         */
+        McpLegacyHandshake handshake();
+
         Mono<McpSchema.ListToolsResult> listTools(String cursor);
 
         Mono<McpSchema.CallToolResult> callTool(McpSchema.CallToolRequest request);
@@ -167,6 +176,9 @@ public interface McpLegacyEdge {
      * @param sessions Whether the session id a server returns on {@code initialize} is kept, sent
      *     and finally deleted.
      * @param sessionId A session id the caller owns, sent but never deleted, or null.
+     * @param resumed What {@code initialize} negotiated on that session, which the client then
+     *     resumes without initializing again, or null. Once the session expires, the client
+     *     initializes again without it, keeping the session the server opens; neither is deleted.
      * @param answers What the client declares, and answers the server's requests with.
      */
     record HttpOptions(
@@ -179,6 +191,7 @@ public interface McpLegacyEdge {
             List<String> versions,
             boolean sessions,
             String sessionId,
+            McpLegacyHandshake resumed,
             Answers answers) {}
 
     /**
