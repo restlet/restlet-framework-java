@@ -1275,10 +1275,12 @@ class McpDualEraClientTestCase {
     void repliesWithTheRevisionOfTheStreamAfterInitializingAgain() throws Exception {
         var called = new CountDownLatch(1);
         var replied = new CompletableFuture<String>();
+        var answered = new CompletableFuture<Integer>();
         Legacy legacy =
                 legacy(
                         restlet -> {
-                            // Records the revision of the first reply to a server request
+                            // Records the revision of the first reply to a server request, and
+                            // the status it gets
                             Filter recording =
                                     new Filter() {
                                         @Override
@@ -1296,13 +1298,22 @@ class McpDualEraClientTestCase {
                                             return CONTINUE;
                                         }
 
+                                        @Override
+                                        protected void afterHandle(
+                                                Request request, Response response) {
+                                            if (request.getAttributes().containsKey("reply")) {
+                                                answered.complete(response.getStatus().getCode());
+                                            }
+                                        }
+
                                         private void recordReply(Request request)
                                                 throws IOException {
                                             String text = request.getEntity().getText();
                                             request.setEntity(
                                                     new StringRepresentation(
                                                             text, MediaType.APPLICATION_JSON));
-                                            if (!text.contains("\"method\"")) {
+                                            if (!text.contains("\"method\"") && !replied.isDone()) {
+                                                request.getAttributes().put("reply", true);
                                                 replied.complete(
                                                         request.getHeaders()
                                                                 .getFirstValue(
@@ -1344,9 +1355,12 @@ class McpDualEraClientTestCase {
         assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
         assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
 
-        // The late ping is answered with the revision of its stream
+        // The late ping is answered with the revision of its stream, and finds its session
+        // expired, which fails and frees the call it answers
         gate.complete(null);
         assertEquals("2025-06-18", replied.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        assertEquals(404, answered.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        // The SDK client failed the late call when it initialized again
         assertThrows(
                 ExecutionException.class, () -> late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
     }
