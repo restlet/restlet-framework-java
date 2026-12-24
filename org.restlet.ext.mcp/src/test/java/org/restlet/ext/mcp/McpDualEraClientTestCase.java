@@ -1337,8 +1337,8 @@ class McpDualEraClientTestCase {
                 Thread.sleep(10);
             }
             assertEquals(1, legacy.host.sessions.size(), "initialized again at once");
-            // The call fails, its answer can no longer come, and its exchange is aborted, rather
-            // than read until the server ends the stream
+            // The call fails, its answer can no longer come, and the abort of its exchange is
+            // requested, rather than its stream read until the server ends it
             assertNotNull(call.get(WAIT.toMillis(), TimeUnit.MILLISECONDS), "call failed");
             assertTrue(abandoned.await(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS), "aborted");
 

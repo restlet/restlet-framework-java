@@ -556,9 +556,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             // The call is answered: its handlers left are cancelled, freeing their places, and its
             // slot is free, for the call its caller may make next.
             exchange.answers().dispose();
-            exchange.release().run();
-            // Nor is it failed by an expiry found before its exchange ends
+            // Answered, it is left out of an expiry found before its exchange ends
             calls.remove(exchange.request());
+            exchange.release().run();
         }
         incoming.apply(Mono.just(message)).block(timeout);
         return message instanceof McpSchema.JSONRPCResponse;
