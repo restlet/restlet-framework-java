@@ -10,6 +10,7 @@ package org.restlet.ext.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -1282,6 +1284,93 @@ class McpDualEraClientTestCase {
         assertEquals(List.of(), dropped);
     }
 
+    /**
+     * A client notification that finds the session expired while a call holds the only slot fails
+     * that call and frees its slot: the handshake the client starts at once is admitted, not
+     * refused and dropped.
+     */
+    @Test
+    @SuppressWarnings("deprecation")
+    void initializesAgainWhenANotificationFindsTheSessionExpiredWithABusyCallSlot()
+            throws Exception {
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+        Hooks.onErrorDropped(
+                error -> {
+                    // Reactor's hook is global: only a failed handshake is recorded
+                    if (String.valueOf(error.getCause()).contains("re-initializing")) {
+                        dropped.add(error);
+                    }
+                });
+        try {
+            Legacy legacy = legacy();
+            // Sees the exchange of the call that never answers, and its abort
+            var abandoned = new CountDownLatch(1);
+            // The SDK client itself, since only it sends a roots change
+            var transport =
+                    new org.restlet.ext.mcp.internal.legacy.RestletMcpClientTransport(
+                            connector,
+                            legacy.target,
+                            McpProtocol.DEFAULT_MAX_MESSAGE_BYTES,
+                            1,
+                            WAIT,
+                            request -> {
+                                if (request.getEntity() instanceof StringRepresentation entity
+                                        && entity.getText().contains("\"hold\"")) {
+                                    request.getDisconnectSignal()
+                                            .thenAccept(cause -> abandoned.countDown());
+                                }
+                            },
+                            List.of(McpProtocol.VERSION),
+                            true,
+                            null);
+            var sdk =
+                    io.modelcontextprotocol.client.McpClient.async(transport)
+                            .requestTimeout(WAIT)
+                            .initializationTimeout(WAIT)
+                            .capabilities(
+                                    McpSchema.ClientCapabilities.builder().roots(true).build())
+                            .build();
+            closing.add(() -> sdk.closeGracefully().onErrorComplete().block(WAIT));
+            sdk.initialize().block(WAIT);
+            String first = legacy.host.sessions.keySet().iterator().next();
+
+            var call = new CompletableFuture<Throwable>();
+            sdk.callTool(new McpSchema.CallToolRequest("hold", Map.of(), null))
+                    .subscribe(result -> call.complete(null), call::complete);
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            // Recorded once the server found the session the call was sent with
+            while (!legacy.host.replies.containsKey("hold") && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(legacy.host.replies.containsKey("hold"), "call reached the server");
+            // Forgets the session, without ending the call's stream, before the roots change
+            McpStreamableServerSession forgotten = legacy.host.sessions.remove(first);
+            closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
+            assertThrows(
+                    RuntimeException.class, () -> sdk.rootsListChangedNotification().block(WAIT));
+
+            // The handshake starts with the expiry, before the next call
+            deadline = System.nanoTime() + WAIT.toNanos();
+            while (legacy.host.sessions.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(1, legacy.host.sessions.size(), "initialized again at once");
+            // The call fails, its answer can no longer come, and the abort of its exchange is
+            // requested, rather than its stream read until the server ends it
+            assertNotNull(call.get(WAIT.toMillis(), TimeUnit.MILLISECONDS), "call failed");
+            assertTrue(abandoned.await(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS), "aborted");
+
+            var echo =
+                    sdk.callTool(new McpSchema.CallToolRequest("echo", Map.of("text", "b"), null))
+                            .block(WAIT);
+            assertEquals("echo:b", ((McpSchema.TextContent) echo.content().getFirst()).text());
+            assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
+    }
+
     /** Auto is a known setting; an unknown revision is refused, and nothing is negotiated yet. */
     @Test
     void acceptsAutoAndOnlyKnownRevisions() {
@@ -1297,7 +1386,10 @@ class McpDualEraClientTestCase {
 
     private record Legacy(McpLegacySessionHost host, String target) {}
 
-    /** A sessionful 2025-11-25 server with an echo tool and an elicitation tool. */
+    /**
+     * A sessionful 2025-11-25 server with an echo tool, an elicitation tool, a ping tool and a tool
+     * that never answers.
+     */
     private Legacy legacy() throws Exception {
         return legacy(UnaryOperator.identity());
     }
@@ -1349,6 +1441,14 @@ class McpDualEraClientTestCase {
                                                                                                                 error)
                                                                                                         ? "refused"
                                                                                                         : "failed"))))
+                                        .build(),
+                                // Never answers: its call holds a slot until the stream ends
+                                McpServerFeatures.AsyncToolSpecification.builder()
+                                        .tool(
+                                                McpSchema.Tool.builder(
+                                                                "hold", Map.of("type", "object"))
+                                                        .build())
+                                        .callHandler((exchange, request) -> Mono.never())
                                         .build())
                         .build();
         String target =
