@@ -1324,6 +1324,7 @@ class McpDualEraClientTestCase {
             while (!legacy.host.replies.containsKey("hold") && System.nanoTime() < deadline) {
                 Thread.sleep(10);
             }
+            assertTrue(legacy.host.replies.containsKey("hold"), "call reached the server");
             // Forgets the session, without ending the call's stream, before the roots change
             McpStreamableServerSession forgotten = legacy.host.sessions.remove(first);
             closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
