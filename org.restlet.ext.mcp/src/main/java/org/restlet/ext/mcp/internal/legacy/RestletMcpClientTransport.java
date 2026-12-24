@@ -560,33 +560,41 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     }
 
     /**
-     * What a server's {@code initialize} result negotiated. Capabilities or information the modern
-     * types can't hold are left out rather than failing the handshake, which the SDK client checks.
+     * What an {@code initialize} result negotiated, on the modern types. Capabilities or
+     * information the modern types can't hold are left out rather than failing the handshake: they
+     * are only reported, and the SDK client checks the result itself.
+     *
+     * @param mapper The JSON mapper.
+     * @param version The revision negotiated.
+     * @param capabilities The server's capabilities, in any shape the mapper converts, or null.
+     * @param serverInfo The server's information, in any shape the mapper converts, or null.
+     * @return The handshake.
      */
-    private McpLegacyHandshake handshake(String version, Map<?, ?> result) {
-        io.modelcontextprotocol.modern.McpSchema.ServerCapabilities capabilities = null;
-        io.modelcontextprotocol.modern.McpSchema.Implementation info = null;
-        try {
-            if (result.get("capabilities") != null) {
-                capabilities =
-                        mapper.convertValue(
-                                result.get("capabilities"),
-                                io.modelcontextprotocol.modern.McpSchema.ServerCapabilities.class);
-            }
-        } catch (RuntimeException e) {
-            LOGGER.log(Level.FINE, "MCP server capabilities not kept", e);
+    public static McpLegacyHandshake handshake(
+            McpJsonMapper mapper, String version, Object capabilities, Object serverInfo) {
+        return new McpLegacyHandshake(
+                version,
+                convert(
+                        mapper,
+                        capabilities,
+                        io.modelcontextprotocol.modern.McpSchema.ServerCapabilities.class),
+                convert(
+                        mapper,
+                        serverInfo,
+                        io.modelcontextprotocol.modern.McpSchema.Implementation.class));
+    }
+
+    /** A value on another type, or null if absent or not convertible. */
+    private static <T> T convert(McpJsonMapper mapper, Object value, Class<T> type) {
+        if (value == null) {
+            return null;
         }
         try {
-            if (result.get("serverInfo") != null) {
-                info =
-                        mapper.convertValue(
-                                result.get("serverInfo"),
-                                io.modelcontextprotocol.modern.McpSchema.Implementation.class);
-            }
+            return mapper.convertValue(value, type);
         } catch (RuntimeException e) {
-            LOGGER.log(Level.FINE, "MCP server information not kept", e);
+            LOGGER.log(Level.FINE, "MCP handshake field not kept: " + type.getSimpleName(), e);
+            return null;
         }
-        return new McpLegacyHandshake(version, capabilities, info);
     }
 
     /** A notification, or an answer to a server request, gets an empty acceptance. */
@@ -696,7 +704,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 && result.get("protocolVersion") instanceof String version
                 && versions.contains(version)) {
             negotiated = version;
-            handshake = handshake(version, result);
+            handshake =
+                    handshake(
+                            mapper, version, result.get("capabilities"), result.get("serverInfo"));
         }
         if (message instanceof McpSchema.JSONRPCResponse) {
             // The call is answered: its handlers left are cancelled, freeing their places, and its

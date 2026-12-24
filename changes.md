@@ -361,8 +361,9 @@ Changes log
           `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of
           `setLegacySessionId`, what that session's handshake negotiated, a new
           `McpLegacyHandshake`, which `getLegacyHandshake` tells after a start. Once the server
-          answers that the session expired, the client initializes again without it. Legacy only,
-          over HTTP (#1933).
+          answers that the session expired, the request that found it fails and the client
+          initializes again without it, keeping the new session. Unlike with `setLegacySessions`,
+          neither session is deleted when the client stops. Legacy only, over HTTP (#1933).
     - Misc
         - The MCP extension now depends on the Crypto extension, whose `StandardWebhooks` signs the
           MCP Events webhook deliveries and checks the signatures that `McpWebhookReceiver`

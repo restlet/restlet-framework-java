@@ -210,17 +210,11 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     /** What the SDK client's handshake negotiated, on the modern types. */
     private static McpLegacyHandshake handshake(
             io.modelcontextprotocol.spec.McpSchema.InitializeResult initialized) {
-        McpJsonMapper json = McpJsonDefaults.getMapper();
-        return new McpLegacyHandshake(
+        return RestletMcpClientTransport.handshake(
+                McpJsonDefaults.getMapper(),
                 initialized.protocolVersion(),
-                initialized.capabilities() == null
-                        ? null
-                        : json.convertValue(
-                                initialized.capabilities(), McpSchema.ServerCapabilities.class),
-                initialized.serverInfo() == null
-                        ? null
-                        : json.convertValue(
-                                initialized.serverInfo(), McpSchema.Implementation.class));
+                initialized.capabilities(),
+                initialized.serverInfo());
     }
 
     /** What was negotiated last: a handshake after an expired session may change it. */
