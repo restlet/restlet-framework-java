@@ -31,6 +31,17 @@ import org.restlet.representation.Variant;
 public abstract class EntityClientHelper extends LocalClientHelper {
 
     /**
+     * Name of the request attribute that, set to {@link Boolean#TRUE}, tells that the caller
+     * negotiates content among the variants of the target itself. When a GET or HEAD request
+     * targets a missing entity, such as "test.txt", and several entities with the same base name
+     * match the extensions of its name, such as "test.fr.txt" and "test.es.txt", the response is
+     * then "not found" instead of the content of one of them, so that the caller chooses. A {@link
+     * org.restlet.resource.Directory} that negotiates content sets it.
+     */
+    public static final String ATTRIBUTE_CALLER_NEGOTIATES =
+            "org.restlet.engine.local.callerNegotiates";
+
+    /**
      * Constructor.
      *
      * @param client The client to help.
@@ -155,6 +166,9 @@ public abstract class EntityClientHelper extends LocalClientHelper {
                     result.setLocationRef(request.getResourceRef());
                     Entity.updateMetadata(entity.getName(), result, true, getMetadataService());
                 }
+            } else if (isCallerNegotiating(request) && hasSeveralVariants(entity)) {
+                // Let the caller choose among the variants
+                result = null;
             } else {
                 // Look for the same variant
                 result = getUniqueVariantRepresentation(request, entity);
@@ -168,6 +182,49 @@ public abstract class EntityClientHelper extends LocalClientHelper {
             response.setEntity(result);
             response.setStatus(Status.SUCCESS_OK);
         }
+    }
+
+    /**
+     * Indicates if the caller of the request negotiates content itself.
+     *
+     * @param request The request to answer.
+     * @return True if the caller of the request negotiates content itself.
+     * @see #ATTRIBUTE_CALLER_NEGOTIATES
+     */
+    private static boolean isCallerNegotiating(final Request request) {
+        return Boolean.TRUE.equals(request.getAttributes().get(ATTRIBUTE_CALLER_NEGOTIATES));
+    }
+
+    /**
+     * Indicates if several entities with the same base name as the given missing entity match the
+     * metadata of the extensions of its name, without default metadata. These are the variants that
+     * a {@link org.restlet.resource.Directory} negotiates among.
+     *
+     * @param entity The missing entity.
+     * @return True if several entities match the given missing entity.
+     */
+    private boolean hasSeveralVariants(final Entity entity) {
+        Entity parent = entity.getParent();
+        Collection<Entity> entries = (parent == null) ? null : parent.getChildren();
+
+        if (entries == null) {
+            return false;
+        }
+
+        String baseName = entity.getBaseName();
+        Variant requestedVariant = new Variant();
+        Entity.updateMetadata(entity.getName(), requestedVariant, false, getMetadataService());
+        int count = 0;
+
+        for (Entity entry : entries) {
+            if (baseName.equals(entry.getBaseName())
+                    && requestedVariant.includes(entry.getVariant())
+                    && (++count > 1)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
