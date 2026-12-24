@@ -1105,7 +1105,7 @@ class McpDualEraClientTestCase {
      */
     @Test
     void initializesAgainAfterTheSessionExpires() throws Exception {
-        List<Throwable> dropped = dropped();
+        List<Throwable> dropped = recordDropped();
         try {
             Legacy legacy = legacy();
             McpClientAdapter client = sessions(legacy.target);
@@ -1130,7 +1130,7 @@ class McpDualEraClientTestCase {
      * failed handshake, or the failure of an exchange the SDK client has already failed (the call
      * that found the expiry, or the call aborted when its reply did).
      */
-    private static List<Throwable> dropped() {
+    private static List<Throwable> recordDropped() {
         List<Throwable> dropped = new CopyOnWriteArrayList<>();
         Hooks.onErrorDropped(
                 error -> {
@@ -1138,8 +1138,9 @@ class McpDualEraClientTestCase {
                     for (Throwable cause = error; cause != null; cause = cause.getCause()) {
                         String message = String.valueOf(cause.getMessage());
                         if (message.contains("re-initializing")
-                                || message.contains("expired")
-                                || message.contains("cancelled")) {
+                                || (message.startsWith("MCP session ")
+                                        && message.endsWith(" expired"))
+                                || message.equals("Request cancelled by client")) {
                             dropped.add(error);
                             return;
                         }
@@ -1154,7 +1155,7 @@ class McpDualEraClientTestCase {
      */
     @Test
     void initializesAgainAfterTheSessionExpiresWithASingleCallSlot() throws Exception {
-        List<Throwable> dropped = dropped();
+        List<Throwable> dropped = recordDropped();
         try {
             Legacy legacy = legacy();
             McpClientAdapter client =
@@ -1191,7 +1192,7 @@ class McpDualEraClientTestCase {
      */
     @Test
     void initializesAgainWhenAReplyFindsTheSessionExpiredWithASingleCallSlot() throws Exception {
-        List<Throwable> dropped = dropped();
+        List<Throwable> dropped = recordDropped();
         try {
             AtomicBoolean forget = new AtomicBoolean(true);
             var forgotten = new AtomicReference<McpStreamableServerSession>();
