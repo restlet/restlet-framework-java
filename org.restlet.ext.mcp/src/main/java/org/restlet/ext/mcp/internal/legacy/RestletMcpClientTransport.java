@@ -281,8 +281,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * @param release Frees the call slot of the exchange.
      * @param session The session id of the stream, which the replies to the server's requests on it
      *     are sent with, or null.
-     * @param version The protocol version the stream's request was sent with, which the replies are
-     *     sent with too.
+     * @param version The protocol version the stream's request was sent with, which the replies to
+     *     the server's requests on it are sent with too, unless the request is {@code initialize}.
      * @param request The request, aborted when a reply to a server request on its stream finds the
      *     session expired.
      */
@@ -317,7 +317,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // A reply belongs to the session of the stream that carried the request it answers: sent
         // with a newer one, it would be lost, and the stale call left reading.
         String sent = answered != null ? answered.session() : getSessionId();
-        String version = answered != null ? answered.version() : current();
+        String version = revision(answered);
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
                 new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
@@ -406,11 +406,19 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     }
 
     /**
-     * The revision sent with a request: the one negotiated, else the newest offered. A reply sends
-     * the one its stream's request was sent with instead, which a server may check before the
-     * session: after a new handshake, or while one is due, the current one may differ.
+     * The revision a message is sent with. A reply to a server request on a call's stream gets the
+     * one that call was sent with, which a server may check before the session: after a new
+     * handshake, or while one is due, the current one may differ. Other messages get the current
+     * one, the one negotiated, else the newest offered; so does a reply on a handshake's stream,
+     * which may be sent once the handshake's answer has set the revision of its session.
+     *
+     * @param answered The call whose stream carried the server request answered, or null.
+     * @return The revision.
      */
-    private String current() {
+    private String revision(Exchange answered) {
+        if (answered != null && !answered.initializing()) {
+            return answered.version();
+        }
         String version = negotiated;
         return version == null ? versions.getFirst() : version;
     }
