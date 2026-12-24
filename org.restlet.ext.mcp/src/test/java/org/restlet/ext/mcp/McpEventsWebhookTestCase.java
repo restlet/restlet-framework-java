@@ -21,14 +21,18 @@ import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -620,6 +624,99 @@ class McpEventsWebhookTestCase {
     // ---------------------------------------------------------------- helpers
 
     /**
+     * A read that fails for one expired subscription doesn't keep the other pumps from being woken
+     * on that tick, and the expired one is handled on a later tick once the store answers (#1932).
+     */
+    @Test
+    void aFailedReadOfOneExpiredSubscriptionStillWakesTheOthers() throws Exception {
+        String url = startReceiver();
+        MovableClock clock = new MovableClock(Instant.now());
+        McpServerAdapter source = adapter(url);
+        source.start();
+        Replica store =
+                new Replica(McpEventSubscriptionStore.inMemory(), new ConcurrentHashMap<>(), "a");
+        McpServerAdapter replica = replica(url, store, source);
+        replica.getEvents().setClock(clock);
+        replica.start();
+
+        // Expire at +60s (the minimum TTL), ahead of the one subscribed 30s later.
+        List<String> expiring = new ArrayList<>();
+        for (String user : List.of("alice", "carol", "dave", "erin")) {
+            expiring.add(subscribeBriefly(user, replica, url));
+        }
+        clock.advance(Duration.ofSeconds(30));
+        String live = subscribeBriefly("bob", replica, url);
+        while (received.poll(500, TimeUnit.MILLISECONDS) != null) {
+            // the challenges
+        }
+        clock.advance(Duration.ofSeconds(40));
+        store.unreadable.addAll(expiring);
+
+        // Only a tick wakes a pump for an event emitted on another replica.
+        source.getEvents().emit(ORDERS, Map.of("n", 1));
+        Received delivered = next();
+        assertEquals(live, delivered.headers().get("x-mcp-subscription-id"));
+        assertEquals(Map.of("n", 1), delivered.json().get("data"));
+        for (String id : expiring) {
+            assertTrue(replica.getEvents().runtime().delivers(id), id);
+        }
+
+        store.unreadable.clear();
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (expiring.stream().anyMatch(replica.getEvents().runtime()::delivers)
+                && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        for (String id : expiring) {
+            assertFalse(replica.getEvents().runtime().delivers(id), id);
+        }
+        assertTrue(replica.getEvents().runtime().delivers(live));
+    }
+
+    /** Subscribes {@code user} with the minimum TTL, giving the subscription's identifier. */
+    private String subscribeBriefly(String user, McpServerAdapter adapter, String url)
+            throws Exception {
+        Map<String, Object> params = webhook(url, SECRET);
+        params.put("ttlMs", 1000);
+        return (String)
+                McpEventsTestCase.result(
+                                adapter.handle(
+                                        as(
+                                                user,
+                                                McpEventsTestCase.request(
+                                                        "events/subscribe", params, ORDERS))))
+                        .get("id");
+    }
+
+    /** A clock that tests move forward. */
+    private static final class MovableClock extends Clock {
+        private volatile Instant now;
+
+        MovableClock(Instant start) {
+            now = start;
+        }
+
+        void advance(Duration by) {
+            now = now.plus(by);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    /**
      * One replica's view of a store shared by several replicas, which leases each subscription to
      * the first replica that claims it; and, on the thread that arms it, a concurrent write by
      * another replica, made once on the next read or cursor update.
@@ -633,6 +730,7 @@ class McpEventsWebhookTestCase {
         private volatile boolean refuse;
         private volatile boolean failGet;
         private volatile boolean failClaim;
+        private final Set<String> unreadable = ConcurrentHashMap.newKeySet();
 
         Replica(McpEventSubscriptionStore shared, Map<String, String> leases, String name) {
             this.shared = shared;
@@ -655,7 +753,7 @@ class McpEventsWebhookTestCase {
 
         @Override
         public Mono<McpEventSubscription> get(String id) {
-            if (failGet) {
+            if (failGet || unreadable.contains(id)) {
                 return Mono.error(new IllegalStateException("store unreachable"));
             }
             return shared.get(id).doOnNext(_ -> raced());

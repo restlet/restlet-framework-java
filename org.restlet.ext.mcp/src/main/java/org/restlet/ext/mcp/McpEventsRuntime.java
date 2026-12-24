@@ -1381,21 +1381,37 @@ final class McpEventsRuntime {
             }
             for (McpWebhookPump pump : List.copyOf(pumps.values())) {
                 if (pump.isExpired(now)) {
-                    synchronized (lock(pump.id())) {
-                        McpEventSubscription stored =
-                                settings.store().get(pump.id()).block(readTimeout);
-                        if (stored == null || stored.isExpired(now)) {
-                            forget(pump.id());
-                        } else {
-                            pump.setExpiresAt(stored.expiresAt());
-                        }
-                    }
+                    expire(pump, now);
                 } else {
                     pump.wake();
                 }
             }
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Unable to check the MCP webhook subscriptions", e);
+        }
+    }
+
+    /**
+     * Forgets an expired subscription, or takes the later expiry another replica stored for it;
+     * when the store fails to answer, leaves the pump as it is until the next tick, so that the
+     * other pumps are still checked.
+     */
+    private void expire(McpWebhookPump pump, Instant now) {
+        String id = pump.id();
+        synchronized (lock(id)) {
+            try {
+                McpEventSubscription stored = settings.store().get(id).block(readTimeout);
+                if (stored == null || stored.isExpired(now)) {
+                    forget(id);
+                } else {
+                    pump.setExpiresAt(stored.expiresAt());
+                }
+            } catch (RuntimeException e) {
+                LOGGER.log(
+                        Level.WARNING,
+                        e,
+                        () -> "Unable to read the expired MCP webhook subscription " + id);
+            }
         }
     }
 
