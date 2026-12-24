@@ -47,6 +47,11 @@ Changes log
           sockets and engines in a random order, so a server preferring its own order did not
           prefer the first suites of the list. Without an enabled list, the order of the supported
           suites and protocols is kept (#1910).
+        - `Request.getOriginalRef()` no longer fails with a `NumberFormatException` on an
+          `X-Forwarded-Port` header that holds a list, such as `443,80` sent by chained proxies, or
+          a value that is not a port number. The first entry of the list is used, as for
+          `X-Forwarded-Proto` (`https,http`), which was taken whole as the scheme. An empty or
+          invalid first entry leaves the port or the scheme of the request unchanged. Issue #1385.
         - The `Warning` header, obsoleted by RFC 9111 (section 5.5), is now deprecated in the API
           (`Warning`, `Message.getWarnings()` and `setWarnings()`, `WarningReader`, `WarningWriter`,
           the `Status.INFO_*` warn codes): it is still read and written. Its reader now accepts a list
