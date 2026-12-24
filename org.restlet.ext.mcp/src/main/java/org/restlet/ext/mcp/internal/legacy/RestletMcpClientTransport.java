@@ -278,7 +278,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * @param answers The answers to the server's requests, cancelled once the call is answered or
      *     the exchange ends.
      * @param release Frees the call slot of the exchange.
-     * @param session The session id the request was sent with, or null.
+     * @param session The session id of the stream, which the replies to the server's requests on it
+     *     are sent with, or null.
      * @param request The request, aborted when a reply to a server request on its stream finds the
      *     session expired.
      */
@@ -309,7 +310,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             session = null;
             negotiated = null;
         }
-        String sent = getSessionId();
+        // A reply belongs to the session of the stream that carried the request it answers, even
+        // once the SDK client has initialized again: its expiry then leaves the new one alone.
+        String sent = answered != null ? answered.session() : getSessionId();
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
                 new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
@@ -345,14 +348,13 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 release.run();
                 // Nor for want of the slot of the call this reply answers, whose answer can no
                 // longer come: the SDK client fails it on hearing of the expiry, and it is aborted.
-                boolean stale = answered != null && sent.equals(answered.session());
-                if (stale) {
+                if (answered != null) {
                     answered.release().run();
                 }
                 try {
                     expired(sent);
                 } finally {
-                    if (stale) {
+                    if (answered != null) {
                         answered.request().abort();
                     }
                 }
@@ -387,7 +389,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                             initializing ? Context.empty() : context,
                             exchangeAnswers,
                             release,
-                            sent,
+                            // A handshake is sent without a session, and opens it
+                            initializing ? getSessionId() : sent,
                             request));
         } finally {
             exchangeAnswers.dispose();

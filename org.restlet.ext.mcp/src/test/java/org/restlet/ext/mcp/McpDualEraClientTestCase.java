@@ -23,6 +23,7 @@ import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.modelcontextprotocol.spec.McpStreamableServerSession;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,8 +33,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1174,6 +1177,8 @@ class McpDualEraClientTestCase {
                 });
         try {
             AtomicBoolean forget = new AtomicBoolean(true);
+            var forgotten = new AtomicReference<McpStreamableServerSession>();
+            var abandoned = new CountDownLatch(1);
             Legacy legacy =
                     legacy(
                             restlet -> {
@@ -1204,6 +1209,11 @@ class McpDualEraClientTestCase {
                                                 request.setEntity(
                                                         new StringRepresentation(
                                                                 text, MediaType.APPLICATION_JSON));
+                                                if (text.contains("\"tools/call\"")) {
+                                                    request.getDisconnectSignal()
+                                                            .thenAccept(
+                                                                    cause -> abandoned.countDown());
+                                                }
                                                 String id =
                                                         request.getHeaders()
                                                                 .getFirstValue(
@@ -1212,19 +1222,20 @@ class McpDualEraClientTestCase {
                                                 if (id != null
                                                         && !text.contains("\"method\"")
                                                         && forget.compareAndSet(true, false)) {
-                                                    var forgotten = host.sessions.remove(id);
-                                                    closing.add(
-                                                            () ->
-                                                                    forgotten
-                                                                            .closeGracefully()
-                                                                            .onErrorComplete()
-                                                                            .block(WAIT));
+                                                    forgotten.set(host.sessions.remove(id));
                                                 }
                                             }
                                         };
                                 forgetting.setNext(host);
                                 return forgetting;
                             });
+            closing.add(
+                    () -> {
+                        McpStreamableServerSession session = forgotten.get();
+                        if (session != null) {
+                            session.closeGracefully().onErrorComplete().block(WAIT);
+                        }
+                    });
             McpClientAdapter client =
                     auto(
                             legacy.target,
@@ -1236,6 +1247,8 @@ class McpDualEraClientTestCase {
             // The server asks for a ping during the call, and has forgotten the session when the
             // reply arrives: the call fails, its answer can no longer come
             assertThrows(RuntimeException.class, () -> client.callTool("ping", Map.of()));
+            // Its exchange is aborted, rather than read until the server gives up on the reply
+            assertTrue(abandoned.await(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS), "aborted");
             // The handshake starts with the expiry, before the next call
             long deadline = System.nanoTime() + WAIT.toNanos();
             while (legacy.host.sessions.isEmpty() && System.nanoTime() < deadline) {
