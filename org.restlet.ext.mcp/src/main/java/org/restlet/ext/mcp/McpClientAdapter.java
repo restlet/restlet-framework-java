@@ -477,9 +477,9 @@ public final class McpClientAdapter implements AutoCloseable {
      * <p>Once the server answers a request on that session with a {@code 404}, as for an expired
      * session, that request fails and the client initializes again without the session id, as
      * {@link #setLegacySessions(boolean)} does; the session the server then opens is kept, for the
-     * caller to read from {@link #getLegacySessionId()} and {@link #getLegacyHandshake()}. Unlike
-     * {@link #setLegacySessions(boolean)}, neither session is deleted when the client stops: the
-     * caller keeps them to resume.
+     * caller to read from {@link #getLegacySessionId()} and {@link #getLegacyHandshake()} before
+     * the client stops. Unlike {@link #setLegacySessions(boolean)}, neither session is deleted when
+     * the client stops: the caller keeps them to resume.
      *
      * <p><b>Legacy only</b>, over HTTP only, with the same limits as {@link
      * #setLegacySessions(boolean)}: MCP 2026-07-28 removed sessions, and this property goes away
@@ -507,10 +507,12 @@ public final class McpClientAdapter implements AutoCloseable {
      * What the {@code initialize} handshake with a legacy server negotiated, or the one resumed
      * without it, which a handshake after an expired session may change: to keep with {@link
      * #getLegacySessionId()}, so that a later client resumes the session through {@link
-     * #setLegacyResumedHandshake(McpLegacyHandshake)}. <b>Legacy only</b>: see {@link
-     * #setLegacySessions(boolean)}.
+     * #setLegacyResumedHandshake(McpLegacyHandshake)}. Read both before {@link #stop()}, which
+     * forgets them: after a session expired, the one in use is no longer the one set. <b>Legacy
+     * only</b>: see {@link #setLegacySessions(boolean)}.
      *
-     * @return The handshake, or null before {@link #start()} or with a modern server.
+     * @return The handshake, or null before {@link #start()}, after {@link #stop()}, or with a
+     *     modern server.
      */
     public synchronized McpLegacyHandshake getLegacyHandshake() {
         return started && legacy != null ? legacy.handshake() : null;
