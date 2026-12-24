@@ -70,14 +70,14 @@ import reactor.util.context.ContextView;
  * negotiated, without asking the server, and its {@code notifications/initialized} is not sent.
  * Once that session expires, the SDK client initializes again without it, as when sessions are on,
  * and the session the server then opens is kept; neither is deleted, the caller keeping them to
- * resume. Either way, no listening {@code GET} stream is opened. A request the
- * server sends on a response stream, with or without a session, is answered by the handler of the
- * capability the client declared, with the Reactor context of the call whose stream carried it, or
- * else refused, a {@code ping} excepted, which gets an empty result. Notifications and replies,
- * which open no stream, are sent on workers of their own: they never wait for a call slot that the
- * exchange they follow still holds. A request, notification or reply that finds the session the
- * server opened expired fails every call on that session, such as the one a reply answers, whose
- * answers can no longer come, and frees their slots for the SDK client's new handshake.
+ * resume. Either way, no listening {@code GET} stream is opened. A request the server sends on a
+ * response stream, with or without a session, is answered by the handler of the capability the
+ * client declared, with the Reactor context of the call whose stream carried it, or else refused, a
+ * {@code ping} excepted, which gets an empty result. Notifications and replies, which open no
+ * stream, are sent on workers of their own: they never wait for a call slot that the exchange they
+ * follow still holds. A request, notification or reply that finds the session the server opened
+ * expired fails every call on that session, such as the one a reply answers, whose answers can no
+ * longer come, and frees their slots for the SDK client's new handshake.
  */
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
