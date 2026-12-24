@@ -31,6 +31,9 @@ Changes log
           the MCP client failed the `initialize` handshake it starts again at once, logging an
           error, and initialized again only on the next call: the request that hit the expiry now
           frees its slot first (#1924).
+        - The same happened when the expiry was found by the MCP client's reply to a request a
+          legacy server sent during a call: the reply now fails that call, whose answer can no
+          longer come, and frees its slot first (#1934).
         - The MCP client now answers a legacy server's `ping` with an empty result, where it
           refused it as not found, as the 2025-11-25 revision requires. It keeps the
           `elicitationId` of a legacy server's URL elicitation, which it dropped: the handler finds
