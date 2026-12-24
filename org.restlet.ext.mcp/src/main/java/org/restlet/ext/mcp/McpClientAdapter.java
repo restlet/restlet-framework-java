@@ -99,9 +99,10 @@ import reactor.util.context.ContextView;
  *
  * <p>With a legacy server, the client exposes little that 2026-07-28 deprecates or removes: it
  * never sets a logging level, and opens no listening {@code GET} stream. It declares no roots,
- * sampling or elicitation capability, and refuses the requests a server sends, unless asked to
- * through {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)}. It keeps no session unless
- * asked to, through {@link #setLegacySessions(boolean)} or {@link #setLegacySessionId(String)}.
+ * sampling or elicitation capability, and refuses the requests a server sends, a {@code ping}
+ * excepted, unless asked to through {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)}.
+ * It keeps no session unless asked to, through {@link #setLegacySessions(boolean)} or {@link
+ * #setLegacySessionId(String)}.
  *
  * <p>{@link #getNegotiatedVersion()} tells the revision in use. {@link #listTools(String)}, {@link
  * #listResources(String)}, {@link #listResourceTemplates(String)}, {@link #listPrompts(String)},
@@ -112,6 +113,13 @@ import reactor.util.context.ContextView;
 public final class McpClientAdapter implements AutoCloseable {
     /** The default number of {@code input_required} rounds answered for one request. */
     public static final int DEFAULT_MAX_INPUT_ROUNDS = 8;
+
+    /**
+     * The {@code _meta} key of a URL elicitation request from a legacy server holding the server's
+     * {@code elicitationId}, which the modern request has no field for. <b>Legacy only</b>: see
+     * {@link #setUrlElicitation}.
+     */
+    public static final String LEGACY_ELICITATION_ID = "restlet.org/elicitationId";
 
     /**
      * JSON-RPC errors only a {@code 2026-07-28} server answers {@code server/discover} with. Keep
@@ -143,6 +151,7 @@ public final class McpClientAdapter implements AutoCloseable {
     private Supplier<Mono<McpSchema.ListRootsResult>> legacyRoots;
     private Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>>
             legacySampling;
+    private Consumer<String> legacyElicitationComplete;
     private McpStdioChannel ownChannel;
     private Modern modern;
     private McpLegacyEdge.Client legacy;
@@ -310,8 +319,12 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Sets what answers the URL elicitations of {@link McpProtocol#MODERN_VERSION} requests, as
      * {@link #setFormElicitation} does for forms, legacy servers included. The modern request has
-     * no {@code elicitationId}: a legacy server's is dropped, so the handler can't match it with
-     * the server's {@code notifications/elicitation/complete}, which the client ignores anyway.
+     * no {@code elicitationId}: a legacy server's is kept in the request's {@code _meta}, under
+     * {@link #LEGACY_ELICITATION_ID}, so that the server's {@code
+     * notifications/elicitation/complete} can be matched with it, through {@link
+     * #setLegacyElicitationComplete(Consumer)}. A legacy URL elicitation without an {@code
+     * elicitationId}, or with a blank one, is refused with invalid params, without calling the
+     * handler.
      *
      * @param value The handler, or null for none.
      */
@@ -454,8 +467,10 @@ public final class McpClientAdapter implements AutoCloseable {
      * default: {@code roots}, {@code sampling} and {@code elicitation}, in form or URL mode, each
      * answered by its handler, which {@link #start()} requires: {@link #setLegacyRoots(Supplier)},
      * {@link #setLegacySampling(Function)}, {@link #setFormElicitation} and {@link
-     * #setUrlElicitation}. A request the server sends for a capability not declared, or of another
-     * method, such as {@code ping}, is refused as not found.
+     * #setUrlElicitation}. A {@code ping} from the server gets an empty result at once, declared or
+     * not. A request the server sends for a capability not declared, or of another method, is
+     * refused as not found; an elicitation of a mode not declared, once elicitation is, with
+     * invalid params.
      *
      * <p>Over HTTP, the server sends its requests on the response stream of a call, and a handler's
      * {@link Mono} is subscribed with that call's Reactor context, as the log handler's is: one
@@ -520,8 +535,10 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Sets what answers the {@code sampling/createMessage} requests of a legacy server, once {@link
      * #setLegacyCapabilities(McpSchema.ClientCapabilities)} declares sampling, with the Reactor
-     * context it describes. The request is read on the modern types, which have no tools: a
-     * server's {@code tools} and {@code toolChoice} are dropped. <b>Legacy only</b>, as that
+     * context it describes. The request is read on the modern types, which have no tools, tool
+     * choice or tool use content: the client declares no {@code sampling.tools}, and a request
+     * offering {@code tools} or a {@code toolChoice} anyway is refused with invalid params, without
+     * calling the handler, rather than sampled without its tools. <b>Legacy only</b>, as that
      * property.
      *
      * @param value The handler, or null for none.
@@ -536,6 +553,28 @@ public final class McpClientAdapter implements AutoCloseable {
                     McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>>
             getLegacySampling() {
         return legacySampling;
+    }
+
+    /**
+     * Sets what gets the {@code elicitationId} of each {@code notifications/elicitation/complete} a
+     * legacy server sends, once {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)}
+     * declares URL elicitation: the id {@link #setUrlElicitation}'s handler found under {@link
+     * #LEGACY_ELICITATION_ID}. The consumer must ignore an id it doesn't know or already saw
+     * completed, as the revision {@code 2025-11-25} requires of a client. It runs on the thread
+     * reading the server's messages, so it must return at once; a failure is logged at {@code
+     * FINE}. Over HTTP, the client opens no listening {@code GET} stream: a server's notification
+     * arrives only on the response stream of a call still open, so it may never arrive. <b>Legacy
+     * only</b>, as that property.
+     *
+     * @param value The consumer, or null for none.
+     */
+    public synchronized void setLegacyElicitationComplete(Consumer<String> value) {
+        requireConfigurable();
+        legacyElicitationComplete = value;
+    }
+
+    public synchronized Consumer<String> getLegacyElicitationComplete() {
+        return legacyElicitationComplete;
     }
 
     /** Fails if a capability declared to a legacy server has no handler. */
@@ -1016,7 +1055,12 @@ public final class McpClientAdapter implements AutoCloseable {
     /** What the legacy client declares, and answers a server's requests with. */
     private McpLegacyEdge.Answers legacyAnswers() {
         return new McpLegacyEdge.Answers(
-                legacyCapabilities, legacyRoots, legacySampling, formElicitation, urlElicitation);
+                legacyCapabilities,
+                legacyRoots,
+                legacySampling,
+                formElicitation,
+                urlElicitation,
+                legacyElicitationComplete);
     }
 
     public synchronized boolean isStarted() {

@@ -39,7 +39,7 @@ import reactor.util.context.Context;
  * unanswered past the call timeout frees its slot, and its late reply is dropped. A request the
  * server sends is answered without reaching the SDK client: by the handler of the capability the
  * client declared, with an empty Reactor context since a request over stdio belongs to no call, or
- * else as not found.
+ * else refused, a {@code ping} excepted, which gets an empty result.
  */
 public final class StdioMcpClientTransport implements McpClientTransport, McpStdioChannel.Sink {
     private final McpJsonMapper mapper = McpJsonDefaults.getMapper();

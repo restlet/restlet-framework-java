@@ -306,6 +306,36 @@ class McpStdioAutoTestCase {
     }
 
     /**
+     * Over stdio, a legacy server's {@code ping} gets an empty result at once, nothing declared
+     * (#1926).
+     */
+    @Test
+    void aLegacyServerPingOverStdioIsAnswered() throws Exception {
+        FakeServer fake =
+                new FakeServer(
+                        (message, server) -> {
+                            if ("tools/call".equals(message.get("method"))) {
+                                server.callId = message.get("id");
+                                server.send(Map.of("jsonrpc", "2.0", "id", "p1", "method", "ping"));
+                            } else if ("p1".equals(message.get("id"))) {
+                                Map<String, Object> content = new LinkedHashMap<>();
+                                content.put("type", "text");
+                                content.put(
+                                        "text", message.get("result") + "/" + message.get("error"));
+                                server.result(server.callId, Map.of("content", List.of(content)));
+                            } else {
+                                server.legacy(message);
+                            }
+                        });
+        McpClientAdapter client =
+                client(fake.clientStream(), McpProtocol.VERSION, Duration.ofSeconds(30));
+
+        client.start();
+
+        assertEquals("{}/null", text(client.callTool("ping", Map.of())));
+    }
+
+    /**
      * A legacy server ignoring the probe gets the legacy client once the probe times out, and the
      * late answer it then sends to the probe is dropped without ending the session.
      */

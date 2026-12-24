@@ -232,7 +232,8 @@ class McpDualEraClientTestCase {
 
     /**
      * The legacy edge declares no capability and refuses what a legacy server asks: an elicitation
-     * is never sent, and a ping from the server is refused, even with an elicitation handler set.
+     * is never sent, even with an elicitation handler set. A ping from the server is answered
+     * (#1926).
      */
     @Test
     void refusesWhatALegacyServerAsks() throws Exception {
@@ -252,29 +253,29 @@ class McpDualEraClientTestCase {
         assertEquals(List.of(Map.of()), legacy.host.capabilities);
         assertEquals("refused", text(client.callTool("ask", Map.of())));
         assertFalse(legacy.host.replies.get("ask").contains("request"));
-        assertEquals("refused", text(client.callTool("ping", Map.of())));
+        assertEquals("answered", text(client.callTool("ping", Map.of())));
         assertEquals(List.of("request", "response"), legacy.host.replies.get("ping"));
     }
 
     /**
      * A legacy server without sessions may still send a request on a response stream: it is
-     * refused, and the call goes on.
+     * answered, and the call goes on.
      */
     @Test
-    void refusesWhatASessionlessLegacyServerAsks() throws Exception {
+    void answersWhatASessionlessLegacyServerAsks() throws Exception {
         Legacy legacy = legacy();
         legacy.host.sessionless = true;
 
         McpClientAdapter client = auto(legacy.target);
 
         assertNull(client.getLegacySessionId());
-        assertEquals("refused", text(client.callTool("ping", Map.of())));
+        assertEquals("answered", text(client.callTool("ping", Map.of())));
         assertEquals(List.of("request", "response"), legacy.host.replies.get("ping"));
     }
 
-    /** The refusal doesn't wait for a call slot: the stream it answers may hold the only one. */
+    /** The reply doesn't wait for a call slot: the stream it answers may hold the only one. */
     @Test
-    void refusesWhatALegacyServerAsksWithASingleCallSlot() throws Exception {
+    void answersWhatALegacyServerAsksWithASingleCallSlot() throws Exception {
         Legacy legacy = legacy();
 
         McpClientAdapter client =
@@ -285,7 +286,7 @@ class McpDualEraClientTestCase {
                             adapter.setMaxConcurrentCalls(1);
                         });
 
-        assertEquals("refused", text(client.callTool("ping", Map.of())));
+        assertEquals("answered", text(client.callTool("ping", Map.of())));
         assertEquals(List.of("request", "response"), legacy.host.replies.get("ping"));
     }
 
