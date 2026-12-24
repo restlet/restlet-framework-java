@@ -1384,13 +1384,15 @@ class McpDualEraClientTestCase {
             Legacy legacy = legacy();
             // The exchanges of the calls that never answer, in the order sent
             var holds = new CopyOnWriteArrayList<Request>();
+            // Well past the waits below: only the expiry, not a call's timeout, can meet them
+            Duration limit = WAIT.multipliedBy(6);
             var transport =
                     new org.restlet.ext.mcp.internal.legacy.RestletMcpClientTransport(
                             connector,
                             legacy.target,
                             McpProtocol.DEFAULT_MAX_MESSAGE_BYTES,
                             2,
-                            WAIT,
+                            limit,
                             request -> {
                                 if (request.getEntity() instanceof StringRepresentation entity
                                         && entity.getText().contains("\"hold\"")) {
@@ -1402,8 +1404,8 @@ class McpDualEraClientTestCase {
                             null);
             var sdk =
                     io.modelcontextprotocol.client.McpClient.async(transport)
-                            .requestTimeout(WAIT)
-                            .initializationTimeout(WAIT)
+                            .requestTimeout(limit)
+                            .initializationTimeout(limit)
                             .build();
             closing.add(() -> sdk.closeGracefully().onErrorComplete().block(WAIT));
             sdk.initialize().block(WAIT);
