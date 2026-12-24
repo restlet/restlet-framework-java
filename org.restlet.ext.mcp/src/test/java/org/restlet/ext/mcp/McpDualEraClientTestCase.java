@@ -264,6 +264,7 @@ class McpDualEraClientTestCase {
         McpLegacyHandshake handshake = first.getLegacyHandshake();
         legacy.host.expire(session);
         legacy.host.methods.clear();
+        legacy.host.notified.clear();
 
         McpClientAdapter client = adapter(legacy.target);
         client.setLegacySessionId(session);
@@ -276,6 +277,7 @@ class McpDualEraClientTestCase {
 
         assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
         assertEquals(List.of("tools/call", "initialize", "tools/call"), legacy.host.methods);
+        assertEquals(List.of("notifications/initialized"), legacy.host.notified);
         String renewed = client.getLegacySessionId();
         assertFalse(session.equals(renewed));
         assertTrue(legacy.host.sessions.containsKey(renewed));
