@@ -82,7 +82,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private final McpWorkers replies;
     private final Set<Request> requests = ConcurrentHashMap.newKeySet();
 
-    /** The calls in flight with a session, failed when a request finds that session expired. */
+    /** The calls in flight with a session, failed when an exchange finds that session expired. */
     private final Map<Request, Call> calls = new ConcurrentHashMap<>();
 
     private final int maxMessageBytes;
@@ -366,6 +366,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 release.run();
                 // Nor for want of the slot of the call this reply answers, whose answer can no
                 // longer come: the SDK client fails it on hearing of the expiry, and it is aborted.
+                // Orphaned below too, unless it is the handshake, which isn't tracked.
                 if (answered != null) {
                     answered.release().run();
                 }
@@ -556,6 +557,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             // slot is free, for the call its caller may make next.
             exchange.answers().dispose();
             exchange.release().run();
+            // Nor is it failed by an expiry found before its exchange ends
+            calls.remove(exchange.request());
         }
         incoming.apply(Mono.just(message)).block(timeout);
         return message instanceof McpSchema.JSONRPCResponse;

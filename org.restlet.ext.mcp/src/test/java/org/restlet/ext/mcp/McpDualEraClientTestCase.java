@@ -1320,7 +1320,8 @@ class McpDualEraClientTestCase {
             sdk.callTool(new McpSchema.CallToolRequest("hold", Map.of(), null))
                     .subscribe(result -> call.complete(null), call::complete);
             long deadline = System.nanoTime() + WAIT.toNanos();
-            while (!legacy.host.methods.contains("tools/call") && System.nanoTime() < deadline) {
+            // Recorded once the server found the session the call was sent with
+            while (!legacy.host.replies.containsKey("hold") && System.nanoTime() < deadline) {
                 Thread.sleep(10);
             }
             // Forgets the session, without ending the call's stream, before the roots change
