@@ -65,7 +65,9 @@ import reactor.util.context.ContextView;
  * capability the client declared, with the Reactor context of the call whose stream carried it, or
  * else refused, a {@code ping} excepted, which gets an empty result. Notifications and replies,
  * which open no stream, are sent on workers of their own: they never wait for a call slot that the
- * exchange they follow still holds.
+ * exchange they follow still holds. A reply that finds the session the server opened expired fails
+ * the call it answers, whose answer can no longer come, and frees that call's slot for the SDK
+ * client's new handshake.
  */
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
@@ -236,6 +238,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
 
     @Override
     public Mono<Void> sendMessage(McpSchema.JSONRPCMessage message) {
+        return send(message, null);
+    }
+
+    /**
+     * Sends a message on its own exchange.
+     *
+     * @param message The message.
+     * @param answered The call whose stream carried the server request this message answers, or
+     *     null.
+     * @return Completes once the exchange ends.
+     */
+    private Mono<Void> send(McpSchema.JSONRPCMessage message, Exchange answered) {
         var active = new AtomicReference<Request>();
         // A reply to a server request, or a notification such as notifications/initialized, may be
         // sent while the exchange it follows still holds its call slot: it takes a reply slot.
@@ -245,7 +259,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         return Mono.deferContextual(
                 context ->
                         admission.submit(
-                                release -> exchange(message, active, context, release),
+                                release -> exchange(message, active, context, release, answered),
                                 () -> {
                                     Request request = active.get();
                                     if (request != null) {
@@ -264,19 +278,26 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * @param answers The answers to the server's requests, cancelled once the call is answered or
      *     the exchange ends.
      * @param release Frees the call slot of the exchange.
+     * @param session The session id of the stream, which the replies to the server's requests on it
+     *     are sent with, or null.
+     * @param request The request, aborted when a reply to a server request on its stream finds the
+     *     session expired.
      */
     private record Exchange(
             Object id,
             boolean initializing,
             ContextView context,
             Disposable.Composite answers,
-            Runnable release) {}
+            Runnable release,
+            String session,
+            Request request) {}
 
     private void exchange(
             McpSchema.JSONRPCMessage message,
             AtomicReference<Request> active,
             ContextView context,
-            Runnable release)
+            Runnable release,
+            Exchange answered)
             throws IOException {
         if (closed || incoming == null) {
             throw new IOException("MCP transport is not connected");
@@ -289,7 +310,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             session = null;
             negotiated = null;
         }
-        String sent = getSessionId();
+        // A reply belongs to the session of the stream that carried the request it answers: sent
+        // with a newer one, it would be lost, and the stale call left reading.
+        String sent = answered != null ? answered.session() : getSessionId();
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
                 new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
@@ -323,7 +346,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 // The SDK client initializes again as soon as it hears of the expiry: the
                 // handshake must not be refused for want of the slot this exchange still holds.
                 release.run();
-                expired(sent);
+                // Nor for want of the slot of the call this reply answers, whose answer can no
+                // longer come: the SDK client fails it on hearing of the expiry, and it is aborted.
+                if (answered != null) {
+                    answered.release().run();
+                }
+                try {
+                    expired(sent);
+                } finally {
+                    if (answered != null) {
+                        answered.request().abort();
+                    }
+                }
             }
             if (!response.getStatus().isSuccess()) {
                 throw new McpHttpStatusException(
@@ -354,7 +388,10 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                             initializing,
                             initializing ? Context.empty() : context,
                             exchangeAnswers,
-                            release));
+                            release,
+                            // A handshake opens the session its replies are sent with, if any
+                            initializing ? getSessionId() : sent,
+                            request));
         } finally {
             exchangeAnswers.dispose();
             if (response != null && response.getEntity() != null) {
@@ -379,8 +416,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     /**
      * Fails a request whose session expired. If that session is still the current one, it is
      * forgotten and the SDK client told, which initializes again at once: the caller frees its call
-     * slot first, else that handshake would be refused for want of it. A delayed answer for a
-     * session already replaced leaves the replacement alone.
+     * slot first, and a reply the slot of the call it answers, else that handshake would be refused
+     * for want of it. A delayed answer for a session already replaced leaves the replacement alone.
      */
     private void expired(String sent) throws IOException {
         boolean current;
@@ -457,7 +494,10 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             // handler of a declared capability, with the context of the call this stream answers.
             // Its handler is cancelled once the call is answered or this exchange ends: the server
             // no longer awaits it.
-            exchange.answers().add(answers.answer(request, exchange.context(), this::sendMessage));
+            exchange.answers()
+                    .add(
+                            answers.answer(
+                                    request, exchange.context(), reply -> send(reply, exchange)));
             return false;
         }
         if (exchange.initializing()

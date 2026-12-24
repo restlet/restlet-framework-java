@@ -23,6 +23,7 @@ import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.modelcontextprotocol.spec.McpStreamableServerSession;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,8 +33,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1142,6 +1145,110 @@ class McpDualEraClientTestCase {
             legacy.host.expire(first);
             assertThrows(
                     RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+            // The handshake starts with the expiry, before the next call
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (legacy.host.sessions.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(1, legacy.host.sessions.size(), "initialized again at once");
+
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
+    }
+
+    /**
+     * A reply to a server request that finds the session expired fails the call it answers and
+     * frees that call's slot: with a single slot, the handshake the client starts at once is
+     * admitted, not refused and dropped.
+     */
+    @Test
+    void initializesAgainWhenAReplyFindsTheSessionExpiredWithASingleCallSlot() throws Exception {
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+        Hooks.onErrorDropped(
+                error -> {
+                    // Reactor's hook is global: only a failed handshake is recorded
+                    if (String.valueOf(error.getCause()).contains("re-initializing")) {
+                        dropped.add(error);
+                    }
+                });
+        try {
+            AtomicBoolean forget = new AtomicBoolean(true);
+            var forgotten = new AtomicReference<McpStreamableServerSession>();
+            var abandoned = new CountDownLatch(1);
+            Legacy legacy =
+                    legacy(
+                            restlet -> {
+                                var host = (McpLegacySessionHost) restlet;
+                                // Forgets the session, without ending its streams, before the
+                                // first reply to a server request reaches it
+                                Filter forgetting =
+                                        new Filter() {
+                                            @Override
+                                            protected int beforeHandle(
+                                                    Request request, Response response) {
+                                                if (Method.POST.equals(request.getMethod())) {
+                                                    try {
+                                                        forget(request, host);
+                                                    } catch (IOException e) {
+                                                        response.setStatus(
+                                                                Status.CLIENT_ERROR_BAD_REQUEST);
+                                                        return STOP;
+                                                    }
+                                                }
+                                                return CONTINUE;
+                                            }
+
+                                            private void forget(
+                                                    Request request, McpLegacySessionHost host)
+                                                    throws IOException {
+                                                String text = request.getEntity().getText();
+                                                request.setEntity(
+                                                        new StringRepresentation(
+                                                                text, MediaType.APPLICATION_JSON));
+                                                if (text.contains("\"tools/call\"")) {
+                                                    request.getDisconnectSignal()
+                                                            .thenAccept(
+                                                                    cause -> abandoned.countDown());
+                                                }
+                                                String id =
+                                                        request.getHeaders()
+                                                                .getFirstValue(
+                                                                        McpProtocol.SESSION_HEADER,
+                                                                        true);
+                                                if (id != null
+                                                        && !text.contains("\"method\"")
+                                                        && forget.compareAndSet(true, false)) {
+                                                    forgotten.set(host.sessions.remove(id));
+                                                }
+                                            }
+                                        };
+                                forgetting.setNext(host);
+                                return forgetting;
+                            });
+            closing.add(
+                    () -> {
+                        McpStreamableServerSession session = forgotten.get();
+                        if (session != null) {
+                            session.closeGracefully().onErrorComplete().block(WAIT);
+                        }
+                    });
+            McpClientAdapter client =
+                    auto(
+                            legacy.target,
+                            adapter -> {
+                                adapter.setLegacySessions(true);
+                                adapter.setMaxConcurrentCalls(1);
+                            });
+
+            // The server asks for a ping during the call, and has forgotten the session when the
+            // reply arrives: the call fails, its answer can no longer come
+            assertThrows(RuntimeException.class, () -> client.callTool("ping", Map.of()));
+            // Its exchange is aborted, rather than read until the server gives up on the reply
+            assertTrue(abandoned.await(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS), "aborted");
             // The handshake starts with the expiry, before the next call
             long deadline = System.nanoTime() + WAIT.toNanos();
             while (legacy.host.sessions.isEmpty() && System.nanoTime() < deadline) {
