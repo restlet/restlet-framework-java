@@ -65,9 +65,10 @@ import reactor.util.context.ContextView;
  * capability the client declared, with the Reactor context of the call whose stream carried it, or
  * else refused, a {@code ping} excepted, which gets an empty result. Notifications and replies,
  * which open no stream, are sent on workers of their own: they never wait for a call slot that the
- * exchange they follow still holds. A reply that finds the session the server opened expired fails
- * the call it answers, whose answer can no longer come, and frees that call's slot for the SDK
- * client's new handshake.
+ * exchange they follow still holds. A reply is sent with the session and revision of the stream
+ * that carried the request it answers. A reply that finds the session the server opened expired
+ * fails the call it answers, whose answer can no longer come, and frees that call's slot for the
+ * SDK client's new handshake.
  */
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
@@ -280,6 +281,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * @param release Frees the call slot of the exchange.
      * @param session The session id of the stream, which the replies to the server's requests on it
      *     are sent with, or null.
+     * @param version The protocol version the stream's request was sent with, which the replies to
+     *     the server's requests on it are sent with too, unless the request is {@code initialize}.
      * @param request The request, aborted when a reply to a server request on its stream finds the
      *     session expired.
      */
@@ -290,6 +293,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             Disposable.Composite answers,
             Runnable release,
             String session,
+            String version,
             Request request) {}
 
     private void exchange(
@@ -313,13 +317,12 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // A reply belongs to the session of the stream that carried the request it answers: sent
         // with a newer one, it would be lost, and the stale call left reading.
         String sent = answered != null ? answered.session() : getSessionId();
+        String version = revision(answered);
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
                 new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
         customizer.accept(request);
-        String version = negotiated;
-        request.getHeaders()
-                .set(McpProtocol.VERSION_HEADER, version == null ? versions.getFirst() : version);
+        request.getHeaders().set(McpProtocol.VERSION_HEADER, version);
         if (sent != null) {
             request.getHeaders().set(McpProtocol.SESSION_HEADER, sent);
         }
@@ -391,6 +394,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                             release,
                             // A handshake opens the session its replies are sent with, if any
                             initializing ? getSessionId() : sent,
+                            version,
                             request));
         } finally {
             exchangeAnswers.dispose();
@@ -399,6 +403,24 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             }
             requests.remove(request);
         }
+    }
+
+    /**
+     * The revision a message is sent with. A reply to a server request on a call's stream gets the
+     * one that call was sent with, which a server may check before the session: after a new
+     * handshake, or while one is due, the current one may differ. Other messages get the current
+     * one, the one negotiated, else the newest offered; so does a reply on a handshake's stream,
+     * which may be sent once the handshake's answer has set the revision of its session.
+     *
+     * @param answered The call whose stream carried the server request answered, or null.
+     * @return The revision.
+     */
+    private String revision(Exchange answered) {
+        if (answered != null && !answered.initializing()) {
+            return answered.version();
+        }
+        String version = negotiated;
+        return version == null ? versions.getFirst() : version;
     }
 
     /** A notification, or an answer to a server request, gets an empty acceptance. */

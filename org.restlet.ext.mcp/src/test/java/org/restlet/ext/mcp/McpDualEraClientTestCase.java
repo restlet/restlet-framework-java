@@ -31,8 +31,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1262,6 +1264,105 @@ class McpDualEraClientTestCase {
             Hooks.resetOnErrorDropped();
         }
         assertEquals(List.of(), dropped);
+    }
+
+    /**
+     * A late reply to a server request is sent with the revision of the stream that carried the
+     * request, not the one a handshake made since negotiated: a server checking the revision first
+     * would refuse it with a {@code 400}, rather than find its session expired.
+     */
+    @Test
+    void repliesWithTheRevisionOfTheStreamAfterInitializingAgain() throws Exception {
+        var called = new CountDownLatch(1);
+        var replied = new CompletableFuture<String>();
+        var answered = new CompletableFuture<Integer>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            // Records the revision of the first reply to a server request, and
+                            // the status it gets
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            if (Method.POST.equals(request.getMethod())) {
+                                                try {
+                                                    recordReply(request);
+                                                } catch (IOException _) {
+                                                    response.setStatus(
+                                                            Status.CLIENT_ERROR_BAD_REQUEST);
+                                                    return STOP;
+                                                }
+                                            }
+                                            return CONTINUE;
+                                        }
+
+                                        @Override
+                                        protected void afterHandle(
+                                                Request request, Response response) {
+                                            if (request.getAttributes().containsKey("reply")) {
+                                                answered.complete(response.getStatus().getCode());
+                                            }
+                                        }
+
+                                        private void recordReply(Request request)
+                                                throws IOException {
+                                            String text = request.getEntity().getText();
+                                            request.setEntity(
+                                                    new StringRepresentation(
+                                                            text, MediaType.APPLICATION_JSON));
+                                            if (!text.contains("\"method\"") && !replied.isDone()) {
+                                                request.getAttributes().put("reply", true);
+                                                replied.complete(
+                                                        request.getHeaders()
+                                                                .getFirstValue(
+                                                                        McpProtocol.VERSION_HEADER,
+                                                                        true));
+                                            }
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        legacy.host.negotiate = "2025-06-18";
+        McpClientAdapter client = sessions(legacy.target);
+        assertEquals("2025-06-18", client.getNegotiatedVersion());
+        // The first call's stream, once open, sends its ping only when the gate opens
+        var gate = new CompletableFuture<Void>();
+        AtomicBoolean first = new AtomicBoolean(true);
+        legacy.host.before.put(
+                "tools/call",
+                stream -> {
+                    if (!first.compareAndSet(true, false)) {
+                        return Mono.empty();
+                    }
+                    called.countDown();
+                    return Mono.fromFuture(gate);
+                });
+        String stale = legacy.host.sessions.keySet().iterator().next();
+        Map<String, Object> none = Map.of();
+        var late = CompletableFuture.runAsync(() -> client.callTool("ping", none));
+        assertTrue(called.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "called");
+
+        // The server forgets the session, without ending its streams, and the client initializes
+        // again, negotiating another revision
+        McpStreamableServerSession forgotten = legacy.host.sessions.remove(stale);
+        closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
+        legacy.host.negotiate = null;
+        Map<String, Object> expiring = Map.of("text", "a");
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", expiring));
+        assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+        assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
+
+        // The late ping is answered with the revision of its stream, and finds its session
+        // expired, which fails and frees the call it answers
+        gate.complete(null);
+        assertEquals("2025-06-18", replied.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        assertEquals(404, answered.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        // The SDK client failed the late call when it initialized again
+        assertThrows(
+                ExecutionException.class, () -> late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
     }
 
     /** Auto is a known setting; an unknown revision is refused, and nothing is negotiated yet. */
