@@ -1100,21 +1100,53 @@ class McpDualEraClientTestCase {
 
     /**
      * An expired session is reported to the SDK client, which initializes again at once; the next
-     * request uses the new session.
+     * request uses the new session. Nothing reaches Reactor's dropped-error hook: the call's own
+     * failure comes after the SDK client has failed it, and Reactor discards it without a log.
      */
     @Test
     void initializesAgainAfterTheSessionExpires() throws Exception {
-        Legacy legacy = legacy();
-        McpClientAdapter client = sessions(legacy.target);
-        String first = legacy.host.sessions.keySet().iterator().next();
+        List<Throwable> dropped = recordDropped();
+        try {
+            Legacy legacy = legacy();
+            McpClientAdapter client = sessions(legacy.target);
+            String first = legacy.host.sessions.keySet().iterator().next();
 
-        legacy.host.expire(first);
-        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+            legacy.host.expire(first);
+            assertThrows(
+                    RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
 
-        assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
-        assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
-        assertFalse(legacy.host.sessions.containsKey(first));
-        assertEquals(1, legacy.host.sessions.size());
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
+            assertFalse(legacy.host.sessions.containsKey(first));
+            assertEquals(1, legacy.host.sessions.size());
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
+    }
+
+    /**
+     * Records what Reactor drops on a session expiry, until {@link Hooks#resetOnErrorDropped()}: a
+     * failed handshake, or the failure of an exchange the SDK client has already failed (the call
+     * that found the expiry, or the call aborted when its reply did).
+     */
+    private static List<Throwable> recordDropped() {
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+        Hooks.onErrorDropped(
+                error -> {
+                    // Reactor's hook is global: only what an expiry may drop is recorded
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        String message = String.valueOf(cause.getMessage());
+                        if (message.contains("re-initializing")
+                                || (message.startsWith("MCP session ")
+                                        && message.endsWith(" expired"))
+                                || message.equals("Request cancelled by client")) {
+                            dropped.add(error);
+                            return;
+                        }
+                    }
+                });
+        return dropped;
     }
 
     /**
@@ -1123,14 +1155,7 @@ class McpDualEraClientTestCase {
      */
     @Test
     void initializesAgainAfterTheSessionExpiresWithASingleCallSlot() throws Exception {
-        List<Throwable> dropped = new CopyOnWriteArrayList<>();
-        Hooks.onErrorDropped(
-                error -> {
-                    // Reactor's hook is global: only a failed handshake is recorded
-                    if (String.valueOf(error.getCause()).contains("re-initializing")) {
-                        dropped.add(error);
-                    }
-                });
+        List<Throwable> dropped = recordDropped();
         try {
             Legacy legacy = legacy();
             McpClientAdapter client =
@@ -1167,14 +1192,7 @@ class McpDualEraClientTestCase {
      */
     @Test
     void initializesAgainWhenAReplyFindsTheSessionExpiredWithASingleCallSlot() throws Exception {
-        List<Throwable> dropped = new CopyOnWriteArrayList<>();
-        Hooks.onErrorDropped(
-                error -> {
-                    // Reactor's hook is global: only a failed handshake is recorded
-                    if (String.valueOf(error.getCause()).contains("re-initializing")) {
-                        dropped.add(error);
-                    }
-                });
+        List<Throwable> dropped = recordDropped();
         try {
             AtomicBoolean forget = new AtomicBoolean(true);
             var forgotten = new AtomicReference<McpStreamableServerSession>();
