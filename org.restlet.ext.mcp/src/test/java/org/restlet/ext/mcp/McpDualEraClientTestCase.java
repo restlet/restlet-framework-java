@@ -1273,6 +1273,7 @@ class McpDualEraClientTestCase {
      */
     @Test
     void repliesWithTheRevisionOfTheStreamAfterInitializingAgain() throws Exception {
+        var called = new CountDownLatch(1);
         var replied = new CompletableFuture<String>();
         Legacy legacy =
                 legacy(
@@ -1285,8 +1286,8 @@ class McpDualEraClientTestCase {
                                                 Request request, Response response) {
                                             if (Method.POST.equals(request.getMethod())) {
                                                 try {
-                                                    record(request);
-                                                } catch (IOException e) {
+                                                    recordReply(request);
+                                                } catch (IOException _) {
                                                     response.setStatus(
                                                             Status.CLIENT_ERROR_BAD_REQUEST);
                                                     return STOP;
@@ -1295,7 +1296,8 @@ class McpDualEraClientTestCase {
                                             return CONTINUE;
                                         }
 
-                                        private void record(Request request) throws IOException {
+                                        private void recordReply(Request request)
+                                                throws IOException {
                                             String text = request.getEntity().getText();
                                             request.setEntity(
                                                     new StringRepresentation(
@@ -1315,26 +1317,30 @@ class McpDualEraClientTestCase {
         legacy.host.negotiate = "2025-06-18";
         McpClientAdapter client = sessions(legacy.target);
         assertEquals("2025-06-18", client.getNegotiatedVersion());
-        // The first call's stream sends its ping only once the gate opens
+        // The first call's stream, once open, sends its ping only when the gate opens
         var gate = new CompletableFuture<Void>();
         AtomicBoolean first = new AtomicBoolean(true);
         legacy.host.before.put(
                 "tools/call",
-                stream -> first.compareAndSet(true, false) ? Mono.fromFuture(gate) : Mono.empty());
+                stream -> {
+                    if (!first.compareAndSet(true, false)) {
+                        return Mono.empty();
+                    }
+                    called.countDown();
+                    return Mono.fromFuture(gate);
+                });
         String stale = legacy.host.sessions.keySet().iterator().next();
-        var late = CompletableFuture.runAsync(() -> client.callTool("ping", Map.of()));
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (!legacy.host.methods.contains("tools/call") && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertTrue(legacy.host.methods.contains("tools/call"), "called");
+        Map<String, Object> none = Map.of();
+        var late = CompletableFuture.runAsync(() -> client.callTool("ping", none));
+        assertTrue(called.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "called");
 
         // The server forgets the session, without ending its streams, and the client initializes
         // again, negotiating another revision
         McpStreamableServerSession forgotten = legacy.host.sessions.remove(stale);
         closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
         legacy.host.negotiate = null;
-        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+        Map<String, Object> expiring = Map.of("text", "a");
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", expiring));
         assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
         assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
 

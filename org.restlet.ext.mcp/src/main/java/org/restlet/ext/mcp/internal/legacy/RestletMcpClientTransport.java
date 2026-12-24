@@ -317,12 +317,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // A reply belongs to the session of the stream that carried the request it answers: sent
         // with a newer one, it would be lost, and the stale call left reading.
         String sent = answered != null ? answered.session() : getSessionId();
-        // And to the revision its request was sent with, which a server may check first: after
-        // a new handshake, or while one is due, the current one may differ.
-        String version = answered != null ? answered.version() : negotiated;
-        if (version == null) {
-            version = versions.getFirst();
-        }
+        String version = answered != null ? answered.version() : current();
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
                 new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
@@ -408,6 +403,16 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             }
             requests.remove(request);
         }
+    }
+
+    /**
+     * The revision sent with a request: the one negotiated, else the newest offered. A reply sends
+     * the one its stream's request was sent with instead, which a server may check before the
+     * session: after a new handshake, or while one is due, the current one may differ.
+     */
+    private String current() {
+        String version = negotiated;
+        return version == null ? versions.getFirst() : version;
     }
 
     /** A notification, or an answer to a server request, gets an empty acceptance. */
