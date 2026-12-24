@@ -511,8 +511,8 @@ public final class McpClientAdapter implements AutoCloseable {
      * forgets them: after a session expired, the one in use is no longer the one set. <b>Legacy
      * only</b>: see {@link #setLegacySessions(boolean)}.
      *
-     * @return The handshake, or null before {@link #start()}, after {@link #stop()}, or with a
-     *     modern server.
+     * @return The handshake, or null before {@link #start()}, after {@link #stop()}, with a modern
+     *     server, or while the client initializes again after a session expired.
      */
     public synchronized McpLegacyHandshake getLegacyHandshake() {
         return started && legacy != null ? legacy.handshake() : null;

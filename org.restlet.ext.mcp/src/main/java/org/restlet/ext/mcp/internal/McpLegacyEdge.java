@@ -112,7 +112,7 @@ public interface McpLegacyEdge {
          * What the last {@code initialize} handshake negotiated, or the one resumed without it,
          * which may change when a session expires and the client initializes again.
          *
-         * @return The handshake.
+         * @return The handshake, or null while the client initializes again over HTTP.
          */
         McpLegacyHandshake handshake();
 

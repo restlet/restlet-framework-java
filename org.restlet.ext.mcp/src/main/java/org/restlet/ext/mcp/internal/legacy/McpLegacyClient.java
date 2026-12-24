@@ -47,7 +47,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     private final RestletMcpClientTransport http;
     private final Duration timeout;
     private volatile String negotiated;
-    private volatile McpLegacyHandshake handshake;
+    private final McpLegacyHandshake handshake;
 
     private McpLegacyClient(
             McpAsyncClient sdk,
@@ -217,14 +217,13 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                 initialized.serverInfo());
     }
 
-    /** What was negotiated last: a handshake after an expired session may change it. */
+    /**
+     * What was negotiated last: a handshake after an expired session may change it. Over HTTP, none
+     * while the client initializes again, as there is no session id then either.
+     */
     @Override
     public McpLegacyHandshake handshake() {
-        McpLegacyHandshake current = http == null ? null : http.getHandshake();
-        if (current != null) {
-            handshake = current;
-        }
-        return handshake;
+        return http == null ? handshake : http.getHandshake();
     }
 
     /** The revision negotiated last: a handshake after an expired session may change it. */
