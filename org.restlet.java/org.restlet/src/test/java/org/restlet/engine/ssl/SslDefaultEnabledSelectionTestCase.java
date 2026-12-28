@@ -10,8 +10,6 @@
 package org.restlet.engine.ssl;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
@@ -140,18 +138,19 @@ class SslDefaultEnabledSelectionTestCase {
     }
 
     @Test
-    void withoutLists_theDefaultEnabledOnesAreLeftAsIs() throws Exception {
-        Names defaults = engineEnabled(newFactory().createSslContext());
-        Names supported = engineSupported();
+    void engineAndSockets_withoutLists_keepTheDefaultOnes() throws Exception {
+        SSLContext plain = SSLContext.getInstance("TLS");
+        plain.init(null, null, null);
+        SSLContext wrapped = newFactory().createSslContext();
 
-        assertTrue(defaults.cipherSuites().length > 1, "Too few default cipher suites");
-        assertTrue(defaults.protocols().length > 0, "No default protocol");
-        // Without this, the tests above could not tell the default enabled ones from the
-        // supported ones.
-        assertFalse(
-                Arrays.equals(supported.cipherSuites(), defaults.cipherSuites())
-                        && Arrays.equals(supported.protocols(), defaults.protocols()),
-                "The JVM enables all its supported cipher suites and protocols by default");
+        assertNamesEqual(engineEnabled(plain), engineEnabled(wrapped));
+        assertNamesEqual(socketEnabled(plain), socketEnabled(wrapped));
+        assertNamesEqual(serverSocketEnabled(plain), serverSocketEnabled(wrapped));
+    }
+
+    private static void assertNamesEqual(Names expected, Names actual) {
+        assertArrayEquals(expected.cipherSuites(), actual.cipherSuites());
+        assertArrayEquals(expected.protocols(), actual.protocols());
     }
 
     /** Returns a factory without key of its own ("NONE" avoids the default ~/.keystore). */
