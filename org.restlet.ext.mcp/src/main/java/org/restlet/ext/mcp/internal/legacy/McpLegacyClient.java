@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.restlet.ext.mcp.McpLegacyHandshake;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
 import reactor.core.publisher.Mono;
@@ -46,16 +47,18 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     private final RestletMcpClientTransport http;
     private final Duration timeout;
     private volatile String negotiated;
+    private final McpLegacyHandshake handshake;
 
     private McpLegacyClient(
             McpAsyncClient sdk,
             RestletMcpClientTransport http,
             Duration timeout,
-            String negotiated) {
+            McpLegacyHandshake handshake) {
         this.sdk = sdk;
         this.http = http;
         this.timeout = timeout;
-        this.negotiated = negotiated;
+        this.negotiated = handshake.protocolVersion();
+        this.handshake = handshake;
     }
 
     /**
@@ -76,6 +79,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                         options.versions(),
                         options.sessions(),
                         options.sessionId(),
+                        options.resumed(),
                         options.answers());
         return start(
                 transport, transport, options.versions(), options.answers(), options.timeout());
@@ -115,7 +119,9 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             if (initialized == null || !versions.contains(initialized.protocolVersion())) {
                 throw new IllegalStateException("Peer did not negotiate the supported MCP version");
             }
-            return new McpLegacyClient(sdk, http, timeout, initialized.protocolVersion());
+            McpLegacyHandshake handshake = http == null ? null : http.getHandshake();
+            return new McpLegacyClient(
+                    sdk, http, timeout, handshake != null ? handshake : handshake(initialized));
         } catch (RuntimeException e) {
             try {
                 if (sdk != null) {
@@ -199,6 +205,25 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
         } catch (RuntimeException e) {
             LOGGER.log(Level.FINE, "MCP elicitation completion not handled", e);
         }
+    }
+
+    /** What the SDK client's handshake negotiated, on the modern types. */
+    private static McpLegacyHandshake handshake(
+            io.modelcontextprotocol.spec.McpSchema.InitializeResult initialized) {
+        return RestletMcpClientTransport.handshake(
+                McpJsonDefaults.getMapper(),
+                initialized.protocolVersion(),
+                initialized.capabilities(),
+                initialized.serverInfo());
+    }
+
+    /**
+     * What was negotiated last: a handshake after an expired session may change it. Over HTTP, none
+     * while the client initializes again, as there is no session id then either.
+     */
+    @Override
+    public McpLegacyHandshake handshake() {
+        return http == null ? handshake : http.getHandshake();
     }
 
     /** The revision negotiated last: a handshake after an expired session may change it. */

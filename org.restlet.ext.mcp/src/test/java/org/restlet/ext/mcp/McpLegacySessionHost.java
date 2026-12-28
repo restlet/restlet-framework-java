@@ -57,6 +57,9 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
     /** The methods posted, in order, whether served or not. */
     final List<String> methods = new CopyOnWriteArrayList<>();
 
+    /** The notifications posted, in order, whether served or not. */
+    final List<String> notified = new CopyOnWriteArrayList<>();
+
     /** The protocol version header of each request posted, in order. */
     final List<String> versions = new CopyOnWriteArrayList<>();
 
@@ -184,6 +187,9 @@ final class McpLegacySessionHost extends Restlet implements McpStreamableServerT
                         request.getHeaders().getFirstValue(McpProtocol.VERSION_HEADER, true)));
         if (message instanceof McpSchema.JSONRPCRequest rpc) {
             methods.add(rpc.method());
+        }
+        if (message instanceof McpSchema.JSONRPCNotification notification) {
+            notified.add(notification.method());
         }
         if (message instanceof McpSchema.JSONRPCRequest rpc
                 && McpSchema.METHOD_INITIALIZE.equals(rpc.method())) {

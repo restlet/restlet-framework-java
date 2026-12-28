@@ -102,7 +102,8 @@ import reactor.util.context.ContextView;
  * sampling or elicitation capability, and refuses the requests a server sends, a {@code ping}
  * excepted, unless asked to through {@link #setLegacyCapabilities(McpSchema.ClientCapabilities)}.
  * It keeps no session unless asked to, through {@link #setLegacySessions(boolean)} or {@link
- * #setLegacySessionId(String)}.
+ * #setLegacySessionId(String)}, which {@link #setLegacyResumedHandshake(McpLegacyHandshake)} lets
+ * it resume without initializing again.
  *
  * <p>{@link #getNegotiatedVersion()} tells the revision in use. {@link #listTools(String)}, {@link
  * #listResources(String)}, {@link #listResourceTemplates(String)}, {@link #listPrompts(String)},
@@ -147,6 +148,7 @@ public final class McpClientAdapter implements AutoCloseable {
     private McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
     private boolean legacySessions;
     private String legacySessionId;
+    private McpLegacyHandshake legacyResumedHandshake;
     private McpSchema.ClientCapabilities legacyCapabilities = McpSchema.ClientCapabilities.NONE;
     private Supplier<Mono<McpSchema.ListRootsResult>> legacyRoots;
     private Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>>
@@ -438,7 +440,9 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Sets a legacy server's {@code Mcp-Session-Id} the caller owns, such as one a proxy relays: it
      * is sent with each legacy request, from {@code initialize} on, but never replaced, never
-     * deleted, and its expiry fails the request.
+     * deleted, and its expiry fails the request. {@link
+     * #setLegacyResumedHandshake(McpLegacyHandshake)} resumes it instead, without {@code
+     * initialize}.
      *
      * <p><b>Legacy only</b>, with the same limits as {@link #setLegacySessions(boolean)}: MCP
      * 2026-07-28 removed sessions, and this property goes away with the legacy edge. It has no
@@ -460,6 +464,58 @@ public final class McpClientAdapter implements AutoCloseable {
      */
     public synchronized String getLegacySessionId() {
         return legacy != null ? legacy.sessionId() : legacySessionId;
+    }
+
+    /**
+     * Resumes the session of {@link #setLegacySessionId(String)}, which an earlier client opened,
+     * without initializing again: this is what that client's {@code initialize} negotiated, as its
+     * {@link #getLegacyHandshake()} told. A strict legacy server refuses a second {@code
+     * initialize} on a session. The client sends neither {@code initialize} nor {@code
+     * notifications/initialized}, speaks the revision given, and refuses the requests the
+     * capabilities given don't allow, as after a handshake. Off by default.
+     *
+     * <p>Once the server answers a request on that session with a {@code 404}, as for an expired
+     * session, that request fails and the client initializes again without the session id, as
+     * {@link #setLegacySessions(boolean)} does; the session the server then opens is kept, for the
+     * caller to read from {@link #getLegacySessionId()} and {@link #getLegacyHandshake()} before
+     * the client stops. Unlike {@link #setLegacySessions(boolean)}, neither session is deleted when
+     * the client stops: the caller keeps them to resume.
+     *
+     * <p><b>Legacy only</b>, over HTTP only, with the same limits as {@link
+     * #setLegacySessions(boolean)}: MCP 2026-07-28 removed sessions, and this property goes away
+     * with the legacy edge. It has no effect on modern servers.
+     *
+     * @param value What the session's {@code initialize} negotiated, or null to send {@code
+     *     initialize} on it.
+     */
+    public synchronized void setLegacyResumedHandshake(McpLegacyHandshake value) {
+        requireConfigurable();
+        legacyResumedHandshake = value;
+    }
+
+    /**
+     * What the legacy session is resumed with, if anything.
+     *
+     * @return The handshake, or null.
+     * @see #setLegacyResumedHandshake(McpLegacyHandshake)
+     */
+    public synchronized McpLegacyHandshake getLegacyResumedHandshake() {
+        return legacyResumedHandshake;
+    }
+
+    /**
+     * What the {@code initialize} handshake with a legacy server negotiated, or the one resumed
+     * without it, which a handshake after an expired session may change: to keep with {@link
+     * #getLegacySessionId()}, so that a later client resumes the session through {@link
+     * #setLegacyResumedHandshake(McpLegacyHandshake)}. Read both before {@link #stop()}, which
+     * forgets them: after a session expired, the one in use is no longer the one set. <b>Legacy
+     * only</b>: see {@link #setLegacySessions(boolean)}.
+     *
+     * @return The handshake, or null before {@link #start()}, after {@link #stop()}, with a modern
+     *     server, or while the client initializes again after a session expired.
+     */
+    public synchronized McpLegacyHandshake getLegacyHandshake() {
+        return started && legacy != null ? legacy.handshake() : null;
     }
 
     /**
@@ -577,8 +633,14 @@ public final class McpClientAdapter implements AutoCloseable {
         return legacyElicitationComplete;
     }
 
-    /** Fails if a capability declared to a legacy server has no handler. */
+    /**
+     * Fails if a capability declared to a legacy server has no handler, or a resumed session has no
+     * id.
+     */
     private void requireLegacyHandlers() {
+        if (legacyResumedHandshake != null && legacySessionId == null) {
+            throw new IllegalStateException("A resumed legacy handshake needs setLegacySessionId");
+        }
         McpSchema.ClientCapabilities declared = legacyCapabilities;
         if (declared.supportsRoots() && legacyRoots == null) {
             throw new IllegalStateException("The legacy roots capability needs setLegacyRoots");
@@ -1049,6 +1111,7 @@ public final class McpClientAdapter implements AutoCloseable {
                         versions,
                         legacySessions,
                         legacySessionId,
+                        legacyResumedHandshake,
                         legacyAnswers()));
     }
 
