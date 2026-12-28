@@ -476,13 +476,14 @@ public class DefaultSslContextFactory extends SslContextFactory {
      *
      * <p>The SSL sockets and engines created with this factory give their supported suites when
      * enabled suites are set, otherwise the suites that they enable by default, so that disabling
-     * suites never enables one that the JVM leaves disabled.
+     * suites never enables one that the JVM leaves disabled; an engine gives those enabled by
+     * default in both server and client modes, as its mode can be set after its creation.
      *
-     * @param supportedCipherSuites The initial cipher suites to restrict.
+     * @param cipherSuites The cipher suites to select from.
      * @return The selected cipher suites.
      */
-    public String[] getSelectedCipherSuites(String[] supportedCipherSuites) {
-        return select(supportedCipherSuites, getEnabledCipherSuites(), getDisabledCipherSuites());
+    public String[] getSelectedCipherSuites(String[] cipherSuites) {
+        return select(cipherSuites, getEnabledCipherSuites(), getDisabledCipherSuites());
     }
 
     /**
@@ -493,13 +494,15 @@ public class DefaultSslContextFactory extends SslContextFactory {
      *
      * <p>The SSL sockets and engines created with this factory give their supported protocols when
      * enabled protocols are set, otherwise the protocols that they enable by default, so that
-     * disabling protocols never enables one that the JVM leaves disabled.
+     * disabling protocols never enables one that the JVM leaves disabled; an engine gives those
+     * enabled by default in both server and client modes, as its mode can be set after its
+     * creation.
      *
-     * @param supportedProtocols The initial SSL protocols to restrict.
+     * @param protocols The SSL protocols to select from.
      * @return The selected SSL protocols.
      */
-    public String[] getSelectedSslProtocols(String[] supportedProtocols) {
-        return select(supportedProtocols, getEnabledProtocols(), getDisabledProtocols());
+    public String[] getSelectedSslProtocols(String[] protocols) {
+        return select(protocols, getEnabledProtocols(), getDisabledProtocols());
     }
 
     /**

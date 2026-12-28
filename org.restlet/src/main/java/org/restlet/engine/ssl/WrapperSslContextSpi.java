@@ -14,6 +14,7 @@ import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLContextSpi;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSessionContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -32,6 +33,9 @@ public class WrapperSslContextSpi extends SSLContextSpi {
 
     /** The wrapped SSL context. */
     private final SSLContext wrappedContext;
+
+    /** The default client cipher suites and protocols of the wrapped context, computed once. */
+    private volatile SSLParameters clientDefaults;
 
     /**
      * Constructor.
@@ -121,14 +125,15 @@ public class WrapperSslContextSpi extends SSLContextSpi {
         String[] enabledCipherSuites = factory.getEnabledCipherSuites();
 
         if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
-            // Without an enabled list, select among the suites enabled by default, not
-            // among all the supported ones, which include suites that the JVM leaves
-            // disabled (#1948).
             sslEngine.setEnabledCipherSuites(
                     factory.getSelectedCipherSuites(
-                            (enabledCipherSuites == null)
-                                    ? sslEngine.getEnabledCipherSuites()
-                                    : sslEngine.getSupportedCipherSuites()));
+                            SslSelection.candidates(
+                                    enabledCipherSuites,
+                                    sslEngine::getSupportedCipherSuites,
+                                    () ->
+                                            SslSelection.retain(
+                                                    sslEngine.getEnabledCipherSuites(),
+                                                    getClientDefaults().getCipherSuites()))));
         }
 
         String[] enabledProtocols = factory.getEnabledProtocols();
@@ -136,9 +141,37 @@ public class WrapperSslContextSpi extends SSLContextSpi {
         if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
             sslEngine.setEnabledProtocols(
                     factory.getSelectedSslProtocols(
-                            (enabledProtocols == null)
-                                    ? sslEngine.getEnabledProtocols()
-                                    : sslEngine.getSupportedProtocols()));
+                            SslSelection.candidates(
+                                    enabledProtocols,
+                                    sslEngine::getSupportedProtocols,
+                                    () ->
+                                            SslSelection.retain(
+                                                    sslEngine.getEnabledProtocols(),
+                                                    getClientDefaults().getProtocols()))));
         }
+    }
+
+    /**
+     * Returns the cipher suites and protocols that the engines of the wrapped context enable by
+     * default in client mode. A new engine is in server mode, and keeps the lists set on it when it
+     * switches to client mode: without an enabled list, the selection is made among the defaults of
+     * both modes, so that disabling some never enables one that the JVM leaves disabled in either
+     * mode (#1948).
+     *
+     * @return The default client parameters of the wrapped context.
+     */
+    private SSLParameters getClientDefaults() {
+        SSLParameters result = this.clientDefaults;
+
+        if (result == null) {
+            SSLEngine sample = getWrappedContext().createSSLEngine();
+            sample.setUseClientMode(true);
+            result =
+                    new SSLParameters(
+                            sample.getEnabledCipherSuites(), sample.getEnabledProtocols());
+            this.clientDefaults = result;
+        }
+
+        return result;
     }
 }
