@@ -41,15 +41,17 @@ import org.restlet.util.Series;
  * <td>String</td>
  * <td>null</td>
  * <td>Whitespace-separated list of disabled cipher suites and/or can be
- * specified multiple times. It affects the cipher suites manually enabled or
- * the default ones.</td>
+ * specified multiple times. It affects the cipher suites manually enabled or,
+ * without them, the ones that the SSL sockets and engines enable by default.</td>
  * </tr>
  * <tr>
  * <td>disabledProtocols</td>
  * <td>String (see Java Secure Socket Extension (JSSE) reference guide)</td>
  * <td>null</td>
  * <td>Whitespace-separated list of disabled SSL/TLS protocol names and/or can
- * be specified multiple times. Used when creating SSL sockets and engines.</td>
+ * be specified multiple times. Used when creating SSL sockets and engines. It
+ * affects the protocols manually enabled or, without them, the ones that the
+ * SSL sockets and engines enable by default.</td>
  * </tr>
  * <tr>
  * <td>enabledCipherSuites</td>
@@ -467,10 +469,14 @@ public class DefaultSslContextFactory extends SslContextFactory {
     }
 
     /**
-     * Returns the selected cipher suites. Each supported suite is kept unless it is disabled or,
-     * when enabled suites are set, absent from them. The order is that of the enabled suites when
-     * they are set, otherwise that of the supported suites: a server honoring its own preference
-     * picks the first one that the client supports. A suite listed several times is kept once.
+     * Returns the selected cipher suites. Each given suite is kept unless it is disabled or, when
+     * enabled suites are set, absent from them. The order is that of the enabled suites when they
+     * are set, otherwise that of the given suites: a server honoring its own preference picks the
+     * first one that the client supports. A suite listed several times is kept once.
+     *
+     * <p>The SSL sockets and engines created with this factory give their supported suites when
+     * enabled suites are set, otherwise the suites that they enable by default, so that disabling
+     * suites never enables one that the JVM leaves disabled.
      *
      * @param supportedCipherSuites The initial cipher suites to restrict.
      * @return The selected cipher suites.
@@ -480,10 +486,14 @@ public class DefaultSslContextFactory extends SslContextFactory {
     }
 
     /**
-     * Returns the selected SSL protocols. Each supported protocol is kept unless it is disabled or,
+     * Returns the selected SSL protocols. Each given protocol is kept unless it is disabled or,
      * when enabled protocols are set, absent from them. The order is that of the enabled protocols
-     * when they are set, otherwise that of the supported protocols. A protocol listed several times
-     * is kept once.
+     * when they are set, otherwise that of the given protocols. A protocol listed several times is
+     * kept once.
+     *
+     * <p>The SSL sockets and engines created with this factory give their supported protocols when
+     * enabled protocols are set, otherwise the protocols that they enable by default, so that
+     * disabling protocols never enables one that the JVM leaves disabled.
      *
      * @param supportedProtocols The initial SSL protocols to restrict.
      * @return The selected SSL protocols.
@@ -493,10 +503,10 @@ public class DefaultSslContextFactory extends SslContextFactory {
     }
 
     /**
-     * Selects among supported names, in the order of the enabled ones if any.
+     * Selects among the given names, in the order of the enabled ones if any.
      *
-     * @param supported The supported names.
-     * @param enabled The enabled names, in preference order, or null to keep all supported names in
+     * @param supported The names to select from.
+     * @param enabled The enabled names, in preference order, or null to keep all the given names in
      *     their order.
      * @param disabled The disabled names, or null.
      * @return The selected names, without duplicates.
