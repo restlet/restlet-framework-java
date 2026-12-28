@@ -1305,6 +1305,8 @@ class McpDualEraClientTestCase {
             Legacy legacy = legacy();
             // Sees the exchange of the call that never answers, and its abort
             var abandoned = new CountDownLatch(1);
+            // Well past the waits below: only the expiry, not the call's timeout, can meet them
+            Duration limit = WAIT.multipliedBy(6);
             // The SDK client itself, since only it sends a roots change
             var transport =
                     new org.restlet.ext.mcp.internal.legacy.RestletMcpClientTransport(
@@ -1312,7 +1314,7 @@ class McpDualEraClientTestCase {
                             legacy.target,
                             McpProtocol.DEFAULT_MAX_MESSAGE_BYTES,
                             1,
-                            WAIT,
+                            limit,
                             request -> {
                                 if (request.getEntity() instanceof StringRepresentation entity
                                         && entity.getText().contains("\"hold\"")) {
@@ -1325,8 +1327,8 @@ class McpDualEraClientTestCase {
                             null);
             var sdk =
                     io.modelcontextprotocol.client.McpClient.async(transport)
-                            .requestTimeout(WAIT)
-                            .initializationTimeout(WAIT)
+                            .requestTimeout(limit)
+                            .initializationTimeout(limit)
                             .capabilities(
                                     McpSchema.ClientCapabilities.builder().roots(true).build())
                             .build();
