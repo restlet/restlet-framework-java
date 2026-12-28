@@ -117,17 +117,28 @@ public class WrapperSslContextSpi extends SSLContextSpi {
             sslEngine.setWantClientAuth(true);
         }
 
-        if ((getContextFactory().getEnabledCipherSuites() != null)
-                || (getContextFactory().getDisabledCipherSuites() != null)) {
+        DefaultSslContextFactory factory = getContextFactory();
+        String[] enabledCipherSuites = factory.getEnabledCipherSuites();
+
+        if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
+            // Without an enabled list, select among the suites enabled by default, not
+            // among all the supported ones, which include suites that the JVM leaves
+            // disabled (#1948).
             sslEngine.setEnabledCipherSuites(
-                    getContextFactory()
-                            .getSelectedCipherSuites(sslEngine.getSupportedCipherSuites()));
+                    factory.getSelectedCipherSuites(
+                            (enabledCipherSuites == null)
+                                    ? sslEngine.getEnabledCipherSuites()
+                                    : sslEngine.getSupportedCipherSuites()));
         }
 
-        if ((getContextFactory().getEnabledProtocols() != null)
-                || (getContextFactory().getDisabledProtocols() != null)) {
+        String[] enabledProtocols = factory.getEnabledProtocols();
+
+        if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
             sslEngine.setEnabledProtocols(
-                    getContextFactory().getSelectedSslProtocols(sslEngine.getSupportedProtocols()));
+                    factory.getSelectedSslProtocols(
+                            (enabledProtocols == null)
+                                    ? sslEngine.getEnabledProtocols()
+                                    : sslEngine.getSupportedProtocols()));
         }
     }
 }
