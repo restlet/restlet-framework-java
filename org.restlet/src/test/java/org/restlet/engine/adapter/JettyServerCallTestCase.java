@@ -13,9 +13,13 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -32,14 +36,17 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.restlet.Client;
 import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.Server;
 import org.restlet.data.MediaType;
+import org.restlet.data.Method;
 import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
+import org.restlet.engine.connector.HttpClientHelper;
 import org.restlet.engine.connector.HttpServerHelper;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.representation.Representation;
@@ -78,6 +85,12 @@ class JettyServerCallTestCase {
     /** The entity to send in the next response. */
     private volatile Representation entity;
 
+    /** The client address of the last request, as seen by the server. */
+    private volatile String clientAddress;
+
+    /** The server address of the last request, as seen by the server. */
+    private volatile String serverAddress;
+
     /** Counted down once the next response is sent and logged. */
     private volatile CountDownLatch sent;
 
@@ -89,11 +102,14 @@ class JettyServerCallTestCase {
         Engine.clearThreadLocalVariables();
         Engine.register(false);
         Engine.getInstance().getRegisteredServers().add(new HttpServerHelper(null));
+        Engine.getInstance().getRegisteredClients().add(new HttpClientHelper(null));
 
         Restlet restlet =
                 new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
+                        clientAddress = request.getClientInfo().getAddress();
+                        serverAddress = response.getServerInfo().getAddress();
                         response.setEntity(entity);
                         // Called by the server adapter after any error is logged
                         response.setOnSent((req, resp) -> sent.countDown());
@@ -124,6 +140,14 @@ class JettyServerCallTestCase {
 
     /** Sends a GET request and returns the response, once the server has finished with it. */
     private HttpResponse<String> get() throws Exception {
+        return get("localhost");
+    }
+
+    /**
+     * Sends a GET request to the given host and returns the response, once the server has finished
+     * with it.
+     */
+    private HttpResponse<String> get(String host) throws Exception {
         this.sent = new CountDownLatch(1);
         HttpResponse<String> result;
         try (HttpClient client = HttpClient.newHttpClient()) {
@@ -131,7 +155,9 @@ class JettyServerCallTestCase {
                     client.send(
                             HttpRequest.newBuilder(
                                             URI.create(
-                                                    "http://localhost:"
+                                                    "http://"
+                                                            + host
+                                                            + ":"
                                                             + this.server.getEphemeralPort()
                                                             + "/"))
                                     .build(),
@@ -223,5 +249,64 @@ class JettyServerCallTestCase {
         assertNotNull(severe, "The write after the close did not fail");
         assertEquals("An exception occurred writing the response entity", severe.getMessage());
         assertInstanceOf(IOException.class, severe.getThrown());
+    }
+
+    /** Skips the test when the server cannot be reached on the IPv6 loopback address. */
+    private void assumeIpv6Loopback() {
+        try (Socket socket = new Socket()) {
+            socket.connect(
+                    new InetSocketAddress(
+                            InetAddress.getByName("::1"), this.server.getEphemeralPort()),
+                    2000);
+        } catch (IOException e) {
+            assumeTrue(false, "IPv6 loopback unavailable: " + e);
+        }
+    }
+
+    @Test
+    void ipv4Addresses() throws Exception {
+        this.entity = new StringRepresentation("ok");
+
+        assertEquals(200, get("127.0.0.1").statusCode());
+
+        assertEquals("127.0.0.1", this.clientAddress);
+        assertEquals("127.0.0.1", this.serverAddress);
+    }
+
+    @Test
+    void ipv6AddressesWithoutBrackets() throws Exception {
+        assumeIpv6Loopback();
+        this.entity = new StringRepresentation("ok");
+
+        assertEquals(200, get("[::1]").statusCode());
+
+        // The textual form of InetAddress, as given by the other connectors
+        String loopback = InetAddress.getByName("::1").getHostAddress();
+        assertEquals(loopback, this.clientAddress);
+        assertEquals(loopback, this.serverAddress);
+        assertTrue(InetAddress.getByName(this.clientAddress).isLoopbackAddress());
+    }
+
+    @Test
+    void ipv6ServerAddressWithoutBracketsOnTheClient() throws Exception {
+        assumeIpv6Loopback();
+        this.entity = new StringRepresentation("ok");
+        this.sent = new CountDownLatch(1);
+        Client client = new Client(new Context(), Protocol.HTTP);
+        client.start();
+
+        try {
+            Response response =
+                    client.handle(
+                            new Request(
+                                    Method.GET,
+                                    "http://[::1]:" + this.server.getEphemeralPort() + "/"));
+
+            assertEquals(200, response.getStatus().getCode());
+            assertEquals("::1", response.getServerInfo().getAddress());
+            response.release();
+        } finally {
+            client.stop();
+        }
     }
 }
