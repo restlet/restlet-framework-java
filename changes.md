@@ -86,14 +86,14 @@ Changes log
           `disabledCipherSuites` and `disabledProtocols` parameters or the setters, enabled all the
           other supported ones on the SSL sockets and engines, including those that the JVM leaves
           disabled by default: disabling a single suite to harden a server made every other
-          supported suite negotiable, unless `jdk.tls.disabledAlgorithms` excluded it. Without an
-          enabled list, the disabled ones are now removed from the suites and protocols enabled by
-          default, in their order: for an SSL engine, those that it enables when it is created,
-          which are those of the server mode for a JDK engine. The Netty client, which switches such
-          engines to client mode, now takes its lists from the default parameters of the context,
-          which come from a client socket. A subclass overriding `getSelectedCipherSuites` or
-          `getSelectedSslProtocols` receives those default ones in that case. With an enabled list,
-          the selection is unchanged (#1948).
+          supported suite and protocol, such as TLSv1.1, TLSv1 or SSLv3, negotiable, unless
+          `jdk.tls.disabledAlgorithms` excluded it. Without an enabled list, the disabled ones are
+          now removed from the suites and protocols enabled by default, in their order: for an SSL
+          engine, those that it enables when it is created, which are those of the server mode for a
+          JDK engine. The Netty client, which switches such engines to client mode, now takes its
+          lists from the default parameters of the context, which come from a client socket. A
+          subclass overriding `getSelectedCipherSuites` or `getSelectedSslProtocols` receives those
+          default ones in that case. With an enabled list, the selection is unchanged (#1948).
         - `Request.getOriginalRef()` no longer fails with a `NumberFormatException` on an
           `X-Forwarded-Port` header that holds a list, such as `443,80` sent by chained proxies, or
           a value that is not a port number. The first entry of the list is used, as for

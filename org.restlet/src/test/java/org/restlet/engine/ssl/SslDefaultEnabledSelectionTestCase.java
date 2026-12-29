@@ -31,25 +31,7 @@ import org.junit.jupiter.api.Test;
 class SslDefaultEnabledSelectionTestCase {
 
     /** Cipher suites and protocols of an SSL engine or socket. */
-    private static final class Names {
-
-        private final String[] cipherSuites;
-
-        private final String[] protocols;
-
-        Names(String[] cipherSuites, String[] protocols) {
-            this.cipherSuites = cipherSuites;
-            this.protocols = protocols;
-        }
-
-        String[] cipherSuites() {
-            return cipherSuites;
-        }
-
-        String[] protocols() {
-            return protocols;
-        }
-    }
+    private record Names(String[] cipherSuites, String[] protocols) {}
 
     @Test
     void engine_withOnlyDisabledOnes_keepsTheDefaultEnabledOnes() throws Exception {
