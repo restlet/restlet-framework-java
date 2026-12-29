@@ -9,8 +9,9 @@
 package org.restlet.ext.mcp;
 
 /**
- * A legacy server's failed answer to a request sent with a session id: its HTTP error status, other
- * than {@code 404}, and the JSON-RPC error its body held, if any. {@link
+ * A legacy server's failed answer to a message sent with a session id, such as a request, a
+ * notification or a reply to the server's request: its HTTP error status, other than {@code 404},
+ * and the JSON-RPC error its body held, if any. {@link
  * McpClientAdapter#setLegacySessionExpiry(java.util.function.Predicate)} tells from it whether the
  * server reported that session unknown or expired.
  *

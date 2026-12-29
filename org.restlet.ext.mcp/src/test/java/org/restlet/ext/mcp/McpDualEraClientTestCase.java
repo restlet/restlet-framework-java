@@ -439,6 +439,37 @@ class McpDualEraClientTestCase {
     }
 
     /**
+     * An owned session is never replaced: its expiry, a {@code 404} or a failure the predicate
+     * matches, fails the request, which is not sent again, and no handshake follows.
+     */
+    @Test
+    void neverResendsOnAnOwnedSession() throws Exception {
+        for (boolean matched : new boolean[] {false, true}) {
+            Legacy legacy = matched ? rejecting() : legacy();
+            String session = sessions(legacy.target).getLegacySessionId();
+            McpClientAdapter client =
+                    auto(
+                            legacy.target,
+                            adapter -> {
+                                adapter.setLegacySessionId(session);
+                                adapter.setLegacySessionExpiry(
+                                        rejection ->
+                                                Integer.valueOf(UNKNOWN_SESSION)
+                                                        .equals(rejection.code()));
+                            });
+            assertEquals("echo:a", text(client.callTool("echo", Map.of("text", "a"))));
+            legacy.host.expire(session);
+            legacy.host.methods.clear();
+
+            assertThrows(
+                    RuntimeException.class, () -> client.callTool("echo", Map.of("text", "b")));
+            assertEquals(session, client.getLegacySessionId());
+            // The rejecting front answers before the host, which then sees nothing
+            assertEquals(matched ? List.of() : List.of("tools/call"), legacy.host.methods);
+        }
+    }
+
+    /**
      * Only a {@code 404} tells an expired session by default: a {@code 400} naming the session is a
      * plain failure, which keeps the session.
      */
