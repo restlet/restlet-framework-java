@@ -119,16 +119,16 @@ public class WrapperSslContextSpi extends SSLContextSpi {
 		String[] enabledCipherSuites = factory.getEnabledCipherSuites();
 
 		if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
-			String[] candidateSuites = SslSelection.candidates(enabledCipherSuites, sslEngine::getSupportedCipherSuites,
-					sslEngine::getEnabledCipherSuites);
+			String[] candidateSuites = SslSelection.candidates(enabledCipherSuites,
+					sslEngine::getSupportedCipherSuites, sslEngine::getEnabledCipherSuites);
 			sslEngine.setEnabledCipherSuites(factory.getSelectedCipherSuites(candidateSuites));
 		}
 
 		String[] enabledProtocols = factory.getEnabledProtocols();
 
 		if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
-			String[] candidateProtocols = SslSelection.candidates(enabledProtocols, sslEngine::getSupportedProtocols,
-					sslEngine::getEnabledProtocols);
+			String[] candidateProtocols = SslSelection.candidates(enabledProtocols,
+					sslEngine::getSupportedProtocols, sslEngine::getEnabledProtocols);
 			sslEngine.setEnabledProtocols(factory.getSelectedSslProtocols(candidateProtocols));
 		}
 	}

@@ -468,7 +468,8 @@ public class DefaultSslContextFactory extends SslContextFactory {
 	 *
 	 * <p>The SSL sockets and engines created with this factory give their supported suites when
 	 * enabled suites are set, otherwise the suites that they enable by default, so that disabling
-	 * suites never enables one that the JVM leaves disabled (for an engine, in the mode in which it is created).
+	 * suites never enables one that the JVM leaves disabled (for an engine, in the mode in which
+	 * it is created).
 	 *
 	 * @param cipherSuites The cipher suites to select from.
 	 * @return The selected cipher suites.
@@ -485,7 +486,8 @@ public class DefaultSslContextFactory extends SslContextFactory {
 	 *
 	 * <p>The SSL sockets and engines created with this factory give their supported protocols when
 	 * enabled protocols are set, otherwise the protocols that they enable by default, so that
-	 * disabling protocols never enables one that the JVM leaves disabled (for an engine, in the mode in which it is created).
+	 * disabling protocols never enables one that the JVM leaves disabled (for an engine, in the
+	 * mode in which it is created).
 	 *
 	 * @param protocols The SSL protocols to select from.
 	 * @return The selected SSL protocols.

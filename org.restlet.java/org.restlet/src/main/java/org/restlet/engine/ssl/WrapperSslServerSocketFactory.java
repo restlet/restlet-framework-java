@@ -112,16 +112,16 @@ public class WrapperSslServerSocketFactory extends SSLServerSocketFactory {
 		String[] enabledCipherSuites = factory.getEnabledCipherSuites();
 
 		if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
-			String[] candidateSuites = SslSelection.candidates(enabledCipherSuites, sslServerSocket::getSupportedCipherSuites,
-					sslServerSocket::getEnabledCipherSuites);
+			String[] candidateSuites = SslSelection.candidates(enabledCipherSuites,
+					sslServerSocket::getSupportedCipherSuites, sslServerSocket::getEnabledCipherSuites);
 			sslServerSocket.setEnabledCipherSuites(factory.getSelectedCipherSuites(candidateSuites));
 		}
 
 		String[] enabledProtocols = factory.getEnabledProtocols();
 
 		if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
-			String[] candidateProtocols = SslSelection.candidates(enabledProtocols, sslServerSocket::getSupportedProtocols,
-					sslServerSocket::getEnabledProtocols);
+			String[] candidateProtocols = SslSelection.candidates(enabledProtocols,
+					sslServerSocket::getSupportedProtocols, sslServerSocket::getEnabledProtocols);
 			sslServerSocket.setEnabledProtocols(factory.getSelectedSslProtocols(candidateProtocols));
 		}
 
