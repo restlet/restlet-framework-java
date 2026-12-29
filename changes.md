@@ -350,8 +350,9 @@ Changes log
           kind: `whsec_` secrets, `whsk_` private keys (the 32-byte seed, or 64 bytes with the
           public key), which sign, and `whpk_` public keys, which only verify. A
           `webhook-signature` header can mix `v1` and `v2a` signatures, and a webhook passes if
-          any of them verifies with any key. The deprecated `v1a` signatures are ignored. The
-          endpoint verification extension is supported too: `signChallenge()` sets a new
+          any of them verifies with any key, checking at most four distinct `v2a` signatures so
+          that a forged header can't cost much CPU. The deprecated `v1a` signatures are ignored.
+          The endpoint verification extension is supported too: `signChallenge()` sets a new
           `webhook-challenge` header on a request and signs it, `answerChallenge()` answers it
           with the `webhook-challenge-response` header, computed with the first key, and
           `verifyChallengeResponse()` checks the answer against every key.

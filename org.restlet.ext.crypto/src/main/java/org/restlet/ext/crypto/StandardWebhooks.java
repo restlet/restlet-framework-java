@@ -76,10 +76,11 @@ import org.restlet.representation.Representation;
  * <p>Several keys can be given, of either kind, for a rotation: the signer signs with each of those
  * that can sign, and the verifier accepts a webhook if any of its signatures verifies with any of
  * them. List the newest key first: it is the one that answers endpoint verification challenges.
- * Signatures of other versions, such as the deprecated {@code v1a}, are ignored. Symmetric
- * signatures are compared in constant time, and a timestamp further than the tolerance (5 minutes
- * by default) from the current time, in either direction, is refused against replays. Deduplicating
- * messages by their identifier is left to the application.
+ * Signatures of other versions, such as the deprecated {@code v1a}, are ignored, and so are the
+ * {@code v2a} signatures past the first four distinct well-formed ones. Symmetric signatures are
+ * compared in constant time, and a timestamp further than the tolerance (5 minutes by default) from
+ * the current time, in either direction, is refused against replays. Deduplicating messages by
+ * their identifier is left to the application.
  *
  * <p>Endpoint verification: a producer sends a dedicated signed POST carrying a random {@value
  * #HEADER_CHALLENGE} header ({@link #signChallenge(Message, String)}), which is not a webhook. The
@@ -151,6 +152,12 @@ public class StandardWebhooks {
 
     /** The longest timestamp accepted, in digits: enough for any time in seconds. */
     private static final int MAX_TIMESTAMP_DIGITS = 18;
+
+    /**
+     * The most asymmetric signatures of a webhook checked: each costs an ed25519 verification per
+     * key, so that a forged header listing many can't cost much CPU before it is refused.
+     */
+    private static final int MAX_ASYMMETRIC_SIGNATURES = 4;
 
     /** The source of the challenges. */
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -738,17 +745,25 @@ public class StandardWebhooks {
         for (String signature : signatures.trim().split(" +")) {
             int comma = signature.indexOf(',');
             String version = (comma > 0) ? signature.substring(0, comma) : "";
-            List<byte[]> target =
-                    (symmetric && SIGNATURE_VERSION.equals(version))
-                            ? received
-                            : (asymmetric && ASYMMETRIC_SIGNATURE_VERSION.equals(version))
-                                    ? receivedAsymmetric
-                                    : null;
-            if (target != null) {
+            boolean isSymmetric = symmetric && SIGNATURE_VERSION.equals(version);
+            boolean isAsymmetric =
+                    asymmetric
+                            && ASYMMETRIC_SIGNATURE_VERSION.equals(version)
+                            && (receivedAsymmetric.size() < MAX_ASYMMETRIC_SIGNATURES);
+            if (isSymmetric || isAsymmetric) {
+                byte[] decoded;
                 try {
-                    target.add(Base64.getDecoder().decode(signature.substring(comma + 1)));
+                    decoded = Base64.getDecoder().decode(signature.substring(comma + 1));
                 } catch (IllegalArgumentException _) {
                     // Not a signature of this scheme: ignored like those of other versions.
+                    continue;
+                }
+                if (isSymmetric) {
+                    received.add(decoded);
+                } else if ((decoded.length == ED25519_SIGNATURE_BYTES)
+                        && receivedAsymmetric.stream().noneMatch(r -> Arrays.equals(r, decoded))) {
+                    // Only distinct well-formed signatures count towards the limit.
+                    receivedAsymmetric.add(decoded);
                 }
             }
         }

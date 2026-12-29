@@ -247,4 +247,23 @@ class StandardWebhooksAsymmetricTestCase {
         assertEquals(
                 "The public key of the webhook private key doesn't match its seed", e.getMessage());
     }
+
+    @Test
+    void verify_checksTheFirstFourDistinctSignaturesOnly() {
+        StandardWebhooks webhooks = at(TIMESTAMP, ENDPOINT_ID, PUBLIC_KEY);
+        StringBuilder forged = new StringBuilder();
+        for (int i = 0; i < 4; i++) {
+            byte[] bogus = new byte[64];
+            bogus[0] = (byte) i;
+            forged.append("v2a,").append(Base64.getEncoder().encodeToString(bogus)).append(' ');
+        }
+        // Past four distinct signatures, the valid one isn't checked.
+        String tooMany = forged + SIGNATURE;
+        assertThrows(WebhookVerificationException.class, () -> verify(webhooks, tooMany, PAYLOAD));
+
+        // Repeated, malformed or short entries don't count.
+        String first = forged.substring(0, forged.indexOf(" ") + 1);
+        String repeated = first.repeat(20) + "v2a,AAAA v2a,not*base64 " + SIGNATURE;
+        assertDoesNotThrow(() -> verify(webhooks, repeated, PAYLOAD));
+    }
 }
