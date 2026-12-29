@@ -9,9 +9,6 @@
 
 package org.restlet.engine.ssl;
 
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -37,21 +34,5 @@ final class SslSelection {
 			Supplier<String[]> supported,
 			Supplier<String[]> enabledByDefault) {
 		return (factoryEnabled == null) ? enabledByDefault.get() : supported.get();
-	}
-
-	/**
-	 * Returns the names that are also among the other ones, in their order.
-	 *
-	 * @param names The names to filter, or null.
-	 * @param others The names to keep, or null to keep them all.
-	 * @return The names that are also among the other ones.
-	 */
-	static String[] retain(String[] names, String[] others) {
-		if ((names == null) || (others == null)) {
-			return names;
-		}
-
-		Set<String> kept = new HashSet<>(Arrays.asList(others));
-		return Arrays.stream(names).filter(kept::contains).toArray(String[]::new);
 	}
 }

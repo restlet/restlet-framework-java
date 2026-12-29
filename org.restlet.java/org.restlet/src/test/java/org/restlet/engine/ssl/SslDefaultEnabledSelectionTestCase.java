@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.Test;
@@ -146,6 +147,21 @@ class SslDefaultEnabledSelectionTestCase {
         assertNamesEqual(engineEnabled(plain), engineEnabled(wrapped));
         assertNamesEqual(socketEnabled(plain), socketEnabled(wrapped));
         assertNamesEqual(serverSocketEnabled(plain), serverSocketEnabled(wrapped));
+    }
+
+    @Test
+    void defaultParameters_withOnlyDisabledOnes_keepTheClientDefaultOnes() throws Exception {
+        Names defaults = socketEnabled(newFactory().createSslContext());
+        String[] disabledSuites = {defaults.cipherSuites()[0]};
+        String[] disabledProtocols = {defaults.protocols()[0]};
+        DefaultSslContextFactory factory = newFactory();
+        factory.setDisabledCipherSuites(disabledSuites);
+        factory.setDisabledProtocols(disabledProtocols);
+
+        SSLParameters actual = factory.createSslContext().getDefaultSSLParameters();
+
+        assertArrayEquals(minus(defaults.cipherSuites(), disabledSuites), actual.getCipherSuites());
+        assertArrayEquals(minus(defaults.protocols(), disabledProtocols), actual.getProtocols());
     }
 
     private static void assertNamesEqual(Names expected, Names actual) {
