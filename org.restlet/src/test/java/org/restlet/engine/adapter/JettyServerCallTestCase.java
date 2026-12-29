@@ -295,8 +295,10 @@ class JettyServerCallTestCase {
         Client client = new Client(new Context(), Protocol.HTTP);
         client.start();
 
+        Response response = null;
+
         try {
-            Response response =
+            response =
                     client.handle(
                             new Request(
                                     Method.GET,
@@ -304,8 +306,10 @@ class JettyServerCallTestCase {
 
             assertEquals(200, response.getStatus().getCode());
             assertEquals("::1", response.getServerInfo().getAddress());
-            response.release();
         } finally {
+            if (response != null) {
+                response.release();
+            }
             client.stop();
         }
     }
