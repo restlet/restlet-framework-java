@@ -177,13 +177,23 @@ public class JettyClientCall extends ClientCall {
 
     /**
      * Returns the response address.<br>
-     * Corresponds to the IP address of the responding server.
+     * Corresponds to the IP address of the responding server. An IPv6 address is returned without
+     * the brackets of the URI.
      *
      * @return The response address.
      */
     @Override
     public String getServerAddress() {
-        return this.request.getURI().getHost();
+        final String host = this.request.getURI().getHost();
+
+        if ((host != null)
+                && (host.length() > 1)
+                && (host.charAt(0) == '[')
+                && (host.charAt(host.length() - 1) == ']')) {
+            return host.substring(1, host.length() - 1);
+        }
+
+        return host;
     }
 
     /**
