@@ -50,25 +50,25 @@ class SslSelectionStubTestCase {
     @Test
     void socket_withOnlyDisabledOnes_keepsTheDefaultOnes() throws Exception {
         DefaultSslContextFactory factory = disablingFactory();
-        StubSocket socket = new StubSocket();
+        try (StubSocket socket = new StubSocket()) {
+            new WrapperSslSocketFactory(factory, (SSLSocketFactory) SSLSocketFactory.getDefault())
+                    .initSslSocket(socket);
 
-        new WrapperSslSocketFactory(factory, (SSLSocketFactory) SSLSocketFactory.getDefault())
-                .initSslSocket(socket);
-
-        assertArrayEquals(new String[] {"D", "A"}, socket.getEnabledCipherSuites());
-        assertArrayEquals(DEFAULT_PROTOCOLS, socket.getEnabledProtocols());
+            assertArrayEquals(new String[] {"D", "A"}, socket.getEnabledCipherSuites());
+            assertArrayEquals(DEFAULT_PROTOCOLS, socket.getEnabledProtocols());
+        }
     }
 
     @Test
     void socket_withEnabledOnes_selectsAmongTheSupportedOnes() throws Exception {
         DefaultSslContextFactory factory = enablingFactory();
-        StubSocket socket = new StubSocket();
+        try (StubSocket socket = new StubSocket()) {
+            new WrapperSslSocketFactory(factory, (SSLSocketFactory) SSLSocketFactory.getDefault())
+                    .initSslSocket(socket);
 
-        new WrapperSslSocketFactory(factory, (SSLSocketFactory) SSLSocketFactory.getDefault())
-                .initSslSocket(socket);
-
-        assertArrayEquals(new String[] {"C", "A"}, socket.getEnabledCipherSuites());
-        assertArrayEquals(new String[] {"TLSv1.1", "TLSv1.2"}, socket.getEnabledProtocols());
+            assertArrayEquals(new String[] {"C", "A"}, socket.getEnabledCipherSuites());
+            assertArrayEquals(new String[] {"TLSv1.1", "TLSv1.2"}, socket.getEnabledProtocols());
+        }
     }
 
     @Test
