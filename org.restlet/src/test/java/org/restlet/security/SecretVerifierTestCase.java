@@ -73,6 +73,18 @@ class SecretVerifierTestCase {
     }
 
     @Test
+    void compare_withNullCharacterAndEmptySecret_returnsFalse() {
+        assertFalse(SecretVerifier.compare(new char[1], new char[0]));
+        assertFalse(SecretVerifier.compare(new char[0], new char[1]));
+    }
+
+    @Test
+    void compare_withDifferentUnpairedSurrogates_returnsFalse() {
+        assertFalse(SecretVerifier.compare(new char[] {0xD800}, new char[] {0xD801}));
+        assertFalse(SecretVerifier.compare(new char[] {0xD800}, new char[] {'?'}));
+    }
+
+    @Test
     void compare_withEmptySecrets_returnsTrue() {
         assertTrue(SecretVerifier.compare(new char[0], new char[0]));
     }
