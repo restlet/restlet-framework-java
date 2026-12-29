@@ -69,6 +69,16 @@ class NettyWebSocketConnectorSslTestCase {
     }
 
     @Test
+    void restletContext_withADisabledProtocol_dropsIt() throws Exception {
+        DefaultSslContextFactory factory = newFactory();
+        factory.setDisabledProtocols(new String[] {"TLSv1.2"});
+
+        SSLEngine engine = newEngine(factory.createSslContext());
+
+        assertArrayEquals(new String[] {"TLSv1.3"}, engine.getEnabledProtocols());
+    }
+
+    @Test
     void otherContext_isLeftToNetty() throws Exception {
         assertNull(NettyWebSocketConnector.clientLists(SSLContext.getDefault()));
     }
