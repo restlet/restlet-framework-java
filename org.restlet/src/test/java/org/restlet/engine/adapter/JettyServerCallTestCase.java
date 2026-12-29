@@ -306,6 +306,7 @@ class JettyServerCallTestCase {
 
             assertEquals(200, response.getStatus().getCode());
             assertEquals("::1", response.getServerInfo().getAddress());
+            assertTrue(this.sent.await(10, TimeUnit.SECONDS), "The response was not sent");
         } finally {
             if (response != null) {
                 response.release();

@@ -180,7 +180,8 @@ public class JettyServerCall extends ServerCall {
     /**
      * Returns the textual IP address of a socket address, without the brackets that Jetty's {@link
      * Request#getRemoteAddr(Request)} and {@link Request#getLocalAddr(Request)} put around an IPv6
-     * address, so that it matches the address given by the other connectors.
+     * address, so that it matches {@link InetAddress#getHostAddress()} as used elsewhere in the
+     * engine.
      *
      * @param address The socket address.
      * @return The textual IP address, the host name of an unresolved address, or the textual form
