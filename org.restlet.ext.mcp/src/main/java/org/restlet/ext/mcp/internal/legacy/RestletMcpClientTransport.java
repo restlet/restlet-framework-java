@@ -118,8 +118,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         }
 
         /**
-         * Completes once the SDK client has heard of the expiry, or at once if the session was
-         * replaced already.
+         * Completes once the SDK client has heard of the expiry, the one this request found or the
+         * one that replaced its session already, and started its new handshake.
          *
          * @return The signal.
          */
@@ -156,6 +156,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private volatile McpLegacyHandshake resuming;
     private final AtomicBoolean resumed = new AtomicBoolean();
     private volatile boolean closed;
+
+    /** Completes once the SDK client has heard of the last expiry: at once if none. */
+    private CompletableFuture<Void> heard = CompletableFuture.completedFuture(null);
 
     /**
      * Creates the transport of a legacy client.
@@ -565,12 +568,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 // notification follows: the SDK client fails them all on hearing of the expiry.
                 List<Request> stale = orphan(sent, request);
                 try {
-                    expired(sent);
+                    expired(sent, unprocessed);
                 } finally {
-                    // The SDK client has heard of it, and started its new handshake
-                    if (unprocessed != null) {
-                        unprocessed.ready.complete(null);
-                    }
                     if (answered != null) {
                         answered.request().abort();
                     }
@@ -765,21 +764,38 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * forgotten and the SDK client told, which initializes again at once: the caller frees its call
      * slot first, and the slots of the calls on that session, else that handshake would be refused
      * for want of one. A delayed answer for a session already replaced leaves the replacement
-     * alone.
+     * alone. Either way, the request's call, if it may be sent again, is told once the SDK client
+     * has heard of the last expiry, and started its new handshake: a request finding the session
+     * forgotten by another one waits until that one has told the SDK client.
+     *
+     * @param sent The expired session id.
+     * @param unprocessed What the request's call learns, or null.
      */
-    private void expired(String sent) throws IOException {
+    private void expired(String sent, Unprocessed unprocessed) throws IOException {
         boolean current;
+        CompletableFuture<Void> told;
         synchronized (this) {
             current = sent.equals(session);
             if (current) {
                 session = null;
                 negotiated = null;
                 handshake = null;
+                heard = new CompletableFuture<>();
             }
+            told = heard;
         }
         var expired = new McpTransportSessionNotFoundException(sent);
-        if (current) {
-            exceptionHandler.accept(expired);
+        try {
+            if (current) {
+                exceptionHandler.accept(expired);
+            }
+        } finally {
+            if (current) {
+                told.complete(null);
+            }
+            if (unprocessed != null) {
+                told.whenComplete((done, failure) -> unprocessed.ready.complete(null));
+            }
         }
         throw new IOException("MCP session " + sent + " expired", expired);
     }
