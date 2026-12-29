@@ -507,26 +507,26 @@ public class DefaultSslContextFactory extends SslContextFactory {
     /**
      * Selects among the given names, in the order of the enabled ones if any.
      *
-     * @param supported The names to select from.
+     * @param names The names to select from.
      * @param enabled The enabled names, in preference order, or null to keep all the given names in
      *     their order.
      * @param disabled The disabled names, or null.
      * @return The selected names, without duplicates.
      */
-    private static String[] select(String[] supported, String[] enabled, String[] disabled) {
-        if (supported == null) {
+    private static String[] select(String[] names, String[] enabled, String[] disabled) {
+        if (names == null) {
             return new String[0];
         }
 
-        Set<String> supportedSet = new HashSet<>(Arrays.asList(supported));
+        Set<String> givenSet = new HashSet<>(Arrays.asList(names));
         Set<String> disabledSet =
                 (disabled == null)
                         ? Collections.<String>emptySet()
                         : new HashSet<>(Arrays.asList(disabled));
         Set<String> result = new LinkedHashSet<>();
 
-        for (String name : (enabled == null) ? supported : enabled) {
-            if (supportedSet.contains(name) && !disabledSet.contains(name)) {
+        for (String name : (enabled == null) ? names : enabled) {
+            if (givenSet.contains(name) && !disabledSet.contains(name)) {
                 result.add(name);
             }
         }
