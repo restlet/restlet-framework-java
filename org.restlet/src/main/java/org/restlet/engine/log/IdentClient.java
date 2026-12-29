@@ -22,6 +22,11 @@ import org.restlet.engine.util.StringUtils;
 /**
  * Simple IDENT client. Follow the RFC 1413.
  *
+ * <p>It is not a client connector, so the address filter of client connectors (see {@link
+ * org.restlet.engine.connector.AddressFilters}) doesn't apply: it only connects to the IDENT port
+ * (113) of the peer of a connection accepted by a server, given as an IP address by the {@link
+ * org.restlet.service.LogService}, never to an address supplied in a request.
+ *
  * @author Jerome Louvel
  */
 public class IdentClient {

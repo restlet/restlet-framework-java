@@ -16,8 +16,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import graphql.ExecutionResult;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +41,8 @@ import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.data.Protocol;
+import org.restlet.engine.connector.AddressFilters;
+import org.restlet.engine.connector.AddressRefusedException;
 import org.restlet.ext.websocket.WebSocketUpgrade;
 import org.restlet.routing.Filter;
 
@@ -269,6 +277,74 @@ class GraphqlWebSocketClientTestCase {
                 assertInstanceOf(GraphqlTransportException.class, subscriber.error.get());
         assertInstanceOf(IllegalStateException.class, e.getCause());
         graphql.stop();
+    }
+
+    @Test
+    void theAddressFilterOfTheClientApplies() throws Exception {
+        Context context = new Context();
+        context.getParameters()
+                .add(AddressFilters.PARAMETER, AddressFilters.GLOBALLY_REACHABLE_NAME);
+        Client filtered = new Client(context, Protocol.HTTP);
+        filtered.start();
+        try {
+            GraphqlClientAdapter graphql = graphql("/graphql");
+            graphql.setClient(filtered);
+            graphql.start();
+            TestSubscriber subscriber = new TestSubscriber();
+            graphql.subscribe("subscription { idle }", null, null).subscribe(subscriber);
+            subscriber.subscription.request(1);
+            assertTrue(subscriber.done.await(5, TimeUnit.SECONDS));
+            GraphqlTransportException e =
+                    assertInstanceOf(GraphqlTransportException.class, subscriber.error.get());
+            assertInstanceOf(AddressRefusedException.class, e.getCause());
+            assertEquals(0, upgrades.get());
+            graphql.stop();
+        } finally {
+            filtered.stop();
+        }
+    }
+
+    @Test
+    void theRequestTimeoutOfTheClientBoundsTheHandshake() throws Exception {
+        Context context = new Context();
+        context.getParameters().add("requestTimeout", "300");
+        Client timed = new Client(context, Protocol.HTTP);
+        timed.start();
+        // Accepts connections but never answers the handshake.
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            List<Socket> accepted = new CopyOnWriteArrayList<>();
+            Thread.startVirtualThread(
+                    () -> {
+                        while (!silent.isClosed()) {
+                            try {
+                                accepted.add(silent.accept());
+                            } catch (IOException _) {
+                                // Closed.
+                            }
+                        }
+                    });
+            GraphqlClientAdapter graphql = new GraphqlClientAdapter();
+            graphql.setClient(timed);
+            graphql.setEndpoint("http://127.0.0.1:" + silent.getLocalPort() + "/graphql");
+            graphql.setSubscriptionTransport(GraphqlTransport.WEBSOCKET);
+            graphql.start();
+            TestSubscriber subscriber = new TestSubscriber();
+            long start = System.nanoTime();
+            graphql.subscribe("subscription { idle }", null, null).subscribe(subscriber);
+            subscriber.subscription.request(1);
+            assertTrue(subscriber.done.await(5, TimeUnit.SECONDS));
+            assertTrue(
+                    System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5),
+                    "The default 15 s timeout applied");
+            assertInstanceOf(GraphqlTransportException.class, subscriber.error.get());
+            assertEquals(1, accepted.size());
+            graphql.stop();
+            for (Socket socket : accepted) {
+                socket.close();
+            }
+        } finally {
+            timed.stop();
+        }
     }
 
     @Test

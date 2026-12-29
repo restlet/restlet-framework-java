@@ -43,22 +43,27 @@ import io.netty.handler.ssl.JdkSslContext;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
+import io.netty.resolver.DefaultAddressResolverGroup;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.Promise;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.logging.Logger;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
+import org.restlet.engine.connector.AddressRefusedException;
+import org.restlet.engine.netty.FilteringResolverGroup;
 import org.restlet.ext.websocket.WebSocketSession;
 import org.restlet.util.UnexpectedResponseException;
 
@@ -98,8 +103,11 @@ public final class NettyWebSocketConnector implements AutoCloseable {
 
     private final Logger logger;
 
+    /** The address filter checking the resolved address of each connection, or null. */
+    private final Predicate<InetSocketAddress> addressFilter;
+
     /**
-     * Constructor.
+     * Constructor, without address filter.
      *
      * @param sharedGroup The event loop group to share, which this connector never shuts down, or
      *     null to create one.
@@ -125,6 +133,50 @@ public final class NettyWebSocketConnector implements AutoCloseable {
             boolean hostnameVerification,
             Logger logger)
             throws IOException {
+        this(
+                sharedGroup,
+                sslContext,
+                connectTimeoutMs,
+                idleTimeoutMs,
+                maxMessageSize,
+                maxFrameSize,
+                compression,
+                hostnameVerification,
+                null,
+                logger);
+    }
+
+    /**
+     * Constructor.
+     *
+     * @param sharedGroup The event loop group to share, which this connector never shuts down, or
+     *     null to create one.
+     * @param sslContext The JDK SSL context used for "wss" URIs, or null to use the default one.
+     * @param connectTimeoutMs The connect and handshake timeout in milliseconds, 0 for none.
+     * @param idleTimeoutMs The idle time after which the connection is pinged, then closed, 0 for
+     *     none.
+     * @param maxMessageSize The maximum size in bytes of a received message.
+     * @param maxFrameSize The maximum size in bytes of a received frame.
+     * @param compression Whether "permessage-deflate" compression is offered to the server.
+     * @param hostnameVerification Whether the server host name is verified for "wss" URIs.
+     * @param addressFilter The address filter checking the resolved address of each connection
+     *     before it is opened, or null to accept every address.
+     * @param logger The logger.
+     * @throws IOException If the SSL context cannot be created.
+     */
+    public NettyWebSocketConnector(
+            EventLoopGroup sharedGroup,
+            SSLContext sslContext,
+            long connectTimeoutMs,
+            long idleTimeoutMs,
+            int maxMessageSize,
+            int maxFrameSize,
+            boolean compression,
+            boolean hostnameVerification,
+            Predicate<InetSocketAddress> addressFilter,
+            Logger logger)
+            throws IOException {
+        this.addressFilter = addressFilter;
         try {
             SSLContext jdkContext = (sslContext != null) ? sslContext : SSLContext.getDefault();
             this.sslContext =
@@ -211,6 +263,12 @@ public final class NettyWebSocketConnector implements AutoCloseable {
                                         initPipeline(ch, secure, host, port, handshaker, ready);
                                     }
                                 });
+        if (addressFilter != null) {
+            // The address is checked once resolved, and connected to as checked.
+            bootstrap.resolver(
+                    FilteringResolverGroup.wrap(
+                            DefaultAddressResolverGroup.INSTANCE, addressFilter, false));
+        }
         if (connectTimeoutMs > 0) {
             bootstrap.option(
                     ChannelOption.CONNECT_TIMEOUT_MILLIS,
@@ -249,6 +307,10 @@ public final class NettyWebSocketConnector implements AutoCloseable {
             Throwable cause = future.cause();
             if (future instanceof ChannelFuture channelFuture) {
                 channelFuture.channel().close();
+            }
+            if (cause instanceof AddressRefusedException refused) {
+                // Reported as is, the connection was not attempted.
+                throw refused;
             }
             if (cause instanceof IOException ioe && !(future instanceof ChannelFuture)) {
                 throw new IOException(message + ": " + ioe.getMessage(), ioe);

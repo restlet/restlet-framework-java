@@ -10,15 +10,19 @@ package org.restlet.ext.websocket;
 
 import io.netty.channel.EventLoopGroup;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 import java.util.logging.Logger;
 import javax.net.ssl.SSLContext;
 import org.restlet.Client;
+import org.restlet.engine.connector.AddressFilters;
+import org.restlet.engine.connector.AddressRefusedException;
 import org.restlet.engine.netty.NettyClientHelper;
 import org.restlet.ext.websocket.internal.NettyWebSocketConnector;
 
@@ -33,6 +37,13 @@ import org.restlet.ext.websocket.internal.NettyWebSocketConnector;
  * <p>By default, the client creates its own I/O threads, released when it stops. To share the I/O
  * threads of the application instead, set a borrowed HTTP {@link Client} with {@link
  * #setClient(Client)}.
+ *
+ * <p>An address filter, such as {@link AddressFilters#GLOBALLY_REACHABLE}, can check the resolved
+ * address of each connection before it is opened, so that a client opening URIs supplied by others
+ * can't be made to reach internal services (server-side request forgery). Set it with {@link
+ * #setAddressFilter(Predicate)}; otherwise the address filter of the borrowed client, if any,
+ * applies. A refused address fails {@link #connect(String)} with an {@link
+ * AddressRefusedException}, without connecting.
  */
 public final class WebSocketClient implements AutoCloseable {
 
@@ -51,6 +62,8 @@ public final class WebSocketClient implements AutoCloseable {
     private boolean hostnameVerification = true;
 
     private Client client;
+
+    private Predicate<InetSocketAddress> addressFilter;
 
     private NettyWebSocketConnector connector;
 
@@ -213,13 +226,40 @@ public final class WebSocketClient implements AutoCloseable {
      * client must use the Netty HTTP connector of the core and be started before this WebSocket
      * client. Its owner stops it, after this WebSocket client: stopping it closes the sessions.
      * Only the I/O threads are shared; the other settings, including TLS, are those of this
-     * WebSocket client.
+     * WebSocket client, except for the address filter of the borrowed client, which applies unless
+     * one is set with {@link #setAddressFilter(Predicate)}.
      *
      * @param client The borrowed client, or null to create new I/O threads.
      */
     public synchronized void setClient(Client client) {
         requireStopped();
         this.client = client;
+    }
+
+    /**
+     * Returns the address filter set on this client.
+     *
+     * @return The address filter, or null if the filter of the borrowed client applies, if any.
+     */
+    public synchronized Predicate<InetSocketAddress> getAddressFilter() {
+        return addressFilter;
+    }
+
+    /**
+     * Sets the address filter checking the resolved address of each connection before it is opened,
+     * such as {@link AddressFilters#GLOBALLY_REACHABLE}. The connection is made to the address
+     * checked, so a host name resolving elsewhere later (DNS rebinding) can't get around it. A
+     * refused address fails {@link #connect(String)} with an {@link AddressRefusedException},
+     * without connecting; a filter that throws an exception refuses the address. Defaults to null,
+     * in which case the address filter of the borrowed client applies, if any (see {@link
+     * NettyClientHelper#getAddressFilter()}): set a filter accepting every address to connect
+     * anywhere despite it.
+     *
+     * @param addressFilter The address filter, or null.
+     */
+    public synchronized void setAddressFilter(Predicate<InetSocketAddress> addressFilter) {
+        requireStopped();
+        this.addressFilter = addressFilter;
     }
 
     /**
@@ -231,9 +271,14 @@ public final class WebSocketClient implements AutoCloseable {
      */
     public synchronized void start() throws IOException {
         if (connector == null) {
+            EventLoopGroup borrowed = borrowedEventLoopGroup();
+            Predicate<InetSocketAddress> filter = addressFilter;
+            if (filter == null && borrowed != null) {
+                filter = ((NettyClientHelper) client.getHelper()).getAddressFilter();
+            }
             connector =
                     new NettyWebSocketConnector(
-                            borrowedEventLoopGroup(),
+                            borrowed,
                             sslContext,
                             connectTimeout.toMillis(),
                             idleTimeout.toMillis(),
@@ -241,6 +286,7 @@ public final class WebSocketClient implements AutoCloseable {
                             getMaxFrameSize(),
                             compression,
                             hostnameVerification,
+                            filter,
                             Logger.getLogger(WebSocketClient.class.getName()));
         }
     }
@@ -270,6 +316,7 @@ public final class WebSocketClient implements AutoCloseable {
      *
      * @param uri The "ws" or "wss" URI.
      * @return The open session.
+     * @throws AddressRefusedException If the address filter refuses the address of the server.
      * @throws IOException If the connection or the handshake fails.
      */
     public WebSocketSession connect(String uri) throws IOException {
@@ -283,6 +330,7 @@ public final class WebSocketClient implements AutoCloseable {
      * @param subprotocols The subprotocols to offer, in preference order.
      * @param headers Additional handshake request headers, for example "Authorization".
      * @return The open session.
+     * @throws AddressRefusedException If the address filter refuses the address of the server.
      * @throws IOException If the connection or the handshake fails.
      */
     public WebSocketSession connect(URI uri, List<String> subprotocols, Map<String, String> headers)

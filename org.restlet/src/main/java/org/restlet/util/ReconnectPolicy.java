@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import org.restlet.data.Status;
+import org.restlet.engine.connector.AddressRefusedException;
 
 /**
  * When and how often a long-lived connection, such as an event stream or a WebSocket session, is
@@ -27,7 +28,8 @@ import org.restlet.data.Status;
  *
  * <p>By default, failures are retried except an {@link UnexpectedResponseException} for a client
  * error other than 408 (Request Timeout) and 429 (Too Many Requests), such as 401, 403 or 404, or
- * for a successful response that isn't what was asked for, and except an interruption.
+ * for a successful response that isn't what was asked for, except an address refused by the address
+ * filter of the client, and except an interruption.
  */
 public final class ReconnectPolicy {
 
@@ -78,9 +80,10 @@ public final class ReconnectPolicy {
      * Whether a failure is worth another attempt by default: not once the current thread is
      * interrupted, nor for an {@link InterruptedException} or an {@link
      * UnexpectedResponseException}, found among its causes, with a client error status other than
-     * 408 and 429, or with a successful status (the response isn't what was asked for). A read
-     * timeout, such as a {@link java.net.SocketTimeoutException} or another {@link
-     * java.io.InterruptedIOException}, is retried.
+     * 408 and 429, or with a successful status (the response isn't what was asked for), nor for an
+     * {@link AddressRefusedException}, as the address filter of the client would most likely refuse
+     * the address again. A read timeout, such as a {@link java.net.SocketTimeoutException} or
+     * another {@link java.io.InterruptedIOException}, is retried.
      *
      * @param failure The failure, or null for a connection that ended normally.
      * @return True to try again.
@@ -90,7 +93,8 @@ public final class ReconnectPolicy {
             return false;
         }
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof InterruptedException) {
+            if ((cause instanceof InterruptedException)
+                    || (cause instanceof AddressRefusedException)) {
                 return false;
             }
             if (cause instanceof UnexpectedResponseException unexpected) {
