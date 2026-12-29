@@ -26,8 +26,9 @@ import javax.net.ssl.SSLParameters;
  * Adapts a Restlet-configured JDK {@link SSLContext} to a Netty {@link SslContext}.
  *
  * <p>The Restlet SSL context applies the enabled protocols and cipher suites to the engines it
- * creates. Netty would otherwise reset them to its own defaults, so they are read from a sample
- * engine and passed explicitly.
+ * creates and to its sockets. Netty would otherwise reset them to its own defaults, so they are
+ * read from a sample server engine, or from the default parameters (a client socket) of a client
+ * context, and passed explicitly.
  *
  * <p>This class is internal to the Netty connectors.
  */
@@ -49,10 +50,22 @@ final class NettySsl {
             boolean client,
             ApplicationProtocolConfig alpn,
             ClientAuth clientAuth) {
-        SSLEngine sample = context.createSSLEngine();
-        sample.setUseClientMode(client);
-        List<String> ciphers = Arrays.asList(sample.getEnabledCipherSuites());
-        String[] protocols = sample.getEnabledProtocols();
+        List<String> ciphers;
+        String[] protocols;
+
+        if (client) {
+            // A JDK engine starts in server mode and keeps the lists that the Restlet context sets
+            // on it when it switches to client mode: its default parameters come from a client
+            // socket, with the client defaults (#1948).
+            SSLParameters defaults = context.getDefaultSSLParameters();
+            ciphers = Arrays.asList(defaults.getCipherSuites());
+            protocols = defaults.getProtocols();
+        } else {
+            SSLEngine sample = context.createSSLEngine();
+            sample.setUseClientMode(false);
+            ciphers = Arrays.asList(sample.getEnabledCipherSuites());
+            protocols = sample.getEnabledProtocols();
+        }
 
         return new JdkSslContext(
                 context,

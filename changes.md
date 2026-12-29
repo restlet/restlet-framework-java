@@ -88,10 +88,12 @@ Changes log
           disabled by default: disabling a single suite to harden a server made every other
           supported suite negotiable, unless `jdk.tls.disabledAlgorithms` excluded it. Without an
           enabled list, the disabled ones are now removed from the suites and protocols enabled by
-          default, in their order; for an SSL engine, whose mode can be set after its creation, from
-          those enabled by default in both server and client modes. A subclass overriding
-          `getSelectedCipherSuites` or `getSelectedSslProtocols` receives those default ones in that
-          case. With an enabled list, the selection is unchanged (#1948).
+          default, in their order: for an SSL engine, those that it enables when it is created,
+          which are those of the server mode for a JDK engine. The Netty client, which switches such
+          engines to client mode, now takes its lists from the default parameters of the context,
+          which come from a client socket. A subclass overriding `getSelectedCipherSuites` or
+          `getSelectedSslProtocols` receives those default ones in that case. With an enabled list,
+          the selection is unchanged (#1948).
         - `Request.getOriginalRef()` no longer fails with a `NumberFormatException` on an
           `X-Forwarded-Port` header that holds a list, such as `443,80` sent by chained proxies, or
           a value that is not a port number. The first entry of the list is used, as for
