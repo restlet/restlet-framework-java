@@ -1119,7 +1119,7 @@ class McpDualEraClientTestCase {
             for (Runnable page : pages) {
                 try {
                     page.run();
-                } catch (io.modelcontextprotocol.modern.McpException | McpError refused) {
+                } catch (io.modelcontextprotocol.modern.McpException refused) {
                     // Refused, but sent.
                 }
             }
@@ -1135,8 +1135,9 @@ class McpDualEraClientTestCase {
 
     /**
      * Without the {@code resources} capability, the legacy client refuses to list resources and
-     * resource templates without asking the server; a {@code 2026-07-28} server answers with an
-     * error. Prompts are asked for in both eras, and refused by a server without them.
+     * resource templates without asking the server, with the error a {@code 2026-07-28} server
+     * answers with. Prompts are asked for in both eras, and refused by a server without them, with
+     * the same error (#1907).
      */
     @Test
     void listsNoResourcesFromAServerWithoutThem() throws Exception {
@@ -1158,11 +1159,22 @@ class McpDualEraClientTestCase {
         McpClientAdapter legacy = explicit(target);
         legacy.start();
         methods.clear();
-        assertThrows(IllegalStateException.class, () -> legacy.listResources(null));
-        assertThrows(IllegalStateException.class, () -> legacy.listResourceTemplates(null));
+        assertEquals(
+                notFound("resources/list"), refusal(() -> legacy.listResources(null)), "legacy");
+        assertEquals(
+                notFound("resources/templates/list"),
+                refusal(() -> legacy.listResourceTemplates(null)),
+                "legacy");
+        assertEquals(
+                notFound("resources/read"),
+                refusal(() -> legacy.readResource("test://fixed")),
+                "legacy");
         assertEquals(List.of(), methods);
         // Prompts have no such check: the server is asked, and refuses.
-        assertThrows(McpError.class, () -> legacy.listPrompts(null));
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                refusal(() -> legacy.listPrompts(null)).code(),
+                "legacy");
         assertEquals(List.of("prompts/list"), methods);
 
         McpClientAdapter modern = new McpClientAdapter(connector, target);
@@ -1171,16 +1183,111 @@ class McpDualEraClientTestCase {
         closing.add(modern);
         modern.start();
         methods.clear();
-        assertThrows(
-                io.modelcontextprotocol.modern.McpException.class,
-                () -> modern.listResources(null));
-        assertThrows(
-                io.modelcontextprotocol.modern.McpException.class,
-                () -> modern.listResourceTemplates(null));
-        assertThrows(
-                io.modelcontextprotocol.modern.McpException.class, () -> modern.listPrompts(null));
+        assertEquals(
+                notFound("resources/list"), refusal(() -> modern.listResources(null)), "modern");
+        assertEquals(
+                notFound("resources/templates/list"),
+                refusal(() -> modern.listResourceTemplates(null)),
+                "modern");
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                refusal(() -> modern.listPrompts(null)).code(),
+                "modern");
         assertEquals(
                 List.of("resources/list", "resources/templates/list", "prompts/list"), methods);
+    }
+
+    /**
+     * The JSON-RPC error a legacy server answers with is thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}, keeping its code, message and data, and the
+     * legacy client's refusal of a tool request to a server without tools as the error a {@code
+     * 2026-07-28} server answers with (#1907).
+     */
+    @Test
+    void throwsTheErrorsOfALegacyServerAsModernOnes() throws Exception {
+        var host = new McpLegacySessionHost(Duration.ofMillis(200), WAIT);
+        McpAsyncServer sdk =
+                McpServer.async(host)
+                        .serverInfo("legacy", "1")
+                        .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
+                        .requestTimeout(WAIT)
+                        .tools(
+                                McpServerFeatures.AsyncToolSpecification.builder()
+                                        .tool(
+                                                McpSchema.Tool.builder(
+                                                                "fail", Map.of("type", "object"))
+                                                        .build())
+                                        .callHandler(
+                                                (exchange, request) ->
+                                                        Mono.error(
+                                                                McpError.builder(-32050)
+                                                                        .message("Refused")
+                                                                        .data(
+                                                                                Map.of(
+                                                                                        "reason",
+                                                                                        "test"))
+                                                                        .build()))
+                                        .build())
+                        .build();
+        String target = serve(host, () -> sdk.closeGracefully().onErrorComplete().block(WAIT));
+        McpClientAdapter client = explicit(target);
+        client.start();
+
+        var failure =
+                assertThrows(
+                        io.modelcontextprotocol.modern.McpException.class,
+                        () -> client.callTool("fail", Map.of()));
+        assertEquals(-32050, failure.error().code());
+        assertEquals("Refused", failure.error().message());
+        assertEquals(Map.of("reason", "test"), failure.error().data());
+        assertTrue(failure.getCause() instanceof McpError, String.valueOf(failure.getCause()));
+
+        // The server has tools but no prompts: asked, it refuses.
+        assertEquals(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND,
+                refusal(() -> client.getPrompt("greet", Map.of())).code());
+
+        // A server without tools: the legacy client refuses without asking it.
+        McpServerAdapter served = new McpServerAdapter();
+        served.getPrompts().add(McpTestFeatures.prompt("greet", "greeting", "hello"));
+        List<String> methods = new CopyOnWriteArrayList<>();
+        McpClientAdapter toolless =
+                explicit(
+                        serve(
+                                new Filter(null, served) {
+                                    @Override
+                                    protected int beforeHandle(Request request, Response response) {
+                                        methods.add(method(request));
+                                        return CONTINUE;
+                                    }
+                                },
+                                served::stop,
+                                served));
+        toolless.start();
+        methods.clear();
+        assertEquals(notFound("tools/list"), refusal(() -> toolless.listTools(null)));
+        var refused =
+                assertThrows(
+                        io.modelcontextprotocol.modern.McpException.class,
+                        () -> toolless.callTool("echo", Map.of()));
+        assertEquals(notFound("tools/call"), refused.error());
+        assertTrue(
+                refused.getCause() instanceof IllegalStateException,
+                String.valueOf(refused.getCause()));
+        assertEquals(List.of(), methods);
+    }
+
+    /** The error a {@code 2026-07-28} server answers a method it doesn't support with. */
+    private static io.modelcontextprotocol.modern.JsonRpc.JSONRPCResponse.JSONRPCError notFound(
+            String method) {
+        return new io.modelcontextprotocol.modern.JsonRpc.JSONRPCResponse.JSONRPCError(
+                McpSchema.ErrorCodes.METHOD_NOT_FOUND, "Method not found: " + method);
+    }
+
+    /** The JSON-RPC error a request fails with, thrown in either era as a modern exception. */
+    private static io.modelcontextprotocol.modern.JsonRpc.JSONRPCResponse.JSONRPCError refusal(
+            org.junit.jupiter.api.function.Executable request) {
+        return assertThrows(io.modelcontextprotocol.modern.McpException.class, request).error();
     }
 
     /** The {@code method:cursor} of a list request carrying a cursor, read without consuming it. */

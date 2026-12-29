@@ -13,6 +13,7 @@ import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
+import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpError;
@@ -20,6 +21,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.McpLegacyHandshake;
@@ -39,6 +41,12 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyClient.class.getName());
 
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
+
+    private static final Function<io.modelcontextprotocol.spec.McpSchema.ServerCapabilities, Object>
+            TOOLS = io.modelcontextprotocol.spec.McpSchema.ServerCapabilities::tools;
+
+    private static final Function<io.modelcontextprotocol.spec.McpSchema.ServerCapabilities, Object>
+            RESOURCES = io.modelcontextprotocol.spec.McpSchema.ServerCapabilities::resources;
 
     private static final String UNREACHED = "The MCP transport answers the server's requests";
 
@@ -265,7 +273,9 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
 
     @Override
     public Mono<McpSchema.ListToolsResult> listTools(String cursor) {
-        return sdk.listTools(cursor).map(result -> modern(result, McpSchema.ListToolsResult.class));
+        return sdk.listTools(cursor)
+                .map(result -> modern(result, McpSchema.ListToolsResult.class))
+                .onErrorMap(error -> modernError(error, "tools/list", TOOLS));
     }
 
     @Override
@@ -273,19 +283,22 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
         return sdk.callTool(
                         new io.modelcontextprotocol.spec.McpSchema.CallToolRequest(
                                 request.name(), request.arguments(), request.meta()))
-                .map(result -> modern(result, McpSchema.CallToolResult.class));
+                .map(result -> modern(result, McpSchema.CallToolResult.class))
+                .onErrorMap(error -> modernError(error, "tools/call", TOOLS));
     }
 
     @Override
     public Mono<McpSchema.ListResourcesResult> listResources(String cursor) {
         return sdk.listResources(cursor)
-                .map(result -> modern(result, McpSchema.ListResourcesResult.class));
+                .map(result -> modern(result, McpSchema.ListResourcesResult.class))
+                .onErrorMap(error -> modernError(error, "resources/list", RESOURCES));
     }
 
     @Override
     public Mono<McpSchema.ListResourceTemplatesResult> listResourceTemplates(String cursor) {
         return sdk.listResourceTemplates(cursor)
-                .map(result -> modern(result, McpSchema.ListResourceTemplatesResult.class));
+                .map(result -> modern(result, McpSchema.ListResourceTemplatesResult.class))
+                .onErrorMap(error -> modernError(error, "resources/templates/list", RESOURCES));
     }
 
     @Override
@@ -293,13 +306,15 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
         return sdk.readResource(
                         new io.modelcontextprotocol.spec.McpSchema.ReadResourceRequest(
                                 request.uri(), request.meta()))
-                .map(result -> modern(result, McpSchema.ReadResourceResult.class));
+                .map(result -> modern(result, McpSchema.ReadResourceResult.class))
+                .onErrorMap(error -> modernError(error, "resources/read", RESOURCES));
     }
 
     @Override
     public Mono<McpSchema.ListPromptsResult> listPrompts(String cursor) {
         return sdk.listPrompts(cursor)
-                .map(result -> modern(result, McpSchema.ListPromptsResult.class));
+                .map(result -> modern(result, McpSchema.ListPromptsResult.class))
+                .onErrorMap(error -> modernError(error, "prompts/list", null));
     }
 
     @Override
@@ -311,7 +326,59 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                                         ? null
                                         : Map.<String, Object>copyOf(request.arguments()),
                                 request.meta()))
-                .map(result -> modern(result, McpSchema.GetPromptResult.class));
+                .map(result -> modern(result, McpSchema.GetPromptResult.class))
+                .onErrorMap(error -> modernError(error, "prompts/get", null));
+    }
+
+    /**
+     * A failed request as a modern client sees it: the JSON-RPC error of a legacy server as an
+     * {@link McpException} with its code, message and data, and the SDK client's refusal to send a
+     * request the server declared no capability for as the error a {@code 2026-07-28} server
+     * answers an unsupported method with. Other failures, such as a timeout, are kept.
+     *
+     * @param error The failure.
+     * @param method The method of the request.
+     * @param capability Reads the capability the SDK client requires from the server's, or null if
+     *     it requires none.
+     * @return The failure to throw.
+     */
+    private Throwable modernError(
+            Throwable error,
+            String method,
+            Function<io.modelcontextprotocol.spec.McpSchema.ServerCapabilities, Object>
+                    capability) {
+        McpException modern;
+        if (error instanceof McpError legacy) {
+            // The legacy SDK requires the error, with its code and message, as the modern one does.
+            var rpc = legacy.getJsonRpcError();
+            modern = new McpException(rpc.code(), rpc.message(), json(rpc.data()));
+        } else if (error instanceof IllegalStateException && undeclared(capability)) {
+            modern =
+                    new McpException(
+                            McpSchema.ErrorCodes.METHOD_NOT_FOUND, "Method not found: " + method);
+        } else {
+            return error;
+        }
+        modern.initCause(error);
+        return modern;
+    }
+
+    /** The data of an error as plain JSON values, free of legacy types if it can be. */
+    private Object json(Object data) {
+        try {
+            return data == null ? null : mapper.convertValue(data, Object.class);
+        } catch (RuntimeException notJson) {
+            // Kept as is, as the SDK would send it.
+            return data;
+        }
+    }
+
+    /** Whether the server's last {@code initialize} declared no such capability. */
+    private boolean undeclared(
+            Function<io.modelcontextprotocol.spec.McpSchema.ServerCapabilities, Object>
+                    capability) {
+        var declared = capability == null ? null : sdk.getServerCapabilities();
+        return declared != null && capability.apply(declared) == null;
     }
 
     /** A legacy result on the modern types, complete since legacy results have no type. */

@@ -109,7 +109,14 @@ import reactor.util.context.ContextView;
  * #listResources(String)}, {@link #listResourceTemplates(String)}, {@link #listPrompts(String)},
  * {@link #callTool(String, Map)}, {@link #readResource(String)} and {@link #getPrompt(String, Map)}
  * work in both eras, on the modern types; their overloads taking a Reactor context make the request
- * with it, which the handlers of the request then get.
+ * with it, which the handlers of the request then get. They fail the same way in both eras too: a
+ * JSON-RPC error answering the request is thrown as an {@link
+ * io.modelcontextprotocol.modern.McpException}, with the code, message and data the server sent,
+ * and a request for a capability the server lacks fails with the {@code -32601} method not found
+ * error a {@code 2026-07-28} server answers with, which a legacy client throws without asking the
+ * server. The codes remain each revision's own, though: a resource not found, for instance, is a
+ * {@code -32602} invalid params error in {@code 2026-07-28} and a {@code -32002} error in the
+ * legacy revisions. Other failures, such as a timeout, are thrown as they are.
  */
 public final class McpClientAdapter implements AutoCloseable {
     /** The default number of {@code input_required} rounds answered for one request. */
@@ -1138,10 +1145,9 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Lists tools, in either era. With a legacy server that declares no {@code tools} capability,
-     * the client fails with an {@link IllegalStateException} without asking it; a {@code
-     * 2026-07-28} server answers with an error, thrown as an {@link
-     * io.modelcontextprotocol.modern.McpException}.
+     * Lists tools, in either era. A server without the {@code tools} capability refuses it with a
+     * {@code -32601} error, thrown as an {@link io.modelcontextprotocol.modern.McpException}: a
+     * legacy client throws it without asking the server.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of tools.
@@ -1174,10 +1180,10 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Lists resources, in either era. With a legacy server that declares no {@code resources}
-     * capability, the client fails with an {@link IllegalStateException} without asking it; a
-     * {@code 2026-07-28} server answers with an error, thrown as an {@link
-     * io.modelcontextprotocol.modern.McpException}.
+     * Lists resources, in either era. A server without the {@code resources} capability refuses it
+     * with a {@code -32601} error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}: a legacy client throws it without asking the
+     * server.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of resources.
@@ -1211,10 +1217,10 @@ public final class McpClientAdapter implements AutoCloseable {
     }
 
     /**
-     * Lists resource templates, in either era. With a legacy server that declares no {@code
-     * resources} capability, the client fails with an {@link IllegalStateException} without asking
-     * it; a {@code 2026-07-28} server answers with an error, thrown as an {@link
-     * io.modelcontextprotocol.modern.McpException}.
+     * Lists resource templates, in either era. A server without the {@code resources} capability
+     * refuses it with a {@code -32601} error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}: a legacy client throws it without asking the
+     * server.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of resource templates.
@@ -1250,9 +1256,8 @@ public final class McpClientAdapter implements AutoCloseable {
 
     /**
      * Lists prompts, in either era. Both eras ask the server: one without the {@code prompts}
-     * capability answers with an error, thrown as the legacy SDK's {@code McpError} with a legacy
-     * server and as an {@link io.modelcontextprotocol.modern.McpException} with a {@code
-     * 2026-07-28} server.
+     * capability answers with an error, thrown as an {@link
+     * io.modelcontextprotocol.modern.McpException}.
      *
      * @param cursor The cursor of the page, or null for the first.
      * @return The page of prompts.
