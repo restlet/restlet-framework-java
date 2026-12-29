@@ -26,8 +26,6 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ env.JAVA_VERSION }}
           cache: 'maven'
-      - name: Build with Maven
+      - name: Build and test with Maven
+        # package runs the tests too, so a failing test fails this step.
         run: ./mvnw -B package --file pom.xml
-      - name: Run tests
-        continue-on-error: true
-        run: ./mvnw -B test -P default,test
