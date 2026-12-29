@@ -26,6 +26,9 @@ import org.restlet.util.Series;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.security.cert.Certificate;
 import java.util.Arrays;
 import java.util.List;
@@ -180,6 +183,26 @@ public class JettyServerCall extends ServerCall {
         return this.response;
     }
 
+    /**
+     * Returns the textual IP address of a socket address, without the brackets that Jetty's {@link
+     * Request#getRemoteAddr(Request)} and {@link Request#getLocalAddr(Request)} put around an IPv6
+     * address, so that it matches the address given by the other connectors.
+     *
+     * @param address The socket address.
+     * @return The textual IP address, the host name of an unresolved address, or the textual form
+     *     of another kind of socket address.
+     */
+    private static String getAddress(SocketAddress address) {
+        if (address instanceof InetSocketAddress inetSocketAddress) {
+            InetAddress inetAddress = inetSocketAddress.getAddress();
+            return (inetAddress == null)
+                    ? inetSocketAddress.getHostString()
+                    : inetAddress.getHostAddress();
+        }
+
+        return (address == null) ? null : address.toString();
+    }
+
     @Override
     public String getCipherSuite() {
         if (getEndPoint() instanceof SslEndPoint sslEndPoint) {
@@ -191,7 +214,7 @@ public class JettyServerCall extends ServerCall {
 
     @Override
     public String getClientAddress() {
-        return Request.getRemoteAddr(getRequest());
+        return getAddress(getRequest().getConnectionMetaData().getRemoteSocketAddress());
     }
 
     @Override
@@ -271,7 +294,7 @@ public class JettyServerCall extends ServerCall {
 
     @Override
     public String getServerAddress() {
-        return Request.getLocalAddr(getRequest());
+        return getAddress(getRequest().getConnectionMetaData().getLocalSocketAddress());
     }
 
     @Override

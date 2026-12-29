@@ -121,7 +121,7 @@ public class ServletCall extends ServerCall {
 
     @Override
     public String getClientAddress() {
-        return getRequest().getRemoteAddr();
+        return toAddress(getRequest().getRemoteAddr());
     }
 
     @Override
@@ -138,6 +138,26 @@ public class ServletCall extends ServerCall {
     @Override
     public String getHostDomain() {
         return toUriHost(getRequest().getServerName());
+    }
+
+    /**
+     * Returns an IP address without the brackets that some servlet containers
+     * put around an IPv6 address (Jetty 12 returns "[0:0:0:0:0:0:0:1]" from
+     * {@code getRemoteAddr()} and {@code getLocalAddr()}), as the other
+     * connectors and the virtual hosts write it.
+     * 
+     * @param address
+     *            The address returned by the container.
+     * @return The address without brackets.
+     */
+    static String toAddress(String address) {
+        if ((address != null) && (address.length() > 1)
+                && (address.charAt(0) == '[')
+                && (address.charAt(address.length() - 1) == ']')) {
+            return address.substring(1, address.length() - 1);
+        }
+
+        return address;
     }
 
     /**
@@ -283,7 +303,7 @@ public class ServletCall extends ServerCall {
      */
     @Override
     public String getServerAddress() {
-        return getRequest().getLocalAddr();
+        return toAddress(getRequest().getLocalAddr());
     }
 
     /**

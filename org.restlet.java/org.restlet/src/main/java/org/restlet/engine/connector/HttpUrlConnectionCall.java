@@ -228,13 +228,21 @@ public class HttpUrlConnectionCall extends ClientCall {
 
 	/**
 	 * Returns the response address.<br>
-	 * Corresponds to the IP address of the responding server.
+	 * Corresponds to the IP address of the responding server. An IPv6 address
+	 * is returned without the brackets of the URL.
 	 * 
 	 * @return The response address.
 	 */
 	@Override
 	public String getServerAddress() {
-		return getConnection().getURL().getHost();
+		final String host = getConnection().getURL().getHost();
+
+		if ((host != null) && (host.length() > 1) && (host.charAt(0) == '[')
+				&& (host.charAt(host.length() - 1) == ']')) {
+			return host.substring(1, host.length() - 1);
+		}
+
+		return host;
 	}
 
 	/**

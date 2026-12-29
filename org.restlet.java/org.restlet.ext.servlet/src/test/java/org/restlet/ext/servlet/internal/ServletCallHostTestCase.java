@@ -161,4 +161,40 @@ class ServletCallHostTestCase {
         assertEquals("0:0:0:0:0:0:0:1", call.getServerAddress());
         assertEquals("::1", call.getClientAddress());
     }
+
+    @Test
+    void stripsTheBracketsOfTheServerAndClientAddresses() {
+        // Jetty 12 brackets the IPv6 addresses it returns (#1949)
+        HttpServletRequest servletRequest = (HttpServletRequest) Proxy
+                .newProxyInstance(
+                        ServletCallHostTestCase.class.getClassLoader(),
+                        new Class<?>[] { HttpServletRequest.class },
+                        (proxy, method, args) -> {
+                            switch (method.getName()) {
+                            case "getLocalAddr":
+                                return "[0:0:0:0:0:0:0:1]";
+                            case "getRemoteAddr":
+                                return "[fe80:0:0:0:0:0:0:1%eth0]";
+                            default:
+                                throw new UnsupportedOperationException(
+                                        method.getName());
+                            }
+                        });
+        ServletCall call = new ServletCall("0:0:0:0:0:0:0:1", 8080,
+                servletRequest, null);
+
+        assertEquals("0:0:0:0:0:0:0:1", call.getServerAddress());
+        assertEquals("fe80:0:0:0:0:0:0:1%eth0", call.getClientAddress());
+    }
+
+    @Test
+    void toAddress() {
+        assertNull(ServletCall.toAddress(null));
+        assertEquals("", ServletCall.toAddress(""));
+        assertEquals("[", ServletCall.toAddress("["));
+        assertEquals("", ServletCall.toAddress("[]"));
+        assertEquals("127.0.0.1", ServletCall.toAddress("127.0.0.1"));
+        assertEquals("::1", ServletCall.toAddress("::1"));
+        assertEquals("::1", ServletCall.toAddress("[::1]"));
+    }
 }
