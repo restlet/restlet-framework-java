@@ -11,6 +11,7 @@ package org.restlet.ext.crypto;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -161,5 +162,33 @@ class StandardWebhooksFilterTestCase {
         assertEquals(StandardWebhooksFilter.DEFAULT_MAX_ENTITY_SIZE, alone.getMaxEntitySize());
         Context context = new Context();
         assertThrows(NullPointerException.class, () -> new StandardWebhooksFilter(context, null));
+    }
+
+    @Test
+    void challenge_isAnsweredWithoutReachingTheNextRestlet() {
+        Request request = request("{}");
+        request.getHeaders().set(StandardWebhooks.HEADER_CHALLENGE, "abc");
+        Response response = handle(request);
+        assertEquals(Status.SUCCESS_NO_CONTENT, response.getStatus());
+        assertEquals(
+                webhooks.challengeResponse("abc"),
+                response.getHeaders()
+                        .getFirstValue(StandardWebhooks.HEADER_CHALLENGE_RESPONSE, true));
+        assertEquals(0, handled.get());
+        assertTrue(filter.isAnswerChallenges());
+    }
+
+    @Test
+    void challenge_whenNotAnswered_isVerifiedAsAnyRequest() throws Exception {
+        filter.setAnswerChallenges(false);
+        Request request = request("{}");
+        request.getHeaders().set(StandardWebhooks.HEADER_CHALLENGE, "abc");
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, handle(request).getStatus());
+
+        Request signed = request("{}");
+        webhooks.signChallenge(signed, "msg_1");
+        Response response = handle(signed);
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals(1, handled.get());
     }
 }

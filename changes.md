@@ -344,6 +344,16 @@ Changes log
           than `maxEntitySize` (1 MiB by default). `DigestUtils` gets `toHMacSha256(byte[],
           byte[])` and `toHMacSha1(byte[], byte[])`, to sign raw bytes without a charset, and
           `isEqual(String, String)`, a constant-time comparison.
+        - `StandardWebhooks` also signs and verifies the asymmetric `v2a` (ed25519) signatures of
+          Standard Webhooks, with the JDK's ed25519 (#1889). `StandardWebhooks.forEndpoint()`
+          takes the identifier of the endpoint, which these signatures cover, and keys of either
+          kind: `whsec_` secrets, `whsk_` private keys, which sign, and `whpk_` public keys, which
+          only verify. A `webhook-signature` header can mix `v1` and `v2a` signatures, and a
+          webhook passes if any of them verifies with any key. The deprecated `v1a` signatures
+          are ignored. The endpoint verification extension is supported too: `signChallenge()`
+          sends a `webhook-challenge`, `answerChallenge()` answers it with the
+          `webhook-challenge-response` header, and `verifyChallengeResponse()` checks the answer.
+          `StandardWebhooksFilter` answers challenges itself, unless `setAnswerChallenges(false)`.
         - The Netty client can refuse to connect to some addresses, so that an application calling
           URLs supplied by others, such as webhook callbacks, can't be made to reach internal
           services (#1877). The new `addressFilter` parameter set to `globallyReachable` refuses

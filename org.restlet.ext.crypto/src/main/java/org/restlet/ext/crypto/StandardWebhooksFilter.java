@@ -26,6 +26,12 @@ import org.restlet.routing.Filter;
  * can't be read with a 400 (Bad Request) status. The reason of a refusal is logged at the FINE
  * level, not returned to the sender.
  *
+ * <p>A request carrying a {@value StandardWebhooks#HEADER_CHALLENGE} header is an endpoint
+ * verification request, not a webhook: unless {@link #setAnswerChallenges(boolean)
+ * answerChallenges} is false, the filter answers it itself, with the {@value
+ * StandardWebhooks#HEADER_CHALLENGE_RESPONSE} header and a 204 (No Content) status, and doesn't
+ * hand it to the next Restlet (see {@link StandardWebhooks#answerChallenge(Request, Response)}).
+ *
  * @see StandardWebhooks
  */
 public class StandardWebhooksFilter extends Filter {
@@ -38,6 +44,9 @@ public class StandardWebhooksFilter extends Filter {
 
     /** The max size of a verified entity, or -1 for no limit. */
     private volatile long maxEntitySize = DEFAULT_MAX_ENTITY_SIZE;
+
+    /** Whether endpoint verification challenges are answered. */
+    private volatile boolean answerChallenges = true;
 
     /**
      * Constructor.
@@ -63,6 +72,10 @@ public class StandardWebhooksFilter extends Filter {
 
     @Override
     protected int beforeHandle(Request request, Response response) {
+        if (isAnswerChallenges() && verifier.answerChallenge(request, response)) {
+            return STOP;
+        }
+
         try {
             verifier.verify(request, getMaxEntitySize());
             return CONTINUE;
@@ -96,6 +109,25 @@ public class StandardWebhooksFilter extends Filter {
      */
     public StandardWebhooks getVerifier() {
         return verifier;
+    }
+
+    /**
+     * Indicates whether endpoint verification challenges are answered by the filter. Defaults to
+     * true. When false, a challenge request is verified and handled as any other request.
+     *
+     * @return True if endpoint verification challenges are answered.
+     */
+    public boolean isAnswerChallenges() {
+        return answerChallenges;
+    }
+
+    /**
+     * Indicates whether endpoint verification challenges are answered by the filter.
+     *
+     * @param answerChallenges True if endpoint verification challenges are answered.
+     */
+    public void setAnswerChallenges(boolean answerChallenges) {
+        this.answerChallenges = answerChallenges;
     }
 
     /**
