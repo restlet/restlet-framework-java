@@ -219,23 +219,35 @@ class McpStdioLimitsTestCase {
     @Test
     void theAdaptersCallLimitAndTimeoutApplyToModernRequests() throws Exception {
         McpServerAdapter adapter = adapter();
+        CountDownLatch hanging = new CountDownLatch(1);
         adapter.getTools()
                 .add(
                         McpAsyncTool.of(
                                 Tool.builder("hang", Map.of("type", "object")).build(),
-                                (ctx, request) -> Mono.never()));
+                                (ctx, request) -> {
+                                    hanging.countDown();
+                                    return Mono.never();
+                                }));
         adapter.setMaxConcurrentCalls(1);
         adapter.setRequestTimeout(Duration.ofMillis(1500));
         start(adapter, new Context());
 
+        // Each request runs in a worker of its own: the hanging call holds the only slot before
+        // the next is sent, else either could be the one refused.
         send(named(1, "hang"));
+        assertTrue(hanging.await(20, TimeUnit.SECONDS), "hang not called");
         send(call(2, "busy"));
-        Map<String, Object> refused = read();
-        assertEquals(2, ((Number) refused.get("id")).intValue(), refused.toString());
+        Map<Integer, Map<String, Object>> answers = new LinkedHashMap<>();
+        for (int i = 0; i < 2; i++) {
+            Map<String, Object> answer = read();
+            answers.put(((Number) answer.get("id")).intValue(), answer);
+        }
+        // The refusal comes at once, the timeout later, but a loaded host may delay the refusal.
+        Map<String, Object> refused = answers.get(2);
+        assertNotNull(refused, answers.toString());
         assertTrue(refused.containsKey("error"), refused.toString());
-
-        Map<String, Object> timedOut = read();
-        assertEquals(1, ((Number) timedOut.get("id")).intValue(), timedOut.toString());
+        Map<String, Object> timedOut = answers.get(1);
+        assertNotNull(timedOut, answers.toString());
         assertTrue(timedOut.containsKey("error"), timedOut.toString());
 
         // The timed-out call frees its slot just after its error: retried until it is free.
