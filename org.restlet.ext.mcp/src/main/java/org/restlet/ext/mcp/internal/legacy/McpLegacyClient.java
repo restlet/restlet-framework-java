@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.ext.mcp.McpLegacyHandshake;
@@ -35,7 +36,9 @@ import reactor.core.publisher.Mono;
  * declares the roots, sampling and elicitation capabilities its caller gives, none by default, and
  * the client never sets a logging level. The transport answers the requests those capabilities
  * allow, before they reach the SDK client: its own handlers, which the SDK requires for a declared
- * capability, are never called.
+ * capability, are never called. Over HTTP, a call whose request found the session the server opened
+ * expired, which the server then never processed, may be sent once more, on the session the SDK
+ * client opens next.
  */
 public final class McpLegacyClient implements McpLegacyEdge.Client {
     private static final Logger LOGGER = Logger.getLogger(McpLegacyClient.class.getName());
@@ -54,6 +57,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
     private final McpAsyncClient sdk;
     private final RestletMcpClientTransport http;
     private final Duration timeout;
+    private final boolean retry;
     private volatile String negotiated;
     private final McpLegacyHandshake handshake;
 
@@ -61,10 +65,12 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             McpAsyncClient sdk,
             RestletMcpClientTransport http,
             Duration timeout,
-            McpLegacyHandshake handshake) {
+            McpLegacyHandshake handshake,
+            boolean retry) {
         this.sdk = sdk;
         this.http = http;
         this.timeout = timeout;
+        this.retry = retry;
         this.negotiated = handshake.protocolVersion();
         this.handshake = handshake;
     }
@@ -88,9 +94,15 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                         options.sessions(),
                         options.sessionId(),
                         options.resumed(),
-                        options.answers());
+                        options.answers(),
+                        options.expiry());
         return start(
-                transport, transport, options.versions(), options.answers(), options.timeout());
+                transport,
+                transport,
+                options.versions(),
+                options.answers(),
+                options.timeout(),
+                options.retry());
     }
 
     /**
@@ -104,7 +116,7 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
      */
     public static McpLegacyClient stdio(
             StdioMcpClientTransport transport, McpLegacyEdge.Answers answers, Duration timeout) {
-        return start(transport, null, transport.protocolVersions(), answers, timeout);
+        return start(transport, null, transport.protocolVersions(), answers, timeout, false);
     }
 
     /** Initializes the SDK client, closing the transport if that fails. */
@@ -113,7 +125,8 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             RestletMcpClientTransport http,
             List<String> versions,
             McpLegacyEdge.Answers answers,
-            Duration timeout) {
+            Duration timeout,
+            boolean retry) {
         McpAsyncClient sdk = null;
         try {
             sdk =
@@ -129,7 +142,11 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             }
             McpLegacyHandshake handshake = http == null ? null : http.getHandshake();
             return new McpLegacyClient(
-                    sdk, http, timeout, handshake != null ? handshake : handshake(initialized));
+                    sdk,
+                    http,
+                    timeout,
+                    handshake != null ? handshake : handshake(initialized),
+                    retry && http != null);
         } catch (RuntimeException e) {
             try {
                 if (sdk != null) {
@@ -273,59 +290,69 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
 
     @Override
     public Mono<McpSchema.ListToolsResult> listTools(String cursor) {
-        return sdk.listTools(cursor)
+        return retried(() -> sdk.listTools(cursor))
                 .map(result -> modern(result, McpSchema.ListToolsResult.class))
                 .onErrorMap(error -> modernError(error, "tools/list", TOOLS));
     }
 
     @Override
     public Mono<McpSchema.CallToolResult> callTool(McpSchema.CallToolRequest request) {
-        return sdk.callTool(
-                        new io.modelcontextprotocol.spec.McpSchema.CallToolRequest(
-                                request.name(), request.arguments(), request.meta()))
+        return retried(
+                        () ->
+                                sdk.callTool(
+                                        new io.modelcontextprotocol.spec.McpSchema.CallToolRequest(
+                                                request.name(),
+                                                request.arguments(),
+                                                request.meta())))
                 .map(result -> modern(result, McpSchema.CallToolResult.class))
                 .onErrorMap(error -> modernError(error, "tools/call", TOOLS));
     }
 
     @Override
     public Mono<McpSchema.ListResourcesResult> listResources(String cursor) {
-        return sdk.listResources(cursor)
+        return retried(() -> sdk.listResources(cursor))
                 .map(result -> modern(result, McpSchema.ListResourcesResult.class))
                 .onErrorMap(error -> modernError(error, "resources/list", RESOURCES));
     }
 
     @Override
     public Mono<McpSchema.ListResourceTemplatesResult> listResourceTemplates(String cursor) {
-        return sdk.listResourceTemplates(cursor)
+        return retried(() -> sdk.listResourceTemplates(cursor))
                 .map(result -> modern(result, McpSchema.ListResourceTemplatesResult.class))
                 .onErrorMap(error -> modernError(error, "resources/templates/list", RESOURCES));
     }
 
     @Override
     public Mono<McpSchema.ReadResourceResult> readResource(McpSchema.ReadResourceRequest request) {
-        return sdk.readResource(
-                        new io.modelcontextprotocol.spec.McpSchema.ReadResourceRequest(
-                                request.uri(), request.meta()))
+        return retried(
+                        () ->
+                                sdk.readResource(
+                                        new io.modelcontextprotocol.spec.McpSchema
+                                                .ReadResourceRequest(
+                                                request.uri(), request.meta())))
                 .map(result -> modern(result, McpSchema.ReadResourceResult.class))
                 .onErrorMap(error -> modernError(error, "resources/read", RESOURCES));
     }
 
     @Override
     public Mono<McpSchema.ListPromptsResult> listPrompts(String cursor) {
-        return sdk.listPrompts(cursor)
+        return retried(() -> sdk.listPrompts(cursor))
                 .map(result -> modern(result, McpSchema.ListPromptsResult.class))
                 .onErrorMap(error -> modernError(error, "prompts/list", null));
     }
 
     @Override
     public Mono<McpSchema.GetPromptResult> getPrompt(McpSchema.GetPromptRequest request) {
-        return sdk.getPrompt(
-                        new io.modelcontextprotocol.spec.McpSchema.GetPromptRequest(
-                                request.name(),
-                                request.arguments() == null
-                                        ? null
-                                        : Map.<String, Object>copyOf(request.arguments()),
-                                request.meta()))
+        return retried(
+                        () ->
+                                sdk.getPrompt(
+                                        new io.modelcontextprotocol.spec.McpSchema.GetPromptRequest(
+                                                request.name(),
+                                                request.arguments() == null
+                                                        ? null
+                                                        : Map.<String, Object>copyOf(
+                                                                request.arguments()),
+                                                request.meta())))
                 .map(result -> modern(result, McpSchema.GetPromptResult.class))
                 .onErrorMap(error -> modernError(error, "prompts/get", null));
     }
@@ -379,6 +406,34 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                     capability) {
         var declared = capability == null ? null : sdk.getServerCapabilities();
         return declared != null && capability.apply(declared) == null;
+    }
+
+    /**
+     * A call sent once more if its request found the session expired, which the server then never
+     * processed: once the SDK client has started a new handshake, which the second attempt joins,
+     * so that cancelling the call never aborts that handshake. At most once, and only when the
+     * call's own request got the expiry answer: the other calls on the expired session, which the
+     * server may have processed, fail.
+     */
+    private <T> Mono<T> retried(Supplier<Mono<T>> call) {
+        if (!retry) {
+            return call.get();
+        }
+        return Mono.defer(
+                () -> {
+                    var unprocessed = new RestletMcpClientTransport.Unprocessed();
+                    return call.get()
+                            .contextWrite(
+                                    context ->
+                                            context.put(
+                                                    RestletMcpClientTransport.UNPROCESSED,
+                                                    unprocessed))
+                            .onErrorResume(
+                                    failure -> unprocessed.found(),
+                                    failure ->
+                                            Mono.fromFuture(unprocessed.ready(), true)
+                                                    .then(Mono.defer(call)));
+                });
     }
 
     /** A legacy result on the modern types, complete since legacy results have no type. */
