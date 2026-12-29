@@ -253,8 +253,9 @@ class McpDualEraClientTestCase {
     }
 
     /**
-     * A resumed session found expired fails the request that found it, and the client initializes
-     * again without it, keeping the session the server opens, which it reports and doesn't delete.
+     * A resumed session found expired fails the request that found it, if not sent once more, and
+     * the client initializes again without it, keeping the session the server opens, which it
+     * reports and doesn't delete.
      */
     @Test
     void initializesAgainWhenTheResumedSessionExpired() throws Exception {
@@ -271,6 +272,7 @@ class McpDualEraClientTestCase {
         client.setLegacyResumedHandshake(
                 new McpLegacyHandshake(
                         handshake.protocolVersion(), handshake.capabilities(), null));
+        client.setLegacyRetryOnExpiry(false);
         client.start();
         assertNull(client.getLegacyHandshake().serverInfo());
         assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
@@ -286,6 +288,325 @@ class McpDualEraClientTestCase {
         client.stop();
         assertEquals(0, legacy.host.deleted.get());
         assertTrue(legacy.host.sessions.containsKey(renewed));
+    }
+
+    /**
+     * The request that found the resumed session expired, which the server never processed, is sent
+     * once more on the session the client opens next: the caller sees no failure.
+     */
+    @Test
+    void resendsTheRequestThatFoundTheResumedSessionExpired() throws Exception {
+        Legacy legacy = legacy();
+        McpClientAdapter first = sessions(legacy.target);
+        String session = first.getLegacySessionId();
+        McpLegacyHandshake handshake = first.getLegacyHandshake();
+        legacy.host.expire(session);
+        legacy.host.methods.clear();
+
+        McpClientAdapter client = adapter(legacy.target);
+        assertTrue(client.isLegacyRetryOnExpiry());
+        client.setLegacySessionId(session);
+        client.setLegacyResumedHandshake(handshake);
+        client.start();
+
+        assertEquals("echo:a", text(client.callTool("echo", Map.of("text", "a"))));
+        assertEquals(List.of("tools/call", "initialize", "tools/call"), legacy.host.methods);
+        String renewed = client.getLegacySessionId();
+        assertFalse(session.equals(renewed));
+        assertTrue(legacy.host.sessions.containsKey(renewed));
+    }
+
+    /**
+     * So is a listing that found a kept session expired, without dropping an error: the failure of
+     * its first exchange comes after the SDK client has failed the first attempt.
+     */
+    @Test
+    void resendsTheRequestThatFoundTheSessionExpired() throws Exception {
+        List<Throwable> dropped = recordDropped();
+        try {
+            Legacy legacy = legacy();
+            McpClientAdapter client = sessions(legacy.target);
+            String session = client.getLegacySessionId();
+            legacy.host.expire(session);
+            legacy.host.methods.clear();
+
+            assertEquals(4, client.listTools(null).tools().size());
+            assertEquals(List.of("tools/list", "initialize", "tools/list"), legacy.host.methods);
+            assertFalse(session.equals(client.getLegacySessionId()));
+        } finally {
+            Hooks.resetOnErrorDropped();
+        }
+        assertEquals(List.of(), dropped);
+    }
+
+    /** A request is sent once more only: finding the next session expired too, it fails. */
+    @Test
+    void resendsTheRequestThatFoundTheSessionExpiredOnlyOnce() throws Exception {
+        AtomicBoolean expiring = new AtomicBoolean();
+        AtomicInteger expired = new AtomicInteger();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            // Answers each call on a session with a 404 once expiring
+                            Filter expiringCalls =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            String text = text(request);
+                                            if (expiring.get()
+                                                    && text.contains("\"tools/call\"")
+                                                    && request.getHeaders()
+                                                                    .getFirstValue(
+                                                                            McpProtocol
+                                                                                    .SESSION_HEADER,
+                                                                            true)
+                                                            != null) {
+                                                expired.incrementAndGet();
+                                                response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+                                                return STOP;
+                                            }
+                                            return CONTINUE;
+                                        }
+                                    };
+                            expiringCalls.setNext(restlet);
+                            return expiringCalls;
+                        });
+        McpClientAdapter client = sessions(legacy.target);
+        expiring.set(true);
+
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+        assertEquals(2, expired.get());
+        // The second expiry starts a third handshake: the client stops once it is done, as the SDK
+        // client fails to close while a handshake starts
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (legacy.host.notified.stream().filter("notifications/initialized"::equals).count() < 3
+                && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(
+                3,
+                legacy.host.notified.stream().filter("notifications/initialized"::equals).count());
+    }
+
+    /**
+     * A resent call that times out leaves the SDK client's new handshake to the SDK client, which
+     * fails it and initializes again on the next call: the client stays usable.
+     */
+    @Test
+    void staysUsableWhenTheResentCallTimesOut() throws Exception {
+        AtomicInteger handshakes = new AtomicInteger();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            // Holds the second handshake past the request timeout
+                            Filter slow =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            if (text(request).contains("\"initialize\"")
+                                                    && handshakes.incrementAndGet() == 2) {
+                                                try {
+                                                    Thread.sleep(WAIT.toMillis() + 1000);
+                                                } catch (InterruptedException e) {
+                                                    Thread.currentThread().interrupt();
+                                                }
+                                            }
+                                            return CONTINUE;
+                                        }
+                                    };
+                            slow.setNext(restlet);
+                            return slow;
+                        });
+        McpClientAdapter client = sessions(legacy.target);
+        legacy.host.expire(client.getLegacySessionId());
+
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+        // A call made before the held handshake fails joins it, and fails with it: a later one
+        // starts a new handshake, where an aborted one would have left every call failing
+        String answer = null;
+        long deadline = System.nanoTime() + 3 * WAIT.toNanos();
+        while (answer == null && System.nanoTime() < deadline) {
+            try {
+                answer = text(client.callTool("echo", Map.of("text", "b")));
+            } catch (RuntimeException e) {
+                Thread.sleep(100);
+            }
+        }
+        assertEquals("echo:b", answer);
+        assertEquals(3, handshakes.get());
+    }
+
+    /**
+     * Only a {@code 404} tells an expired session by default: a {@code 400} naming the session is a
+     * plain failure, which keeps the session.
+     */
+    @Test
+    void recognizesNoOtherExpiredSessionByDefault() throws Exception {
+        Legacy legacy = rejecting();
+        McpClientAdapter client = sessions(legacy.target);
+        String session = client.getLegacySessionId();
+        legacy.host.expire(session);
+
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "b")));
+        assertEquals(session, client.getLegacySessionId());
+        assertEquals(1, legacy.host.methods.stream().filter("initialize"::equals).count());
+    }
+
+    /**
+     * A failure the caller's predicate matches, a {@code 400} naming the session, is an expired
+     * session: the client initializes again and sends the request once more. Another {@code 400} of
+     * the same server, for invalid params, keeps the session.
+     */
+    @Test
+    void recognizesAnExpiredSessionTheCallersPredicateMatches() throws Exception {
+        Legacy legacy = rejecting();
+        List<McpLegacyRejection> seen = new CopyOnWriteArrayList<>();
+        McpClientAdapter client =
+                auto(
+                        legacy.target,
+                        adapter -> {
+                            adapter.setLegacySessions(true);
+                            adapter.setLegacySessionExpiry(
+                                    rejection -> {
+                                        seen.add(rejection);
+                                        return rejection.status() == 400
+                                                && Integer.valueOf(UNKNOWN_SESSION)
+                                                        .equals(rejection.code());
+                                    });
+                        });
+        assertNotNull(client.getLegacySessionExpiry());
+        String session = client.getLegacySessionId();
+
+        assertThrows(RuntimeException.class, () -> client.callTool("bad", Map.of()));
+        assertEquals(
+                new McpLegacyRejection(400, McpSchema.ErrorCodes.INVALID_PARAMS, "Invalid params"),
+                seen.getLast());
+        assertEquals(session, client.getLegacySessionId());
+
+        legacy.host.expire(session);
+        assertEquals("echo:a", text(client.callTool("echo", Map.of("text", "a"))));
+        assertEquals(
+                new McpLegacyRejection(400, UNKNOWN_SESSION, "Session not found"), seen.getLast());
+        assertFalse(session.equals(client.getLegacySessionId()));
+        assertEquals(2, legacy.host.methods.stream().filter("initialize"::equals).count());
+    }
+
+    /**
+     * A connector error, such as a lost connection, is never offered to the predicate: the server
+     * may have processed the request, which is neither resent nor taken for an expiry.
+     */
+    @Test
+    void offersNoConnectorErrorToTheExpiryPredicate() throws Exception {
+        Legacy legacy = legacy();
+        AtomicBoolean failing = new AtomicBoolean();
+        connector.stop();
+        Context context = new Context();
+        context.getParameters().set("followRedirects", "false");
+        connector =
+                new Client(context, Protocol.HTTP) {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        if (failing.get()
+                                && request.getHeaders()
+                                                .getFirstValue(McpProtocol.SESSION_HEADER, true)
+                                        != null) {
+                            response.setStatus(Status.CONNECTOR_ERROR_COMMUNICATION);
+                            return;
+                        }
+                        super.handle(request, response);
+                    }
+                };
+        connector.start();
+        List<McpLegacyRejection> seen = new CopyOnWriteArrayList<>();
+        McpClientAdapter client =
+                auto(
+                        legacy.target,
+                        adapter -> {
+                            adapter.setLegacySessions(true);
+                            adapter.setLegacySessionExpiry(
+                                    rejection -> {
+                                        seen.add(rejection);
+                                        return true;
+                                    });
+                        });
+        String session = client.getLegacySessionId();
+        legacy.host.methods.clear();
+        failing.set(true);
+
+        assertThrows(RuntimeException.class, () -> client.callTool("echo", Map.of("text", "a")));
+        assertEquals(List.of(), seen);
+        assertEquals(session, client.getLegacySessionId());
+        assertEquals(List.of(), legacy.host.methods);
+    }
+
+    /** The JSON-RPC error code a {@link #rejecting()} server names an unknown session with. */
+    private static final int UNKNOWN_SESSION = -32001;
+
+    /**
+     * A sessionful server answering a request with an unknown session with a {@code 400} and a
+     * JSON-RPC error naming the session, as some servers do, and a call to the {@code bad} tool
+     * with a {@code 400} for invalid params.
+     */
+    private Legacy rejecting() throws Exception {
+        return legacy(
+                restlet -> {
+                    var host = (McpLegacySessionHost) restlet;
+                    Filter rejecting =
+                            new Filter() {
+                                @Override
+                                protected int beforeHandle(Request request, Response response) {
+                                    String text = text(request);
+                                    String id =
+                                            request.getHeaders()
+                                                    .getFirstValue(
+                                                            McpProtocol.SESSION_HEADER, true);
+                                    if (id != null && !host.sessions.containsKey(id)) {
+                                        return reject(
+                                                response, UNKNOWN_SESSION, "Session not found");
+                                    }
+                                    if (text.contains("\"bad\"")) {
+                                        return reject(
+                                                response,
+                                                McpSchema.ErrorCodes.INVALID_PARAMS,
+                                                "Invalid params");
+                                    }
+                                    return CONTINUE;
+                                }
+                            };
+                    rejecting.setNext(host);
+                    return rejecting;
+                });
+    }
+
+    /** Answers a {@code 400} with a JSON-RPC error. */
+    private static int reject(Response response, int code, String message) {
+        response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+        response.setEntity(
+                new StringRepresentation(
+                        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":"
+                                + code
+                                + ",\"message\":\""
+                                + message
+                                + "\"}}",
+                        MediaType.APPLICATION_JSON));
+        return Filter.STOP;
+    }
+
+    /** The text of a POST, which stays readable, or empty for another request. */
+    private static String text(Request request) {
+        if (!Method.POST.equals(request.getMethod()) || request.getEntity() == null) {
+            return "";
+        }
+        try {
+            String text = request.getEntity().getText();
+            request.setEntity(new StringRepresentation(text, MediaType.APPLICATION_JSON));
+            return text;
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     /** A modern server ignores a resumed legacy session: the client speaks 2026-07-28. */
@@ -1317,7 +1638,13 @@ class McpDualEraClientTestCase {
     @Test
     void reportsTheRevisionNegotiatedAfterTheSessionExpires() throws Exception {
         Legacy legacy = legacy();
-        McpClientAdapter client = sessions(legacy.target);
+        McpClientAdapter client =
+                auto(
+                        legacy.target,
+                        adapter -> {
+                            adapter.setLegacySessions(true);
+                            adapter.setLegacyRetryOnExpiry(false);
+                        });
         assertEquals(McpProtocol.VERSION, client.getNegotiatedVersion());
 
         legacy.host.negotiate = "2025-06-18";
@@ -1339,7 +1666,13 @@ class McpDualEraClientTestCase {
         List<Throwable> dropped = recordDropped();
         try {
             Legacy legacy = legacy();
-            McpClientAdapter client = sessions(legacy.target);
+            McpClientAdapter client =
+                    auto(
+                            legacy.target,
+                            adapter -> {
+                                adapter.setLegacySessions(true);
+                                adapter.setLegacyRetryOnExpiry(false);
+                            });
             String first = legacy.host.sessions.keySet().iterator().next();
 
             legacy.host.expire(first);
@@ -1394,6 +1727,7 @@ class McpDualEraClientTestCase {
                             legacy.target,
                             adapter -> {
                                 adapter.setLegacySessions(true);
+                                adapter.setLegacyRetryOnExpiry(false);
                                 adapter.setMaxConcurrentCalls(1);
                             });
             String first = legacy.host.sessions.keySet().iterator().next();

@@ -26,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.restlet.Client;
 import org.restlet.Request;
@@ -156,6 +157,8 @@ public final class McpClientAdapter implements AutoCloseable {
     private boolean legacySessions;
     private String legacySessionId;
     private McpLegacyHandshake legacyResumedHandshake;
+    private Predicate<McpLegacyRejection> legacySessionExpiry;
+    private boolean legacyRetryOnExpiry = true;
     private McpSchema.ClientCapabilities legacyCapabilities = McpSchema.ClientCapabilities.NONE;
     private Supplier<Mono<McpSchema.ListRootsResult>> legacyRoots;
     private Function<McpSchema.CreateMessageRequest, Mono<McpSchema.CreateMessageResult>>
@@ -416,8 +419,9 @@ public final class McpClientAdapter implements AutoCloseable {
     /**
      * Keeps the {@code Mcp-Session-Id} a legacy server returns on {@code initialize}, off by
      * default: the id is then sent with each later request, the client initializes once more when
-     * the session expires, and it deletes the session when it stops. Without it, a legacy server
-     * opening a session fails the handshake.
+     * the session expires, and it deletes the session when it stops. The request that found the
+     * expiry is sent once more on the new session, as {@link #setLegacyRetryOnExpiry(boolean)}
+     * tells. Without it, a legacy server opening a session fails the handshake.
      *
      * <p><b>Legacy only.</b> MCP 2026-07-28 removed sessions: this property exists so the client
      * can reach legacy servers that require one, and goes away with the legacy edge. It has no
@@ -482,11 +486,13 @@ public final class McpClientAdapter implements AutoCloseable {
      * capabilities given don't allow, as after a handshake. Off by default.
      *
      * <p>Once the server answers a request on that session with a {@code 404}, as for an expired
-     * session, that request fails and the client initializes again without the session id, as
-     * {@link #setLegacySessions(boolean)} does; the session the server then opens is kept, for the
-     * caller to read from {@link #getLegacySessionId()} and {@link #getLegacyHandshake()} before
-     * the client stops. Unlike {@link #setLegacySessions(boolean)}, neither session is deleted when
-     * the client stops: the caller keeps them to resume.
+     * session, or with a failure {@link #setLegacySessionExpiry(Predicate)} matches, the client
+     * initializes again without the session id, as {@link #setLegacySessions(boolean)} does, and
+     * sends that request once more, unless {@link #setLegacyRetryOnExpiry(boolean)} turned that
+     * off, in which case it fails; the session the server then opens is kept, for the caller to
+     * read from {@link #getLegacySessionId()} and {@link #getLegacyHandshake()} before the client
+     * stops. Unlike {@link #setLegacySessions(boolean)}, neither session is deleted when the client
+     * stops: the caller keeps them to resume.
      *
      * <p><b>Legacy only</b>, over HTTP only, with the same limits as {@link
      * #setLegacySessions(boolean)}: MCP 2026-07-28 removed sessions, and this property goes away
@@ -508,6 +514,75 @@ public final class McpClientAdapter implements AutoCloseable {
      */
     public synchronized McpLegacyHandshake getLegacyResumedHandshake() {
         return legacyResumedHandshake;
+    }
+
+    /**
+     * Tells which failures of a legacy server, other than the {@code 404} of the 2025-03-26
+     * Streamable HTTP transport, report that the session sent was unknown or expired, none by
+     * default. Some servers answer so with a {@code 400} and a JSON-RPC error naming the session,
+     * or with a {@code 401} or {@code 403}. The predicate gets the HTTP error status, {@code 4xx}
+     * or {@code 5xx} but never {@code 404}, of a failed answer to a message sent with a session id,
+     * and the JSON-RPC error of its JSON body, if any. A failure it matches is handled as a {@code
+     * 404}: a session the server opened, or a resumed one, is replaced by the one a new {@code
+     * initialize} opens, and an owned one fails the request.
+     *
+     * <p>Match only the answers a server gives when it refused the request because of its session,
+     * which it then never processed: {@link #setLegacyRetryOnExpiry(boolean)} sends that request
+     * once more. A bare {@code 400} may be a malformed request, and an authorization failure is
+     * usually not cured by a new session: matching either may only make the client initialize again
+     * on each request.
+     *
+     * <p><b>Legacy only</b>, over HTTP only, with the same limits as {@link
+     * #setLegacySessions(boolean)}: MCP 2026-07-28 removed sessions, and this property goes away
+     * with the legacy edge. It has no effect on modern servers.
+     *
+     * @param value Whether a failure reports an expired session, or null for {@code 404} only.
+     */
+    public synchronized void setLegacySessionExpiry(Predicate<McpLegacyRejection> value) {
+        requireConfigurable();
+        legacySessionExpiry = value;
+    }
+
+    /**
+     * What tells an expired legacy session, besides a {@code 404}, if anything.
+     *
+     * @return The predicate, or null.
+     * @see #setLegacySessionExpiry(Predicate)
+     */
+    public synchronized Predicate<McpLegacyRejection> getLegacySessionExpiry() {
+        return legacySessionExpiry;
+    }
+
+    /**
+     * Sends a request once more when it found that the legacy session the server opened, or a
+     * resumed one, expired, on by default. The server never processed it: it answered the session
+     * was unknown. The client initializes again without the session, then sends that request on the
+     * new one, whatever the method or tool, so that the caller sees no failure. A call is sent once
+     * more at most, and only when its own request got the expiry answer: the other calls in flight
+     * on the expired session, which the server may have processed, fail, and so does a call whose
+     * second attempt finds the new session expired too. Off, the request fails and the next one
+     * uses the new session. An owned session ({@link #setLegacySessionId(String)} alone) is never
+     * replaced, so its expiry always fails the request.
+     *
+     * <p><b>Legacy only</b>, over HTTP only, with the same limits as {@link
+     * #setLegacySessions(boolean)}: MCP 2026-07-28 removed sessions, and this property goes away
+     * with the legacy edge. It has no effect on modern servers.
+     *
+     * @param value True to send the request once more.
+     */
+    public synchronized void setLegacyRetryOnExpiry(boolean value) {
+        requireConfigurable();
+        legacyRetryOnExpiry = value;
+    }
+
+    /**
+     * Whether a request that found the legacy session expired is sent once more.
+     *
+     * @return True if sent once more.
+     * @see #setLegacyRetryOnExpiry(boolean)
+     */
+    public synchronized boolean isLegacyRetryOnExpiry() {
+        return legacyRetryOnExpiry;
     }
 
     /**
@@ -1119,7 +1194,9 @@ public final class McpClientAdapter implements AutoCloseable {
                         legacySessions,
                         legacySessionId,
                         legacyResumedHandshake,
-                        legacyAnswers()));
+                        legacyAnswers(),
+                        legacySessionExpiry,
+                        legacyRetryOnExpiry));
     }
 
     /** What the legacy client declares, and answers a server's requests with. */

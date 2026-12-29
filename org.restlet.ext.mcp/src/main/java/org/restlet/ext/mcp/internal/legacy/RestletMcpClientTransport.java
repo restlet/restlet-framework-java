@@ -27,11 +27,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.Client;
@@ -43,6 +45,7 @@ import org.restlet.data.Preference;
 import org.restlet.data.Reference;
 import org.restlet.data.ServerSentEvent;
 import org.restlet.ext.mcp.McpLegacyHandshake;
+import org.restlet.ext.mcp.McpLegacyRejection;
 import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.internal.McpHttpStatusException;
 import org.restlet.ext.mcp.internal.McpLegacyEdge;
@@ -77,13 +80,53 @@ import reactor.util.context.ContextView;
  * stream, are sent on workers of their own: they never wait for a call slot that the exchange they
  * follow still holds. A request, notification or reply that finds the session the server opened
  * expired fails every call on that session, such as the one a reply answers, whose answers can no
- * longer come, and frees their slots for the SDK client's new handshake.
+ * longer come, and frees their slots for the SDK client's new handshake. A session is expired when
+ * the server answers {@code 404}, or with another failure the caller's predicate matches. A request
+ * that finds so tells its call's {@link Unprocessed}, if any, before the SDK client hears of it,
+ * and once the SDK client has.
  */
 public final class RestletMcpClientTransport implements McpClientTransport {
     private static final Logger LOGGER =
             Logger.getLogger(RestletMcpClientTransport.class.getName());
 
     private static final TypeRef<Map<String, Object>> MAP = new TypeRef<>() {};
+
+    /**
+     * The Reactor context key of the {@link Unprocessed} that a request's call may hold, to learn
+     * that the request found its session expired.
+     */
+    static final String UNPROCESSED = RestletMcpClientTransport.class.getName() + ".unprocessed";
+
+    /**
+     * What a call learns when its request found its session expired, the server then never having
+     * processed it: the session the server opened is replaced, so the call may be sent again on the
+     * next one, once the SDK client has heard of the expiry and started the handshake that opens
+     * it. Sent sooner, the call would start that handshake itself, under its own subscription,
+     * whose cancellation would abort the handshake and leave the SDK client waiting on it.
+     */
+    static final class Unprocessed {
+        private volatile boolean found;
+        private final CompletableFuture<Void> ready = new CompletableFuture<>();
+
+        /**
+         * Whether the request found its session expired.
+         *
+         * @return True if it did.
+         */
+        boolean found() {
+            return found;
+        }
+
+        /**
+         * Completes once the SDK client has heard of the expiry, or at once if the session was
+         * replaced already.
+         *
+         * @return The signal.
+         */
+        CompletableFuture<Void> ready() {
+            return ready;
+        }
+    }
 
     private final Client client;
     private final String target;
@@ -103,6 +146,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private final boolean resumes;
     private final String owned;
     private final McpLegacyAnswers answers;
+    private final Predicate<McpLegacyRejection> expiry;
     private volatile Function<Mono<McpSchema.JSONRPCMessage>, Mono<McpSchema.JSONRPCMessage>>
             incoming;
     private volatile Consumer<Throwable> exceptionHandler = error -> {};
@@ -217,6 +261,54 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             String sessionId,
             McpLegacyHandshake resume,
             McpLegacyEdge.Answers answers) {
+        this(
+                client,
+                target,
+                maxMessageBytes,
+                maxConcurrentCalls,
+                timeout,
+                customizer,
+                versions,
+                sessions,
+                sessionId,
+                resume,
+                answers,
+                null);
+    }
+
+    /**
+     * Creates the transport of a legacy client answering the server's requests, which may resume a
+     * session without initializing again, and tells an expired session from other failures than a
+     * {@code 404}.
+     *
+     * @param client The borrowed, started connector, not following redirects.
+     * @param target The endpoint URI.
+     * @param maxMessageBytes The largest message.
+     * @param maxConcurrentCalls The most exchanges at once.
+     * @param timeout The request timeout.
+     * @param customizer Customizes each request.
+     * @param versions The revisions offered, newest first.
+     * @param sessions Whether a session the server opens is kept, sent and finally deleted.
+     * @param sessionId A session id the caller owns, sent with each request, or null.
+     * @param resume What {@code initialize} negotiated on that session, which is then resumed
+     *     rather than owned, or null.
+     * @param answers What the client declared, and answers the server's requests with.
+     * @param expiry Whether a failure other than a {@code 404}, to a message sent with a session
+     *     id, reports that session expired, or null for none.
+     */
+    public RestletMcpClientTransport(
+            Client client,
+            String target,
+            int maxMessageBytes,
+            int maxConcurrentCalls,
+            Duration timeout,
+            Consumer<Request> customizer,
+            List<String> versions,
+            boolean sessions,
+            String sessionId,
+            McpLegacyHandshake resume,
+            McpLegacyEdge.Answers answers,
+            Predicate<McpLegacyRejection> expiry) {
         if (resume != null && sessionId == null) {
             throw new IllegalArgumentException("A resumed MCP session needs its id");
         }
@@ -243,6 +335,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         this.session = resume == null ? null : sessionId;
         this.resuming = resume;
         this.answers = new McpLegacyAnswers(answers, timeout, maxConcurrentCalls);
+        this.expiry = expiry;
         workers = new McpWorkers(maxConcurrentCalls, timeout);
         // Notifications, and the answers and refusals to a server's requests, both bounded by the
         // call limit (McpLegacyAnswers), plus as many for replies whose exchange just ended: the
@@ -446,9 +539,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         Disposable.Composite exchangeAnswers = Disposables.composite();
         try {
             response = client.handle(request);
-            if (sent != null && response.getStatus().getCode() == 404) {
+            if (sent != null && expired(response)) {
                 if (sent.equals(owned)) {
                     throw new IOException("MCP session " + sent + " expired");
+                }
+                // The server never processed the request: its call may send it again, on the
+                // session the SDK client opens once it hears of the expiry. A handshake has none.
+                Unprocessed unprocessed =
+                        message instanceof McpSchema.JSONRPCRequest && !initializing
+                                ? context.getOrDefault(UNPROCESSED, null)
+                                : null;
+                if (unprocessed != null) {
+                    unprocessed.found = true;
                 }
                 // The SDK client initializes again as soon as it hears of the expiry: the
                 // handshake must not be refused for want of the slot this exchange still holds.
@@ -465,6 +567,10 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 try {
                     expired(sent);
                 } finally {
+                    // The SDK client has heard of it, and started its new handshake
+                    if (unprocessed != null) {
+                        unprocessed.ready.complete(null);
+                    }
                     if (answered != null) {
                         answered.request().abort();
                     }
@@ -512,6 +618,51 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             requests.remove(request);
             calls.remove(request);
         }
+    }
+
+    /**
+     * Whether a response to a message sent with a session id reports that session expired: a {@code
+     * 404}, as the 2025-03-26 Streamable HTTP transport specifies, or another HTTP error status the
+     * caller's predicate matches, given the JSON-RPC error of its JSON body, if any. A connector
+     * error, such as a timeout or a lost connection, is never offered: the server may have
+     * processed the request.
+     *
+     * @param response The response.
+     * @return True if it does.
+     */
+    private boolean expired(Response response) {
+        int status = response.getStatus().getCode();
+        if (status == 404) {
+            return true;
+        }
+        Predicate<McpLegacyRejection> test = expiry;
+        if (test == null
+                || !(response.getStatus().isClientError()
+                        || response.getStatus().isServerError())) {
+            return false;
+        }
+        Integer code = null;
+        String text = null;
+        if (response.getEntity() != null
+                && response.getEntity().getMediaType() != null
+                && MediaType.APPLICATION_JSON.isCompatible(response.getEntity().getMediaType())) {
+            // Read as a map: such an error often has a null id, which the SDK's types refuse
+            try (InputStream input = response.getEntity().getStream()) {
+                if (input != null
+                        && mapper.readValue(
+                                                McpMessages.utf8(
+                                                        McpMessages.read(input, maxMessageBytes)),
+                                                MAP)
+                                        .get("error")
+                                instanceof Map<?, ?> error) {
+                    code = error.get("code") instanceof Integer number ? number : null;
+                    text = error.get("message") instanceof String message ? message : null;
+                }
+            } catch (IOException | RuntimeException e) {
+                LOGGER.log(Level.FINE, "MCP error body not read", e);
+            }
+        }
+        return test.test(new McpLegacyRejection(status, code, text));
     }
 
     /**

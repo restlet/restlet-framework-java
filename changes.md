@@ -31,6 +31,13 @@ Changes log
           capability the server didn't declare fails with the `-32601` method not found error a
           `2026-07-28` server answers with, instead of an `IllegalStateException`. The error codes
           remain each revision's own, such as `-32002` for a legacy resource not found (#1907).
+        - The MCP client now sends a request once more when it found that a legacy server's session,
+          kept through `setLegacySessions` or resumed through `setLegacyResumedHandshake`, expired:
+          the server never processed it, and the client sends it on the session its new
+          `initialize` opens, so that the caller sees no failure. A call is sent once more at most,
+          and only when its own request got the expiry answer: the other calls in flight on the
+          expired session still fail. `setLegacyRetryOnExpiry(false)` makes that request fail, as it
+          did before (#1945).
     - Bugs fixed
         - With the identity check of `LogService` enabled, the IDENT query is now sent to the peer of
           the connection, where it was sent to the upstream address, which the `X-Forwarded-For`
@@ -393,9 +400,15 @@ Changes log
           `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of
           `setLegacySessionId`, what that session's handshake negotiated, a new
           `McpLegacyHandshake`, which `getLegacyHandshake` tells after a start. Once the server
-          answers that the session expired, the request that found it fails and the client
-          initializes again without it, keeping the new session. Unlike with `setLegacySessions`,
-          neither session is deleted when the client stops. Legacy only, over HTTP (#1933).
+          answers that the session expired, the client initializes again without it, keeping the
+          new session, and sends the request that found the expiry once more (#1945). Unlike with
+          `setLegacySessions`, neither session is deleted when the client stops. Legacy only, over
+          HTTP (#1933).
+        - `McpClientAdapter.setLegacySessionExpiry` takes a predicate telling which failures of a
+          legacy server other than a `404`, such as a `400` whose JSON-RPC error names the session,
+          report an expired session, which the client then handles as a `404`. It gets a new
+          `McpLegacyRejection`: the HTTP status and the JSON-RPC error code and message, if any.
+          Only `404` is recognized by default (#1946).
     - Misc
         - The MCP extension now depends on the Crypto extension, whose `StandardWebhooks` signs the
           MCP Events webhook deliveries and checks the signatures that `McpWebhookReceiver`

@@ -18,10 +18,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.restlet.Request;
 import org.restlet.data.Status;
 import org.restlet.ext.mcp.McpLegacyHandshake;
+import org.restlet.ext.mcp.McpLegacyRejection;
 import org.restlet.ext.mcp.McpRequestContext;
 import org.restlet.ext.mcp.internal.legacy.McpLegacyClient;
 import org.restlet.ext.mcp.internal.legacy.McpLegacyServer;
@@ -180,6 +182,10 @@ public interface McpLegacyEdge {
      *     resumes without initializing again, or null. Once the session expires, the client
      *     initializes again without it, keeping the session the server opens; neither is deleted.
      * @param answers What the client declares, and answers the server's requests with.
+     * @param expiry Whether a failure other than a {@code 404}, to a message sent with a session
+     *     id, reports that session expired, or null for none.
+     * @param retry Whether a call whose request found the session the server opened expired is sent
+     *     once more, on the session opened next.
      */
     record HttpOptions(
             org.restlet.Client client,
@@ -192,7 +198,9 @@ public interface McpLegacyEdge {
             boolean sessions,
             String sessionId,
             McpLegacyHandshake resumed,
-            Answers answers) {}
+            Answers answers,
+            Predicate<McpLegacyRejection> expiry,
+            boolean retry) {}
 
     /**
      * Creates the server edge of an adapter.
