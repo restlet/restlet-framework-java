@@ -130,14 +130,12 @@ public class WrapperSslSocketFactory extends SSLSocketFactory {
         String[] enabledCipherSuites = factory.getEnabledCipherSuites();
 
         if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
-            // Without an enabled list, select among the suites enabled by default, not
-            // among all the supported ones, which include suites that the JVM leaves
-            // disabled (#1948).
             sslSocket.setEnabledCipherSuites(
                     factory.getSelectedCipherSuites(
-                            (enabledCipherSuites == null)
-                                    ? sslSocket.getEnabledCipherSuites()
-                                    : sslSocket.getSupportedCipherSuites()));
+                            SslSelection.candidates(
+                                    enabledCipherSuites,
+                                    sslSocket::getSupportedCipherSuites,
+                                    sslSocket::getEnabledCipherSuites)));
         }
 
         String[] enabledProtocols = factory.getEnabledProtocols();
@@ -145,9 +143,10 @@ public class WrapperSslSocketFactory extends SSLSocketFactory {
         if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
             sslSocket.setEnabledProtocols(
                     factory.getSelectedSslProtocols(
-                            (enabledProtocols == null)
-                                    ? sslSocket.getEnabledProtocols()
-                                    : sslSocket.getSupportedProtocols()));
+                            SslSelection.candidates(
+                                    enabledProtocols,
+                                    sslSocket::getSupportedProtocols,
+                                    sslSocket::getEnabledProtocols)));
         }
 
         return sslSocket;
