@@ -225,4 +225,26 @@ class StandardWebhooksAsymmetricTestCase {
                         .sign(MSG_ID, 1, PAYLOAD)
                         .startsWith("v1,"));
     }
+
+    @Test
+    void privateKey_withItsPublicKeyAppended_isAccepted() {
+        byte[] seed = Base64.getDecoder().decode(SECRET_KEY.substring(5));
+        byte[] publicKey = Base64.getDecoder().decode(PUBLIC_KEY.substring(5));
+        byte[] full = java.util.Arrays.copyOf(seed, 64);
+        System.arraycopy(publicKey, 0, full, 32, 32);
+        assertEquals(
+                SIGNATURE,
+                StandardWebhooks.forEndpoint(
+                                ENDPOINT_ID, "whsk_" + Base64.getEncoder().encodeToString(full))
+                        .sign(MSG_ID, TIMESTAMP, PAYLOAD));
+
+        full[63] ^= 1;
+        String mismatched = "whsk_" + Base64.getEncoder().encodeToString(full);
+        IllegalArgumentException e =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> StandardWebhooks.forEndpoint(ENDPOINT_ID, mismatched));
+        assertEquals(
+                "The public key of the webhook private key doesn't match its seed", e.getMessage());
+    }
 }

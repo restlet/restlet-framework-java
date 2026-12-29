@@ -61,8 +61,9 @@ import org.restlet.representation.Representation;
  * <ul>
  *   <li>{@value #SECRET_PREFIX}: a symmetric secret, which signs and verifies {@code v1}
  *       signatures. The prefix is optional: a key without prefix is a symmetric secret;
- *   <li>{@value #SECRET_KEY_PREFIX}: an ed25519 private key (its 32-byte seed), which signs {@code
- *       v2a} signatures and verifies them with its public key;
+ *   <li>{@value #SECRET_KEY_PREFIX}: an ed25519 private key, which signs {@code v2a} signatures and
+ *       verifies them with its public key: its 32-byte seed, or 64 bytes, the seed followed by the
+ *       public key, as libsodium and Go store it;
  *   <li>{@value #PUBLIC_KEY_PREFIX}: an ed25519 public key (32 bytes), which only verifies {@code
  *       v2a} signatures.
  * </ul>
@@ -887,14 +888,19 @@ public class StandardWebhooks {
         /**
          * Decodes a private key, deriving its public key.
          *
-         * @param seed The 32-byte seed.
+         * @param bytes The 32-byte seed, or the seed followed by the 32-byte public key.
          * @return The key.
          */
-        static AsymmetricKey ofPrivate(byte[] seed) {
-            if (seed.length != ED25519_KEY_BYTES) {
+        static AsymmetricKey ofPrivate(byte[] bytes) {
+            if ((bytes.length != ED25519_KEY_BYTES) && (bytes.length != 2 * ED25519_KEY_BYTES)) {
                 throw new IllegalArgumentException(
-                        "The webhook private key must have " + ED25519_KEY_BYTES + " bytes");
+                        "The webhook private key must have "
+                                + ED25519_KEY_BYTES
+                                + " or "
+                                + (2 * ED25519_KEY_BYTES)
+                                + " bytes");
             }
+            byte[] seed = Arrays.copyOf(bytes, ED25519_KEY_BYTES);
             try {
                 PrivateKey privateKey =
                         KeyFactory.getInstance(ED25519)
@@ -917,6 +923,12 @@ public class StandardWebhooks {
                             "The Ed25519 provider "
                                     + generator.getProvider().getName()
                                     + " can't derive the public key of a webhook private key");
+                }
+                if ((bytes.length > ED25519_KEY_BYTES)
+                        && !Arrays.equals(
+                                raw, Arrays.copyOfRange(bytes, ED25519_KEY_BYTES, bytes.length))) {
+                    throw new IllegalArgumentException(
+                            "The public key of the webhook private key doesn't match its seed");
                 }
                 return result;
             } catch (GeneralSecurityException e) {

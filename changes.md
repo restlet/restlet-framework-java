@@ -347,11 +347,12 @@ Changes log
         - `StandardWebhooks` also signs and verifies the asymmetric `v2a` (ed25519) signatures of
           Standard Webhooks, with the JDK's ed25519 (#1889). `StandardWebhooks.forEndpoint()`
           takes the identifier of the endpoint, which these signatures cover, and keys of either
-          kind: `whsec_` secrets, `whsk_` private keys, which sign, and `whpk_` public keys, which
-          only verify. A `webhook-signature` header can mix `v1` and `v2a` signatures, and a
-          webhook passes if any of them verifies with any key. The deprecated `v1a` signatures
-          are ignored. The endpoint verification extension is supported too: `signChallenge()`
-          sends a `webhook-challenge`, `answerChallenge()` answers it with the
+          kind: `whsec_` secrets, `whsk_` private keys (the 32-byte seed, or 64 bytes with the
+          public key), which sign, and `whpk_` public keys, which only verify. A
+          `webhook-signature` header can mix `v1` and `v2a` signatures, and a webhook passes if
+          any of them verifies with any key. The deprecated `v1a` signatures are ignored. The
+          endpoint verification extension is supported too: `signChallenge()` sends a
+          `webhook-challenge`, `answerChallenge()` answers it with the
           `webhook-challenge-response` header, and `verifyChallengeResponse()` checks the answer.
           `StandardWebhooksFilter` answers challenges itself, unless `setAnswerChallenges(false)`.
         - The Netty client can refuse to connect to some addresses, so that an application calling
