@@ -15,11 +15,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
+import org.restlet.engine.connector.AddressRefusedException;
 
 class ReconnectPolicyTestCase {
 
@@ -79,6 +81,15 @@ class ReconnectPolicyTestCase {
         assertTrue(ReconnectPolicy.isRetryable(new InterruptedIOException("Read timed out")));
         assertFalse(
                 ReconnectPolicy.isRetryable(new IOException("stop", new InterruptedException())));
+    }
+
+    @Test
+    void doesNotRetryRefusedAddressesByDefault() {
+        AddressRefusedException refused =
+                new AddressRefusedException(
+                        "internal.example", new InetSocketAddress("127.0.0.1", 80));
+        assertFalse(ReconnectPolicy.isRetryable(refused));
+        assertFalse(ReconnectPolicy.isRetryable(new IOException("wrapped", refused)));
     }
 
     @Test

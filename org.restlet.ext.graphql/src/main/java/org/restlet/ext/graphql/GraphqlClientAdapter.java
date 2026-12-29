@@ -303,7 +303,11 @@ public class GraphqlClientAdapter {
      * multiplexed over one {@code graphql-transport-ws} connection, opened on the first demand at
      * the endpoint URI with the "ws" or "wss" scheme. It shares the event loop of the borrowed
      * client, which must then be a started Netty HTTP client, and requires the {@code
-     * org.restlet.ext.websocket} module. The request customizer adds handshake headers.
+     * org.restlet.ext.websocket} module. The request customizer adds handshake headers. The address
+     * filter of the borrowed client applies to the connection, which a refused address fails with a
+     * {@link GraphqlTransportException} caused by an {@link
+     * org.restlet.engine.connector.AddressRefusedException}, and its "requestTimeout" parameter
+     * bounds the connection and the opening handshake.
      *
      * @param subscriptionTransport The transport of subscriptions.
      */

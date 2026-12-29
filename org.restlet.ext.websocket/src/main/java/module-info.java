@@ -17,6 +17,7 @@ module org.restlet.ext.websocket {
     requires io.netty.codec.http;
     requires io.netty.common;
     requires io.netty.handler;
+    requires io.netty.resolver;
     requires io.netty.transport;
 
     exports org.restlet.ext.websocket;

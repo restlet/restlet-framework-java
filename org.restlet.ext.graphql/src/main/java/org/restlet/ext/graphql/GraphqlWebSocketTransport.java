@@ -32,6 +32,7 @@ import org.reactivestreams.Subscription;
 import org.restlet.Request;
 import org.restlet.data.Header;
 import org.restlet.data.Method;
+import org.restlet.engine.netty.NettyClientHelper;
 import org.restlet.ext.graphql.internal.GraphqlJson;
 import org.restlet.ext.websocket.WebSocketClient;
 import org.restlet.ext.websocket.WebSocketMessage;
@@ -40,7 +41,8 @@ import org.restlet.ext.websocket.WebSocketSession;
 /**
  * Sends the subscriptions of a {@link GraphqlClientAdapter} with {@code graphql-transport-ws}, all
  * multiplexed over one WebSocket connection opened on the first demand. The {@link WebSocketClient}
- * shares the event loop of the adapter's borrowed HTTP client.
+ * shares the event loop of the adapter's borrowed HTTP client, and honours its address filter and
+ * its request timeout, which bounds the connection and the opening handshake.
  *
  * <p>The protocol has no flow control: results received without demand are buffered, up to the
  * adapter's maximum response size per subscription, beyond which the subscription fails.
@@ -69,6 +71,12 @@ final class GraphqlWebSocketTransport implements GraphqlSubscriptionTransport {
         this.adapter = adapter;
         this.webSocketClient = new WebSocketClient();
         webSocketClient.setClient(adapter.getClient());
+        // The address filter of the borrowed client applies to the WebSocket connection, and its
+        // request timeout bounds the connection and the opening handshake.
+        if (adapter.getClient().getHelper() instanceof NettyClientHelper helper
+                && helper.getRequestTimeout() > 0) {
+            webSocketClient.setConnectTimeout(Duration.ofMillis(helper.getRequestTimeout()));
+        }
         webSocketClient.setMaxMessageSize(
                 (int) Math.min(adapter.getMaxResponseBytes(), Integer.MAX_VALUE));
         webSocketClient.start();

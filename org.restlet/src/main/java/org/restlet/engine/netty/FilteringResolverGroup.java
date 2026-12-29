@@ -31,9 +31,13 @@ import org.restlet.engine.connector.AddressRefusedException;
  * same executor, and closing it doesn't close that one, so that a group can be made per connection
  * without leaking resolvers.
  *
+ * <p>It is public so that the other Netty clients of the framework, such as the WebSocket client of
+ * the WebSocket extension, apply the same filter; it is not meant for applications.
+ *
  * @param <T> The type of the resolved addresses.
  */
-final class FilteringResolverGroup<T extends SocketAddress> extends AddressResolverGroup<T> {
+@SuppressWarnings("exports")
+public final class FilteringResolverGroup<T extends SocketAddress> extends AddressResolverGroup<T> {
 
     /** The resolver group resolving the addresses. */
     private final AddressResolverGroup<T> delegate;
@@ -71,7 +75,7 @@ final class FilteringResolverGroup<T extends SocketAddress> extends AddressResol
      * @param allowUnresolved Whether an address left unresolved passes.
      * @return The filtering resolver group.
      */
-    static <T extends SocketAddress> FilteringResolverGroup<T> wrap(
+    public static <T extends SocketAddress> FilteringResolverGroup<T> wrap(
             AddressResolverGroup<T> delegate,
             Predicate<InetSocketAddress> filter,
             boolean allowUnresolved) {

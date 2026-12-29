@@ -32,6 +32,10 @@ Changes log
           `2026-07-28` server answers with, instead of an `IllegalStateException`. The error codes
           remain each revision's own, such as `-32002` for a legacy resource not found (#1907).
     - Bugs fixed
+        - With the identity check of `LogService` enabled, the IDENT query is now sent to the peer of
+          the connection, where it was sent to the upstream address, which the `X-Forwarded-For`
+          header gives when `useForwardedForHeader` is set: a request could then make the server
+          resolve a name and connect to the IDENT port of an address of its choice (#1888).
         - The MCP client could refuse a call to a legacy server made right after the previous one
           when `maxConcurrentCalls` left no other slot: the call now frees its slot before it hands
           over its answer, as it does with a modern server (#1905).
@@ -372,6 +376,18 @@ Changes log
           in the absolute URI of the requests to a forward proxy, which a proxy then uses for the
           `Host` header it forwards, and set to `none` leaves the host name to the proxy, such as
           one allowing destinations by name; it is `tunnels` by default.
+        - The WebSocket client of the WebSocket extension honours an address filter too (#1888):
+          the new `WebSocketClient.setAddressFilter()`, or else the filter of the borrowed HTTP
+          client, checks the resolved address of each connection, which is then made to the
+          address checked. A refused address fails `connect()` with an `AddressRefusedException`,
+          without connecting. The WebSocket transport of `GraphqlClientAdapter` applies the filter
+          of its borrowed client, whose `requestTimeout` parameter also bounds the connection and
+          the opening handshake: the connect timeout of `WebSocketClient` now bounds them
+          together, where each could take that long. `ReconnectPolicy.isRetryable()` no longer
+          retries a refused address, so a `ReconnectingWebSocket`, and an event stream read with
+          `EventStreamReader` or `McpEventsClient`, gives up at once. `IdentClient` stays outside
+          the filter on purpose: it only connects to the IDENT port of the peer of a connection
+          that a server accepted.
         - The MCP client can resume a legacy server's session that an earlier client opened
           without sending `initialize` again, which strict legacy servers refuse:
           `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of

@@ -130,11 +130,12 @@ public class LogService extends Service {
         sb.append((clientAddress == null) ? "-" : clientAddress);
         sb.append('\t');
 
-        // Append the user name (via IDENT protocol)
+        // Append the user name (via IDENT protocol), asked to the peer of the connection: the
+        // ports identify that connection, and an upstream address could be forged.
         if (isIdentityCheck()) {
             org.restlet.engine.log.IdentClient ic =
                     new org.restlet.engine.log.IdentClient(
-                            request.getClientInfo().getUpstreamAddress(),
+                            request.getClientInfo().getAddress(),
                             request.getClientInfo().getPort(),
                             response.getServerInfo().getPort());
             sb.append((ic.getUserIdentifier() == null) ? "-" : ic.getUserIdentifier());
@@ -325,7 +326,9 @@ public class LogService extends Service {
     }
 
     /**
-     * Indicates if the identity check (as specified by RFC1413) is enabled.
+     * Indicates if the identity check (as specified by RFC1413) is enabled. The IDENT server of the
+     * peer of the connection is asked, never a forwarded (upstream) address, which the request
+     * could forge.
      *
      * @param identityCheck True if the identity check is enabled.
      */
