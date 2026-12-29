@@ -19,6 +19,8 @@ import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.quic.Quic;
 import java.io.InputStream;
 import java.net.BindException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,6 +29,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +49,7 @@ import org.restlet.data.Method;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import org.restlet.engine.Engine;
+import org.restlet.engine.connector.AddressFilters;
 import org.restlet.engine.connector.HttpClientHelper;
 import org.restlet.engine.connector.HttpsServerHelper;
 import org.restlet.engine.header.HeaderConstants;
@@ -70,6 +75,9 @@ class Http3ConnectUdpTestCase {
     private Server server;
 
     private Client client;
+
+    /** The address filter of the client, or null. */
+    private Predicate<InetSocketAddress> addressFilter;
 
     private ConnectUdpProxy proxy;
 
@@ -175,6 +183,9 @@ class Http3ConnectUdpTestCase {
         for (int i = 0; i < parameters.length; i += 2) {
             context.getParameters().add(parameters[i], parameters[i + 1]);
         }
+        if (addressFilter != null) {
+            context.getAttributes().put(AddressFilters.ATTRIBUTE, addressFilter);
+        }
         client = new Client(context, Protocol.HTTPS);
         client.start();
     }
@@ -232,6 +243,39 @@ class Http3ConnectUdpTestCase {
             awaitNoRelay();
             leaks.assertNone();
         }
+    }
+
+    @Test
+    void opensTheTunnelToTheCheckedAddressWithAnAddressFilter() throws Exception {
+        addressFilter = a -> !a.isUnresolved() && a.getAddress().isLoopbackAddress();
+        start("proxyConnectUdp", "true");
+        // "localhost" answers a refused address after the first lookup (DNS rebinding).
+        AtomicInteger lookups = new AtomicInteger();
+        ((NettyClientHelper) client.getHelper())
+                .setProxiedTargetResolver(
+                        host ->
+                                "localhost".equals(host)
+                                        ? new InetAddress[] {
+                                            InetAddress.getByAddress(
+                                                    host,
+                                                    (lookups.getAndIncrement() == 0)
+                                                            ? new byte[] {127, 0, 0, 1}
+                                                            : new byte[] {
+                                                                (byte) 169, (byte) 254, 1, 1
+                                                            })
+                                        }
+                                        : InetAddress.getAllByName(host));
+
+        Response get = get("/a");
+
+        // The QUIC handshake checked the certificate, issued to "localhost" only, by host name.
+        assertEquals(Status.SUCCESS_OK, get.getStatus(), get.getStatus().toString());
+        assertEquals("GET /a", get.getEntityAsText());
+        assertEquals("3.0", get.getProtocol().getVersion());
+        assertEquals(
+                List.of("/.well-known/masque/udp/127.0.0.1/" + server.getActualPort() + "/"),
+                proxy.paths);
+        assertEquals(1, lookups.get());
     }
 
     @Test

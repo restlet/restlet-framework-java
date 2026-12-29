@@ -47,6 +47,7 @@ import io.netty.resolver.AddressResolverGroup;
 import io.netty.resolver.DefaultAddressResolverGroup;
 import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.AttributeKey;
+import io.netty.util.NetUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.Promise;
@@ -54,6 +55,7 @@ import io.netty.util.concurrent.ScheduledFuture;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -113,12 +115,14 @@ import org.restlet.representation.Representation;
  * context attribute instead, which takes precedence. The filter applies to every new connection,
  * so to each redirect followed: the connection is made to the address checked, so a host name
  * resolving elsewhere later (DNS rebinding) can't get around it. Through an HTTP or SOCKS proxy,
- * including HTTP/3 through CONNECT-UDP, the proxy resolves the host name of the origin server: the
- * client resolves it too, and refuses the request if any of its addresses is refused or if it
- * can't be resolved (the proxy itself is not checked). This check is only best-effort: the proxy
- * resolves the name again, also for each request sent on a pooled forward proxy connection, so a
- * name answering another address to the proxy (DNS rebinding) gets around it, and the proxy must
- * enforce the egress rules itself. Over a {@link NettyClientTransport} route, the addresses that the route
+ * including HTTP/3 through CONNECT-UDP, the client resolves the host name of the origin server and
+ * refuses the request if any of its addresses is refused or if it can't be resolved (the proxy
+ * itself is not checked). The connections through a CONNECT, CONNECT-UDP or SOCKS5 tunnel are then
+ * opened to the first address checked rather than to the host name, so that the proxy can't resolve
+ * the name to another address (DNS rebinding), while the TLS server name (SNI), the certificate
+ * check and the "Host" header keep the host name: see the "proxiedTargetPinning" parameter, which
+ * also covers the forward proxy. Where the proxy is given the host name, the check is only
+ * best-effort, and the proxy must enforce the egress rules itself. Over a {@link NettyClientTransport} route, the addresses that the route
  * resolves to IP addresses are checked, while the names that it resolves itself, such as those of
  * an overlay network, are not. A refused address fails the call at once with a
  * {@link Status#CONNECTOR_ERROR_CONNECTION} status holding an {@link AddressRefusedException},
@@ -245,6 +249,21 @@ import org.restlet.representation.Representation;
  * client.</td>
  * </tr>
  * <tr>
+ * <td>proxiedTargetPinning</td>
+ * <td>String</td>
+ * <td>tunnels</td>
+ * <td>Which connections through a proxy are opened to the IP address of the origin server that the
+ * address filter checked, rather than to its host name, when an address filter is set: "tunnels"
+ * pins the CONNECT and CONNECT-UDP tunnels of the HTTP proxy (with the IP address in the request
+ * target) and the SOCKS5 connections (with an IPv4 or IPv6 address instead of a domain name),
+ * "all" also pins the requests sent to the forward proxy (with the IP address in their absolute
+ * URI, and the host name kept in the "Host" header), and "none" pins nothing, leaving the host
+ * name to the proxy, such as one allowing destinations by name. The forward proxy is not pinned by
+ * default, as a proxy uses the host of an absolute URI for the "Host" header it forwards (RFC
+ * 9112, section 3.2.2), which name-based virtual hosts of the origin server may not accept. The TLS
+ * server name (SNI) and the certificate check keep the host name.</td>
+ * </tr>
+ * <tr>
  * <td>proxyPort</td>
  * <td>int</td>
  * <td>System property "http.proxyPort" for HTTP requests, "https.proxyPort" for HTTPS requests,
@@ -327,6 +346,13 @@ public abstract class NettyClientHelper extends ClientHelper {
             AttributeKey.valueOf(NettyClientHelper.class, "pool");
 
     /**
+     * The checked IP address of the origin server that the requests sent on a forward proxy
+     * connection target, instead of its host name (see the "proxiedTargetPinning" parameter).
+     */
+    static final AttributeKey<InetAddress> PINNED_TARGET =
+            AttributeKey.valueOf(NettyClientHelper.class, "pinnedTarget");
+
+    /**
      * The streams of an HTTP/2 connection, open or reserved, or -1 once it is retired to free its
      * permit.
      */
@@ -402,11 +428,63 @@ public abstract class NettyClientHelper extends ClientHelper {
         }
     }
 
+    /** Which connections through a proxy are pinned to the checked address of the origin server. */
+    enum ProxiedTargetPinning {
+        /** No connection: the proxy is given the host name. */
+        NONE,
+
+        /** The CONNECT, CONNECT-UDP and SOCKS5 tunnels. */
+        TUNNELS,
+
+        /** The tunnels and the requests sent to the forward proxy. */
+        ALL;
+
+        /**
+         * Returns the value of a "proxiedTargetPinning" parameter.
+         *
+         * @param name The name: "none", "tunnels" or "all".
+         * @return The value.
+         * @throws IllegalArgumentException If the name is unknown.
+         */
+        static ProxiedTargetPinning of(String name) {
+            for (ProxiedTargetPinning value : values()) {
+                if (value.name().equalsIgnoreCase(name)) {
+                    return value;
+                }
+            }
+            throw new IllegalArgumentException(
+                    "'"
+                            + name
+                            + "' is not a supported value of proxiedTargetPinning: tunnels, all,"
+                            + " none");
+        }
+    }
+
+    /** Resolves a host name to all its IP addresses. */
+    @FunctionalInterface
+    interface HostResolver {
+
+        /**
+         * Resolves a host name.
+         *
+         * @param host The host name, or an IP literal.
+         * @return The IP addresses.
+         * @throws UnknownHostException If the host name can't be resolved.
+         */
+        InetAddress[] resolveAll(String host) throws UnknownHostException;
+    }
+
     /** The event loop group doing network I/O. */
     private volatile EventLoopGroup group;
 
     /** The address filter of the new connections, or null. */
     private volatile Predicate<InetSocketAddress> addressFilter;
+
+    /** Which connections through a proxy are pinned to the checked address of the origin. */
+    private volatile ProxiedTargetPinning proxiedTargetPinning = ProxiedTargetPinning.TUNNELS;
+
+    /** Resolves the host names of the origin servers reached through a proxy, to check them. */
+    private volatile HostResolver proxiedTargetResolver = InetAddress::getAllByName;
 
     /** All open connections. */
     private volatile ChannelGroup connections;
@@ -1001,17 +1079,20 @@ public abstract class NettyClientHelper extends ClientHelper {
             String proxyKey,
             String originKey)
             throws IOException {
-        // The proxy resolves the host name of the origin server.
-        checkProxiedTarget(call.getTargetHost(), call.getTargetPort());
+        // The proxy connects to the origin server: its address is checked here, and given to the
+        // proxy instead of its host name when pinned. The QUIC handshake keeps the host name.
+        InetAddress checked = checkProxiedTarget(call.getTargetHost(), call.getTargetPort());
+        String tunnelHost =
+                ((checked != null) && isPinned(true))
+                        ? NetUtil.toAddressString(checked)
+                        : call.getTargetHost();
         try {
             return client.connect(
                     new Http3ConnectUdp.Target(
                             proxy.getHostString(),
                             proxy.getPort(),
                             Http3ConnectUdp.expand(
-                                    getProxyConnectUdpPath(),
-                                    call.getTargetHost(),
-                                    call.getTargetPort()),
+                                    getProxyConnectUdpPath(), tunnelHost, call.getTargetPort()),
                             call.getTargetHost(),
                             call.getTargetPort(),
                             call.getTunnelProxyAuthorization()),
@@ -1179,9 +1260,15 @@ public abstract class NettyClientHelper extends ClientHelper {
                     (route == null) ? resolve(getProxy(pool.secure, pool.host)) : null;
             final InetSocketAddress socksProxy =
                     (route == null && proxy == null) ? resolve(getSocksProxy(pool.host)) : null;
+            InetAddress pinned = null;
             if ((proxy != null) || (socksProxy != null)) {
-                // The proxy resolves the host name of the origin server.
-                checkProxiedTarget(pool.host, pool.port);
+                // The proxy connects to the origin server: its address is checked here, and given
+                // to the proxy instead of its host name when pinned.
+                InetAddress checked = checkProxiedTarget(pool.host, pool.port);
+                boolean tunnel = (socksProxy != null) || pool.secure;
+                if (isPinned(tunnel)) {
+                    pinned = checked;
+                }
             }
 
             Bootstrap bootstrap =
@@ -1205,7 +1292,8 @@ public abstract class NettyClientHelper extends ClientHelper {
                                         }
                                     });
 
-            SocketAddress remote = configureTransport(bootstrap, pool, route, proxy, socksProxy);
+            SocketAddress remote =
+                    configureTransport(bootstrap, pool, route, proxy, socksProxy, pinned);
 
             ChannelFuture connectFuture = bootstrap.connect(remote);
             Channel channel =
@@ -1250,6 +1338,8 @@ public abstract class NettyClientHelper extends ClientHelper {
      * @param route The transport route of the origin, or null for TCP.
      * @param proxy The HTTP proxy, or null.
      * @param socksProxy The SOCKS proxy, or null.
+     * @param pinned The checked IP address of the origin server to give to the proxy instead of its
+     *     host name, or null.
      * @return The address to connect to.
      */
     private SocketAddress configureTransport(
@@ -1257,7 +1347,8 @@ public abstract class NettyClientHelper extends ClientHelper {
             OriginPool pool,
             NettyClientTransport.Route route,
             InetSocketAddress proxy,
-            InetSocketAddress socksProxy) {
+            InetSocketAddress socksProxy,
+            InetAddress pinned) {
         Predicate<InetSocketAddress> filter = addressFilter;
         if (route != null) {
             // The route's resolver maps the host name, never the system DNS. The names it leaves
@@ -1277,13 +1368,20 @@ public abstract class NettyClientHelper extends ClientHelper {
         }
 
         if ((proxy != null && pool.secure) || (socksProxy != null)) {
-            // Tunnel with CONNECT or SOCKS, the proxy resolves the host name.
+            // Tunnel with CONNECT or SOCKS: the proxy handler sends the destination to the proxy,
+            // the checked IP address when pinned, otherwise the host name for the proxy to resolve.
             bootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
-            return InetSocketAddress.createUnresolved(pool.host, pool.port);
+            return (pinned == null)
+                    ? InetSocketAddress.createUnresolved(pool.host, pool.port)
+                    : new InetSocketAddress(pinned, pool.port);
         }
 
         if (proxy != null) {
-            // Forward proxy: absolute request URIs are sent to the proxy.
+            // Forward proxy: absolute request URIs are sent to the proxy, with the checked IP
+            // address when pinned.
+            if (pinned != null) {
+                bootstrap.attr(PINNED_TARGET, pinned);
+            }
             return proxy;
         }
 
@@ -1693,6 +1791,7 @@ public abstract class NettyClientHelper extends ClientHelper {
             }
         }
         addressFilter = findAddressFilter();
+        proxiedTargetPinning = ProxiedTargetPinning.of(getProxiedTargetPinning());
         super.start();
         group =
                 new MultiThreadIoEventLoopGroup(
@@ -1765,23 +1864,57 @@ public abstract class NettyClientHelper extends ClientHelper {
     }
 
     /**
-     * Checks the addresses of an origin server that a proxy will resolve and connect to: they are
-     * resolved here too, and must all pass the address filter.
+     * Returns the "proxiedTargetPinning" parameter: "tunnels" (default), "all" or "none".
+     *
+     * @return Which connections through a proxy are pinned to the checked address of the origin
+     *     server.
+     */
+    public String getProxiedTargetPinning() {
+        return getHelpedParameters().getFirstValue("proxiedTargetPinning", "tunnels");
+    }
+
+    /**
+     * Indicates whether a connection through a proxy is pinned to the checked address of the origin
+     * server.
+     *
+     * @param tunnel True for a CONNECT, CONNECT-UDP or SOCKS tunnel, false for a forward proxy.
+     * @return True if it is pinned.
+     */
+    private boolean isPinned(boolean tunnel) {
+        ProxiedTargetPinning pinning = proxiedTargetPinning;
+        return (pinning == ProxiedTargetPinning.ALL)
+                || (tunnel && (pinning == ProxiedTargetPinning.TUNNELS));
+    }
+
+    /**
+     * Sets the resolver of the host names of the origin servers reached through a proxy, for tests.
+     *
+     * @param resolver The resolver.
+     */
+    void setProxiedTargetResolver(HostResolver resolver) {
+        this.proxiedTargetResolver = resolver;
+    }
+
+    /**
+     * Checks the addresses of an origin server that a proxy will connect to: they are resolved
+     * here, and must all pass the address filter.
      *
      * @param host The host name of the origin server.
      * @param port The port of the origin server.
+     * @return The first address checked, without host name, so that a proxy given it doesn't
+     *     resolve the name again, or null without address filter.
      * @throws AddressRefusedException If an address is refused.
      * @throws ConnectException If the host name can't be resolved.
      */
-    private void checkProxiedTarget(String host, int port) throws ConnectException {
+    private InetAddress checkProxiedTarget(String host, int port) throws ConnectException {
         Predicate<InetSocketAddress> filter = addressFilter;
         if (filter == null) {
-            return;
+            return null;
         }
 
         InetAddress[] addresses;
         try {
-            addresses = InetAddress.getAllByName(peerHost(host));
+            addresses = proxiedTargetResolver.resolveAll(peerHost(host));
         } catch (UnknownHostException e) {
             ConnectException ce =
                     new ConnectException(
@@ -1792,12 +1925,70 @@ public abstract class NettyClientHelper extends ClientHelper {
             throw ce;
         }
 
+        if ((addresses == null) || (addresses.length == 0)) {
+            throw new ConnectException(
+                    "Unable to resolve " + host + " to check it against the address filter");
+        }
+
         for (InetAddress address : addresses) {
             InetSocketAddress socketAddress = new InetSocketAddress(address, port);
             if (!AddressFilters.test(filter, socketAddress)) {
                 throw new AddressRefusedException(host, socketAddress);
             }
         }
+        return withoutHostName(addresses[0]);
+    }
+
+    /**
+     * Returns an IP address without its host name, so that it is formatted as an IP literal.
+     *
+     * @param address The address.
+     * @return The same IP address, without host name.
+     */
+    static InetAddress withoutHostName(InetAddress address) {
+        try {
+            return ((address instanceof Inet6Address ipv6) && (ipv6.getScopeId() != 0))
+                    ? Inet6Address.getByAddress(null, ipv6.getAddress(), ipv6.getScopeId())
+                    : InetAddress.getByAddress(address.getAddress());
+        } catch (UnknownHostException e) {
+            // Not possible with the bytes of an address.
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Replaces the host of an absolute request target with an IP address, keeping its user info,
+     * port, path and query.
+     *
+     * @param target The absolute request target.
+     * @param address The IP address.
+     * @return The request target with the IP address.
+     */
+    static String pinTarget(String target, InetAddress address) {
+        int start = target.indexOf("://");
+        if (start < 0) {
+            return target;
+        }
+        start += 3;
+        int end = start;
+        while ((end < target.length()) && ("/?#".indexOf(target.charAt(end)) < 0)) {
+            end++;
+        }
+        String authority = target.substring(start, end);
+        int at = authority.lastIndexOf('@');
+        String hostPort = authority.substring(at + 1);
+        int close = hostPort.startsWith("[") ? hostPort.indexOf(']') : -1;
+        int colon = hostPort.indexOf(':', Math.max(close, 0));
+        String port = (colon < 0) ? "" : hostPort.substring(colon);
+        String literal = NetUtil.toAddressString(address);
+        if (address instanceof Inet6Address) {
+            literal = "[" + literal + "]";
+        }
+        return target.substring(0, start)
+                + authority.substring(0, at + 1)
+                + literal
+                + port
+                + target.substring(end);
     }
 
     /**

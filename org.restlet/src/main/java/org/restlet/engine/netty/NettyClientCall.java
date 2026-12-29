@@ -32,6 +32,7 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.PushbackInputStream;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
@@ -1061,13 +1062,27 @@ class NettyClientCall {
     }
 
     /**
+     * Returns the request target to send: on a forward proxy connection pinned to the checked IP
+     * address of the origin server, the absolute URI with that address instead of the host name,
+     * which the "Host" header keeps.
+     *
+     * @return The request target to send.
+     */
+    private String wireTarget() {
+        Channel ch = this.channel;
+        InetAddress pinned = (ch == null) ? null : ch.attr(NettyClientHelper.PINNED_TARGET).get();
+        return (pinned == null) ? target : NettyClientHelper.pinTarget(target, pinned);
+    }
+
+    /**
      * Creates the request head with the Restlet request headers, adapted to the transport.
      *
      * @return The request head.
      */
     private HttpRequest newRequestHead() {
         HttpRequest result =
-                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method), target);
+                new DefaultHttpRequest(
+                        HttpVersion.HTTP_1_1, HttpMethod.valueOf(method), wireTarget());
         HttpHeaders headers = result.headers();
 
         for (Header header : requestHeaders) {
