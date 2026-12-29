@@ -14,6 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.data.ChallengeResponse;
@@ -46,6 +48,45 @@ class SecretVerifierTestCase {
     @Test
     void compare_withDifferentLengths_returnsFalse() {
         assertFalse(SecretVerifier.compare("secret".toCharArray(), "short".toCharArray()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "Xecret, secret",
+        "secreX, secret",
+        "seXret, secret", // one character differs
+        "secre, secret",
+        "secrets, secret",
+        "secretsecret, secret", // prefix, longer, repeated
+        "s, secret",
+        "ss, s",
+        "'', secret",
+        "secret, ''"
+    })
+    void compare_withAnyDifference_returnsFalse(String input, String expected) {
+        assertFalse(SecretVerifier.compare(input.toCharArray(), expected.toCharArray()));
+    }
+
+    @Test
+    void compare_withCharactersDifferingInTheirHighByteOnly_returnsFalse() {
+        assertFalse(SecretVerifier.compare(new char[] {0x0141}, new char[] {0x0041}));
+    }
+
+    @Test
+    void compare_withNullCharacterAndEmptySecret_returnsFalse() {
+        assertFalse(SecretVerifier.compare(new char[1], new char[0]));
+        assertFalse(SecretVerifier.compare(new char[0], new char[1]));
+    }
+
+    @Test
+    void compare_withDifferentUnpairedSurrogates_returnsFalse() {
+        assertFalse(SecretVerifier.compare(new char[] {0xD800}, new char[] {0xD801}));
+        assertFalse(SecretVerifier.compare(new char[] {0xD800}, new char[] {'?'}));
+    }
+
+    @Test
+    void compare_withEmptySecrets_returnsTrue() {
+        assertTrue(SecretVerifier.compare(new char[0], new char[0]));
     }
 
     @Test

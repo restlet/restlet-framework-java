@@ -39,6 +39,11 @@ Changes log
           expired session still fail. `setLegacyRetryOnExpiry(false)` makes that request fail, as it
           did before (#1945).
     - Bugs fixed
+        - The comparison of secrets by `SecretVerifier.compare()`, used by `LocalVerifier`,
+          `MapVerifier`, `MemoryRealm`, `DigestVerifier` and the Amazon S3 verifier, stopped at the
+          first difference, so its duration depended on the expected secret (CWE-208). It now
+          depends only on the length of the received one. The HTTP Digest authentication also checks
+          the response digest and the server nonce this way.
         - With the identity check of `LogService` enabled, the IDENT query is now sent to the peer of
           the connection, where it was sent to the upstream address, which the `X-Forwarded-For`
           header gives when `useForwardedForHeader` is set: a request could then make the server

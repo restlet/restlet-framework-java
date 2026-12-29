@@ -125,7 +125,7 @@ public class HttpDigestVerifier extends org.restlet.ext.crypto.DigestVerifier<Lo
         String expectedResponse =
                 getExpectedResponse(request, a1, serverNonce, qop, clientNonce, nc, requestUri);
 
-        if (!DigestUtils.toMd5(expectedResponse).equals(new String(secret))) {
+        if (!compare(secret, DigestUtils.toMd5(expectedResponse).toCharArray())) {
             return RESULT_INVALID;
         }
 
