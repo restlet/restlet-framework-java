@@ -615,6 +615,7 @@ public class StandardWebhooks {
      * @param id The message identifier, the same across the retries of a delivery.
      * @param timestamp The time of the attempt, truncated to seconds.
      * @throws IOException If the entity can't be read.
+     * @throws IllegalStateException If no key can sign, as public keys only verify.
      */
     public void sign(Message message, String id, Instant timestamp) throws IOException {
         checkId(id);
@@ -631,6 +632,7 @@ public class StandardWebhooks {
      * @param message The message to sign.
      * @param id The message identifier, the same across the retries of a delivery.
      * @throws IOException If the entity can't be read.
+     * @throws IllegalStateException If no key can sign, as public keys only verify.
      * @see #sign(Message, String, Instant)
      */
     public void sign(Message message, String id) throws IOException {
@@ -638,8 +640,8 @@ public class StandardWebhooks {
     }
 
     /**
-     * Turns a message into an endpoint verification request: sets a new {@value #HEADER_CHALLENGE}
-     * header, then signs it with the current time of the clock, as the extension advises, so that
+     * Turns a message into an endpoint verification request: signs it with the current time of the
+     * clock, as the extension advises, then sets a new {@value #HEADER_CHALLENGE} header, so that
      * it passes the verification the endpoint already has. The request should be a dedicated POST,
      * not a webhook delivery; the extension doesn't define its body, and the endpoint ignores it.
      * Send it without following redirects (see {@link #verifyChallengeResponse(String, Response)}).
@@ -648,12 +650,15 @@ public class StandardWebhooks {
      * @param id The message identifier, unique to this request.
      * @return The challenge, to give to {@link #verifyChallengeResponse(String, Response)}.
      * @throws IOException If the entity can't be read.
+     * @throws IllegalStateException If no key can sign, as public keys only verify.
      */
     public String signChallenge(Message message, String id) throws IOException {
         checkId(id);
+        // The signature doesn't cover the challenge: signing first leaves the headers untouched
+        // when no key can sign.
+        sign(message, id);
         String result = newChallenge();
         message.getHeaders().set(HEADER_CHALLENGE, result, true);
-        sign(message, id);
         return result;
     }
 
@@ -692,14 +697,19 @@ public class StandardWebhooks {
      *
      * @param challenge The challenge sent, returned by {@link #signChallenge(Message, String)}.
      * @param response The response received.
-     * @throws WebhookVerificationException If the status isn't a success, or the answer is missing
-     *     or matches no key.
+     * @throws WebhookVerificationException If the status isn't a success, the answer is missing,
+     *     sent in several headers, or matches no key.
      */
     public void verifyChallengeResponse(String challenge, Response response)
             throws WebhookVerificationException {
         if (!response.getStatus().isSuccess()) {
             throw new WebhookVerificationException(
                     "Endpoint verification answered with status " + response.getStatus().getCode());
+        }
+        if (response.getHeaders().subList(HEADER_CHALLENGE_RESPONSE, true).size() > 1) {
+            // A single signature is expected, never a list.
+            throw new WebhookVerificationException(
+                    "Several " + HEADER_CHALLENGE_RESPONSE + " headers");
         }
         verifyChallengeResponse(
                 challenge, response.getHeaders().getFirstValue(HEADER_CHALLENGE_RESPONSE, true));

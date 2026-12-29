@@ -171,4 +171,27 @@ class StandardWebhooksEndpointVerificationTestCase {
                 SYMMETRIC_RESPONSE,
                 response.getHeaders().getFirstValue("webhook-challenge-response", true));
     }
+
+    @Test
+    void verifyChallengeResponse_refusesSeveralHeaders() {
+        StandardWebhooks webhooks = new StandardWebhooks(SECRET);
+        Response response = new Response(new Request(Method.POST, "https://example.com/hook"));
+        response.setStatus(Status.SUCCESS_NO_CONTENT);
+        response.getHeaders().add("webhook-challenge-response", SYMMETRIC_RESPONSE);
+        response.getHeaders().add("Webhook-Challenge-Response", "v1,other");
+        WebhookVerificationException e =
+                assertThrows(
+                        WebhookVerificationException.class,
+                        () -> webhooks.verifyChallengeResponse(CHALLENGE, response));
+        assertEquals("Several webhook-challenge-response headers", e.getMessage());
+    }
+
+    @Test
+    void signChallenge_withPublicKeysOnly_leavesTheRequestUntouched() {
+        StandardWebhooks webhooks = StandardWebhooks.forEndpoint(ENDPOINT_ID, PUBLIC_KEY);
+        Request request = new Request(Method.POST, "https://example.com/hook");
+        assertThrows(IllegalStateException.class, () -> webhooks.signChallenge(request, "msg_1"));
+        assertNull(request.getHeaders().getFirstValue("webhook-challenge", true));
+        assertNull(request.getHeaders().getFirstValue("webhook-signature", true));
+    }
 }
