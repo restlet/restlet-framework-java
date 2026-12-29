@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.Arrays;
+import java.util.List;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLSocket;
@@ -53,5 +54,22 @@ class RestletSslContextFactoryClientTestCase {
 
             assertFalse(Arrays.asList(engine.getEnabledProtocols()).contains("TLSv1.3"));
         }
+    }
+
+    /** The lists follow the factory, as those of the server engines do. */
+    @Test
+    void engines_followALaterChangeOfTheFactory() throws Exception {
+        DefaultSslContextFactory factory = new DefaultSslContextFactory();
+        factory.setKeyStorePath("NONE");
+        factory.setKeyStorePassword("");
+        RestletSslContextFactoryClient jettyFactory = new RestletSslContextFactoryClient(factory);
+        List<String> before = Arrays.asList(jettyFactory.newSSLEngine().getEnabledProtocols());
+        String disabled = before.get(before.size() - 1);
+
+        factory.setDisabledProtocols(new String[] {disabled});
+
+        assertFalse(
+                Arrays.asList(jettyFactory.newSSLEngine().getEnabledProtocols())
+                        .contains(disabled));
     }
 }

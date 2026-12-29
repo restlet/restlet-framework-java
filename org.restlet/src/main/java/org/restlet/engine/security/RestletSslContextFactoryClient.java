@@ -26,12 +26,6 @@ import org.restlet.engine.ssl.DefaultSslContext;
  */
 public class RestletSslContextFactoryClient extends SslContextFactory.Client {
 
-    /** The client cipher suites and protocols of an SSL context. */
-    private record ClientLists(SSLContext context, SSLParameters parameters) {}
-
-    /** The client lists of the last SSL context, computed once per context. */
-    private volatile ClientLists clientLists;
-
     /**
      * Constructor.
      *
@@ -67,15 +61,9 @@ public class RestletSslContextFactoryClient extends SslContextFactory.Client {
         SSLContext context = getSslContext();
 
         if (context instanceof DefaultSslContext) {
-            ClientLists lists = this.clientLists;
-
-            if ((lists == null) || (lists.context() != context)) {
-                lists = new ClientLists(context, context.getDefaultSSLParameters());
-                this.clientLists = lists;
-            }
-
-            engine.setEnabledCipherSuites(lists.parameters().getCipherSuites());
-            engine.setEnabledProtocols(lists.parameters().getProtocols());
+            SSLParameters lists = context.getDefaultSSLParameters();
+            engine.setEnabledCipherSuites(lists.getCipherSuites());
+            engine.setEnabledProtocols(lists.getProtocols());
         }
 
         return engine;
