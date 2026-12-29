@@ -384,9 +384,10 @@ Changes log
           of its borrowed client, whose `requestTimeout` parameter also bounds the connection and
           the opening handshake: the connect timeout of `WebSocketClient` now bounds them
           together, where each could take that long. `ReconnectPolicy.isRetryable()` no longer
-          retries a refused address, so a `ReconnectingWebSocket` gives up at once. `IdentClient`
-          stays outside the filter on purpose: it only connects to the IDENT port of the peer of a
-          connection that a server accepted.
+          retries a refused address, so a `ReconnectingWebSocket`, and an event stream read with
+          `EventStreamReader` or `McpEventsClient`, gives up at once. `IdentClient` stays outside
+          the filter on purpose: it only connects to the IDENT port of the peer of a connection
+          that a server accepted.
         - The MCP client can resume a legacy server's session that an earlier client opened
           without sending `initialize` again, which strict legacy servers refuse:
           `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of

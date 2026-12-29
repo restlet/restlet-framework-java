@@ -234,8 +234,10 @@ public final class NettyWebSocketConnector implements AutoCloseable {
                     ChannelOption.CONNECT_TIMEOUT_MILLIS,
                     (int) Math.min(Integer.MAX_VALUE, connectTimeoutMs));
         }
-        // One deadline bounds the connection and the opening handshake together.
-        long deadline = (connectTimeoutMs > 0) ? System.nanoTime() + toNanos(connectTimeoutMs) : 0;
+        // One deadline bounds the connection and the opening handshake together. Never 0, which
+        // stands for no deadline.
+        long deadline =
+                (connectTimeoutMs > 0) ? (System.nanoTime() + toNanos(connectTimeoutMs)) | 1L : 0;
         ChannelFuture connect = bootstrap.connect(host, port);
         await(connect, "Unable to connect to " + uri, deadline);
         Channel channel = connect.channel();
