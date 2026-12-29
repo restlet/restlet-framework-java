@@ -98,7 +98,7 @@ public class WrapperSslContextSpi extends SSLContextSpi {
 	/**
 	 * Initializes the SSL engine with additional parameters from the SSL context
 	 * factory.
-	 * 
+	 *
 	 * <p>Without an enabled list, the cipher suites and protocols are selected among
 	 * those that the engine enables when it is created, which are those of the
 	 * server mode for a JDK engine. The engine keeps them if it is then switched to
