@@ -63,7 +63,7 @@
         <lib-osgi-version>4.3.1</lib-osgi-version>
         <lib-slf4j-version>2.0.18</lib-slf4j-version>
         <lib-spring-version>7.0.8</lib-spring-version>
-        <lib-swagger-core-version>2.2.55</lib-swagger-core-version>
+        <lib-swagger-core-version>3.0.0</lib-swagger-core-version>
         <lib-swagger-parser-version>2.1.48</lib-swagger-parser-version>
         <lib-thymeleaf-version>3.1.5.RELEASE</lib-thymeleaf-version>
         <lib-velocity-version>2.4.1</lib-velocity-version>
