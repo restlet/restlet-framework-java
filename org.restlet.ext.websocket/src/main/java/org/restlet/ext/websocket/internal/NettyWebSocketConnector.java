@@ -183,6 +183,15 @@ public final class NettyWebSocketConnector implements AutoCloseable {
     }
 
     /**
+     * Returns the Netty SSL context used for "wss" URIs.
+     *
+     * @return The Netty SSL context.
+     */
+    SslContext getSslContext() {
+        return sslContext;
+    }
+
+    /**
      * Opens a session, blocking until the handshake completes.
      *
      * @param uri The "ws" or "wss" URI.
