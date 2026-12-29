@@ -20,7 +20,6 @@ import io.modelcontextprotocol.spec.McpError;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.logging.Level;
@@ -350,14 +349,9 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                     capability) {
         McpException modern;
         if (error instanceof McpError legacy) {
-            // Never null: the SDK builds the exception from it.
+            // The legacy SDK requires the error, with its code and message, as the modern one does.
             var rpc = legacy.getJsonRpcError();
-            modern =
-                    new McpException(
-                            Objects.requireNonNullElse(
-                                    rpc.code(), McpSchema.ErrorCodes.INTERNAL_ERROR),
-                            rpc.message(),
-                            json(rpc.data()));
+            modern = new McpException(rpc.code(), rpc.message(), json(rpc.data()));
         } else if (error instanceof IllegalStateException && undeclared(capability)) {
             modern =
                     new McpException(

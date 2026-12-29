@@ -1250,10 +1250,31 @@ class McpDualEraClientTestCase {
         // A server without tools: the legacy client refuses without asking it.
         McpServerAdapter served = new McpServerAdapter();
         served.getPrompts().add(McpTestFeatures.prompt("greet", "greeting", "hello"));
-        McpClientAdapter toolless = explicit(serve(served, served::stop));
+        List<String> methods = new CopyOnWriteArrayList<>();
+        McpClientAdapter toolless =
+                explicit(
+                        serve(
+                                new Filter(null, served) {
+                                    @Override
+                                    protected int beforeHandle(Request request, Response response) {
+                                        methods.add(method(request));
+                                        return CONTINUE;
+                                    }
+                                },
+                                served::stop,
+                                served));
         toolless.start();
+        methods.clear();
         assertEquals(notFound("tools/list"), refusal(() -> toolless.listTools(null)));
-        assertEquals(notFound("tools/call"), refusal(() -> toolless.callTool("echo", Map.of())));
+        var refused =
+                assertThrows(
+                        io.modelcontextprotocol.modern.McpException.class,
+                        () -> toolless.callTool("echo", Map.of()));
+        assertEquals(notFound("tools/call"), refused.error());
+        assertTrue(
+                refused.getCause() instanceof IllegalStateException,
+                String.valueOf(refused.getCause()));
+        assertEquals(List.of(), methods);
     }
 
     /** The error a {@code 2026-07-28} server answers a method it doesn't support with. */
