@@ -24,29 +24,33 @@ import org.restlet.data.ClientInfo;
  */
 public abstract class SecretVerifier implements Verifier {
 	/**
-	 * Compares that two secrets are equal and not null.
-	 * 
+	 * Compares that two secrets are equal and not null. The time taken depends only on the length of
+	 * the first secret, so that it tells nothing about the second one: pass the received secret
+	 * first and the expected one second.
+	 *
 	 * @param secret1 The input secret.
 	 * @param secret2 The output secret.
 	 * @return True if both are equal.
 	 */
 	public static boolean compare(char[] secret1, char[] secret2) {
-		boolean result = false;
-
-		if ((secret1 != null) && (secret2 != null)) {
-			// None is null
-			if (secret1.length == secret2.length) {
-				boolean equals = true;
-
-				for (int i = 0; (i < secret1.length) && equals; i++) {
-					equals = (secret1[i] == secret2[i]);
-				}
-
-				result = equals;
-			}
+		if ((secret1 == null) || (secret2 == null)) {
+			return false;
 		}
 
-		return result;
+		if (secret2.length == 0) {
+			return secret1.length == 0;
+		}
+
+		// Same approach as MessageDigest.isEqual(byte[], byte[]), without copying the secrets
+		int difference = secret1.length ^ secret2.length;
+
+		for (int i = 0; i < secret1.length; i++) {
+			// Equals i inside the second secret, and 0 past its end
+			int index = ((i - secret2.length) >>> 31) * i;
+			difference |= secret1[i] ^ secret2[index];
+		}
+
+		return difference == 0;
 	}
 
 	/**

@@ -153,7 +153,7 @@ public class HttpDigestVerifier extends
                             String a2 = DigestUtils.toMd5(request.getMethod().toString() + ":" + requestUri);
                             expectedResponse.append(':').append(a2);
 
-                            if (!DigestUtils.toMd5(expectedResponse.toString()).equals(cresponse)) {
+                            if (!compare(cresponse.toCharArray(), DigestUtils.toMd5(expectedResponse.toString()).toCharArray())) {
                                 result = RESULT_INVALID;
                             }
                         } else {
