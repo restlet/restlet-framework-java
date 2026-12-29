@@ -12,12 +12,15 @@ package org.restlet.ext.jetty.internal;
 import java.io.IOException;
 import java.net.InetAddress;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSocket;
 
 import org.eclipse.jetty.util.ssl.SslContextFactory;
+import org.restlet.engine.ssl.DefaultSslContext;
 
 /**
  * Jetty SSL context factory based on a Restlet SSL context one.
@@ -41,12 +44,36 @@ public class RestletSslContextFactoryClient extends SslContextFactory.Client {
 
     @Override
     public SSLEngine newSSLEngine() {
-        return getSslContext().createSSLEngine();
+        return initClientEngine(getSslContext().createSSLEngine());
     }
 
     @Override
     public SSLEngine newSSLEngine(String host, int port) {
-        return getSslContext().createSSLEngine(host, port);
+        return initClientEngine(getSslContext().createSSLEngine(host, port));
+    }
+
+    /**
+     * Enables the client cipher suites and protocols of a Restlet SSL context
+     * on one of its engines. A JDK engine starts in server mode and keeps the
+     * lists that a Restlet context sets on it when Jetty switches it to client
+     * mode, so they are replaced with the default parameters of the context,
+     * given by a client socket (#1948). The engines of another context are left
+     * as they are.
+     * 
+     * @param engine
+     *            The engine to initialize.
+     * @return The engine.
+     */
+    private SSLEngine initClientEngine(SSLEngine engine) {
+        SSLContext context = getSslContext();
+
+        if (context instanceof DefaultSslContext) {
+            SSLParameters lists = context.getDefaultSSLParameters();
+            engine.setEnabledCipherSuites(lists.getCipherSuites());
+            engine.setEnabledProtocols(lists.getProtocols());
+        }
+
+        return engine;
     }
 
     @Override

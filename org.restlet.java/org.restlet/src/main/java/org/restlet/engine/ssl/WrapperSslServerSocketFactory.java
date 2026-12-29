@@ -108,16 +108,21 @@ public class WrapperSslServerSocketFactory extends SSLServerSocketFactory {
 			sslServerSocket.setWantClientAuth(true);
 		}
 
-		if ((getContextFactory().getEnabledCipherSuites() != null)
-				|| (getContextFactory().getDisabledCipherSuites() != null)) {
-			sslServerSocket.setEnabledCipherSuites(
-					getContextFactory().getSelectedCipherSuites(sslServerSocket.getSupportedCipherSuites()));
+		DefaultSslContextFactory factory = getContextFactory();
+		String[] enabledCipherSuites = factory.getEnabledCipherSuites();
+
+		if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
+			String[] candidateSuites = SslSelection.candidates(enabledCipherSuites,
+					sslServerSocket::getSupportedCipherSuites, sslServerSocket::getEnabledCipherSuites);
+			sslServerSocket.setEnabledCipherSuites(factory.getSelectedCipherSuites(candidateSuites));
 		}
 
-		if ((getContextFactory().getEnabledProtocols() != null)
-				|| (getContextFactory().getDisabledProtocols() != null)) {
-			sslServerSocket.setEnabledProtocols(
-					getContextFactory().getSelectedSslProtocols(sslServerSocket.getSupportedProtocols()));
+		String[] enabledProtocols = factory.getEnabledProtocols();
+
+		if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
+			String[] candidateProtocols = SslSelection.candidates(enabledProtocols,
+					sslServerSocket::getSupportedProtocols, sslServerSocket::getEnabledProtocols);
+			sslServerSocket.setEnabledProtocols(factory.getSelectedSslProtocols(candidateProtocols));
 		}
 
 		return sslServerSocket;
