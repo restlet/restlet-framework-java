@@ -288,14 +288,20 @@ public class JettyServerCallTestCase {
                 HttpClientHelper.class.getCanonicalName());
         client.start();
 
+        Response response = null;
+
         try {
-            Response response = client.handle(new Request(Method.GET,
+            response = client.handle(new Request(Method.GET,
                     "http://[::1]:" + this.server.getActualPort() + "/"));
 
             assertEquals(200, response.getStatus().getCode());
             assertEquals("::1", response.getServerInfo().getAddress());
-            response.release();
+            assertTrue(this.sent.await(10, TimeUnit.SECONDS),
+                    "The response was not sent");
         } finally {
+            if (response != null) {
+                response.release();
+            }
             client.stop();
         }
     }
