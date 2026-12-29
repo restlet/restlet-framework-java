@@ -364,6 +364,14 @@ Changes log
           response sending bytes slowly: the call fails with a 1001 (communication error) status
           holding a `SocketTimeoutException`, or, after the response head, reading the rest of the
           entity fails and the connection is closed.
+        - With an address filter, the Netty client now opens its CONNECT, CONNECT-UDP and SOCKS5
+          tunnels to the IP address of the origin server that it checked, instead of its host
+          name, so that the proxy can't resolve the name to another address (DNS rebinding), while
+          the TLS server name, the certificate check and the `Host` header keep the host name
+          (#1887). The new `proxiedTargetPinning` parameter set to `all` also sends that address
+          in the absolute URI of the requests to a forward proxy, which a proxy then uses for the
+          `Host` header it forwards, and set to `none` leaves the host name to the proxy, such as
+          one allowing destinations by name; it is `tunnels` by default.
         - The MCP client can resume a legacy server's session that an earlier client opened
           without sending `initialize` again, which strict legacy servers refuse:
           `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of
