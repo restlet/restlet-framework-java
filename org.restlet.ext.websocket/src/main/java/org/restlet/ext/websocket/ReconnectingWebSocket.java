@@ -30,7 +30,9 @@ import org.restlet.util.ReconnectPolicy;
  * WebSocketSession#GOING_AWAY} is opened again as well, unless the policy's predicate refuses a
  * null failure; one this side closes, with {@link #close()}, is not. A handshake the server refuses
  * fails with an {@link org.restlet.util.UnexpectedResponseException} among its causes, carrying the
- * status, which the default policy doesn't retry for a client error such as 401, 403 or 404.
+ * status, which the default policy doesn't retry for a client error such as 401, 403 or 404. Nor
+ * does it retry an {@link org.restlet.engine.connector.AddressRefusedException}, when the address
+ * filter of the client refuses the address of the server.
  */
 public final class ReconnectingWebSocket implements AutoCloseable {
 

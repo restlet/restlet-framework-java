@@ -107,46 +107,6 @@ public final class NettyWebSocketConnector implements AutoCloseable {
     private final Predicate<InetSocketAddress> addressFilter;
 
     /**
-     * Constructor, without address filter.
-     *
-     * @param sharedGroup The event loop group to share, which this connector never shuts down, or
-     *     null to create one.
-     * @param sslContext The JDK SSL context used for "wss" URIs, or null to use the default one.
-     * @param connectTimeoutMs The connect and handshake timeout in milliseconds, 0 for none.
-     * @param idleTimeoutMs The idle time after which the connection is pinged, then closed, 0 for
-     *     none.
-     * @param maxMessageSize The maximum size in bytes of a received message.
-     * @param maxFrameSize The maximum size in bytes of a received frame.
-     * @param compression Whether "permessage-deflate" compression is offered to the server.
-     * @param hostnameVerification Whether the server host name is verified for "wss" URIs.
-     * @param logger The logger.
-     * @throws IOException If the SSL context cannot be created.
-     */
-    public NettyWebSocketConnector(
-            EventLoopGroup sharedGroup,
-            SSLContext sslContext,
-            long connectTimeoutMs,
-            long idleTimeoutMs,
-            int maxMessageSize,
-            int maxFrameSize,
-            boolean compression,
-            boolean hostnameVerification,
-            Logger logger)
-            throws IOException {
-        this(
-                sharedGroup,
-                sslContext,
-                connectTimeoutMs,
-                idleTimeoutMs,
-                maxMessageSize,
-                maxFrameSize,
-                compression,
-                hostnameVerification,
-                null,
-                logger);
-    }
-
-    /**
      * Constructor.
      *
      * @param sharedGroup The event loop group to share, which this connector never shuts down, or
@@ -274,11 +234,13 @@ public final class NettyWebSocketConnector implements AutoCloseable {
                     ChannelOption.CONNECT_TIMEOUT_MILLIS,
                     (int) Math.min(Integer.MAX_VALUE, connectTimeoutMs));
         }
+        // One deadline bounds the connection and the opening handshake together.
+        long deadline = (connectTimeoutMs > 0) ? System.nanoTime() + toNanos(connectTimeoutMs) : 0;
         ChannelFuture connect = bootstrap.connect(host, port);
-        await(connect, "Unable to connect to " + uri);
+        await(connect, "Unable to connect to " + uri, deadline);
         Channel channel = connect.channel();
         try {
-            await(ready, "WebSocket handshake with " + uri);
+            await(ready, "WebSocket handshake with " + uri, deadline);
             NettyWebSocketSession session = ready.getNow();
             session.start();
             return session;
@@ -288,11 +250,24 @@ public final class NettyWebSocketConnector implements AutoCloseable {
         }
     }
 
-    private void await(Future<?> future, String message) throws IOException {
+    private static long toNanos(long millis) {
+        return TimeUnit.MILLISECONDS.toNanos(millis);
+    }
+
+    /**
+     * Waits for a future to complete.
+     *
+     * @param future The future.
+     * @param message The beginning of the failure message.
+     * @param deadline The {@link System#nanoTime()} deadline, or 0 for none.
+     * @throws IOException If the future failed, or didn't complete by the deadline.
+     */
+    private void await(Future<?> future, String message, long deadline) throws IOException {
         try {
             boolean done =
-                    (connectTimeoutMs > 0)
-                            ? future.await(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                    (deadline != 0)
+                            ? future.await(
+                                    Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
                             : future.await().isDone();
             if (!done) {
                 future.cancel(false);

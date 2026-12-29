@@ -99,7 +99,8 @@ public final class WebSocketClient implements AutoCloseable {
     }
 
     /**
-     * Sets the connect and handshake timeout. Defaults to 15 seconds; zero for none.
+     * Sets the connect and handshake timeout, which bounds the connection and the opening handshake
+     * together. Defaults to 15 seconds; zero for none.
      *
      * @param connectTimeout The timeout.
      */

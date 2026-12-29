@@ -134,6 +134,7 @@ class WebSocketSharedEventLoopTestCase {
                         65536,
                         false,
                         true,
+                        null,
                         Logger.getLogger(WebSocketSharedEventLoopTestCase.class.getName()));
         connector.close();
 

@@ -382,10 +382,11 @@ Changes log
           address checked. A refused address fails `connect()` with an `AddressRefusedException`,
           without connecting. The WebSocket transport of `GraphqlClientAdapter` applies the filter
           of its borrowed client, whose `requestTimeout` parameter also bounds the connection and
-          the opening handshake. `ReconnectPolicy.isRetryable()` no longer retries a refused
-          address, so a `ReconnectingWebSocket` gives up at once. `IdentClient` stays outside the
-          filter on purpose: it only connects to the IDENT port of the peer of a connection that a
-          server accepted.
+          the opening handshake: the connect timeout of `WebSocketClient` now bounds them
+          together, where each could take that long. `ReconnectPolicy.isRetryable()` no longer
+          retries a refused address, so a `ReconnectingWebSocket` gives up at once. `IdentClient`
+          stays outside the filter on purpose: it only connects to the IDENT port of the peer of a
+          connection that a server accepted.
         - The MCP client can resume a legacy server's session that an earlier client opened
           without sending `initialize` again, which strict legacy servers refuse:
           `McpClientAdapter.setLegacyResumedHandshake` takes, with the session id of
