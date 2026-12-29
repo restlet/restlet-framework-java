@@ -632,6 +632,7 @@ public class StandardWebhooks {
      * header, then signs it with the current time of the clock, as the extension advises, so that
      * it passes the verification the endpoint already has. The request should be a dedicated POST,
      * not a webhook delivery; the extension doesn't define its body, and the endpoint ignores it.
+     * Send it without following redirects (see {@link #verifyChallengeResponse(String, Response)}).
      *
      * @param message The request to send.
      * @param id The message identifier, unique to this request.
@@ -676,7 +677,8 @@ public class StandardWebhooks {
     /**
      * Verifies the response of an endpoint to a verification request: a success status and a
      * {@value #HEADER_CHALLENGE_RESPONSE} header matching any of the keys. Redirects must not be
-     * followed to get it, as the answer has to come from the registered URL itself.
+     * followed to get it, as the answer has to come from the registered URL itself: a {@code
+     * ClientResource} follows them by default, unless {@code setFollowingRedirects(false)}.
      *
      * @param challenge The challenge sent, returned by {@link #signChallenge(Message, String)}.
      * @param response The response received.
@@ -906,7 +908,17 @@ public class StandardWebhooks {
                 byte[] raw =
                         Arrays.copyOfRange(
                                 encoded, encoded.length - ED25519_KEY_BYTES, encoded.length);
-                return new AsymmetricKey(privateKey, pair.getPublic(), raw);
+                AsymmetricKey result = new AsymmetricKey(privateKey, pair.getPublic(), raw);
+                // Only a generator taking the seed from the random source derives the right
+                // public key: check it, rather than verify and answer challenges with another.
+                byte[] probe = sha256(seed);
+                if (!result.verify(probe, result.sign(probe))) {
+                    throw new IllegalStateException(
+                            "The Ed25519 provider "
+                                    + generator.getProvider().getName()
+                                    + " can't derive the public key of a webhook private key");
+                }
+                return result;
             } catch (GeneralSecurityException e) {
                 throw new IllegalArgumentException("The webhook private key is not valid", e);
             }
