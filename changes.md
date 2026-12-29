@@ -351,9 +351,10 @@ Changes log
           public key), which sign, and `whpk_` public keys, which only verify. A
           `webhook-signature` header can mix `v1` and `v2a` signatures, and a webhook passes if
           any of them verifies with any key. The deprecated `v1a` signatures are ignored. The
-          endpoint verification extension is supported too: `signChallenge()` sends a
-          `webhook-challenge`, `answerChallenge()` answers it with the
-          `webhook-challenge-response` header, and `verifyChallengeResponse()` checks the answer.
+          endpoint verification extension is supported too: `signChallenge()` sets a new
+          `webhook-challenge` header on a request and signs it, `answerChallenge()` answers it
+          with the `webhook-challenge-response` header, computed with the first key, and
+          `verifyChallengeResponse()` checks the answer against every key.
           `StandardWebhooksFilter` answers challenges itself, unless `setAnswerChallenges(false)`.
         - The Netty client can refuse to connect to some addresses, so that an application calling
           URLs supplied by others, such as webhook callbacks, can't be made to reach internal

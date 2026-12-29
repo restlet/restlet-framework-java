@@ -75,7 +75,8 @@ import org.restlet.representation.Representation;
  *
  * <p>Several keys can be given, of either kind, for a rotation: the signer signs with each of those
  * that can sign, and the verifier accepts a webhook if any of its signatures verifies with any of
- * them. Signatures of other versions, such as the deprecated {@code v1a}, are ignored. Symmetric
+ * them. List the newest key first: it is the one that answers endpoint verification challenges.
+ * Signatures of other versions, such as the deprecated {@code v1a}, are ignored. Symmetric
  * signatures are compared in constant time, and a timestamp further than the tolerance (5 minutes
  * by default) from the current time, in either direction, is refused against replays. Deduplicating
  * messages by their identifier is left to the application.
@@ -184,10 +185,13 @@ public class StandardWebhooks {
      * @param endpointId The identifier of the endpoint, chosen by the producer and shared with the
      *     consumer, covered by the asymmetric signatures. It can't be empty or contain a dot.
      * @param keys The serialized keys, at least one, prefixed with {@value #SECRET_PREFIX} (or
-     *     without prefix), {@value #SECRET_KEY_PREFIX} or {@value #PUBLIC_KEY_PREFIX}.
+     *     without prefix), {@value #SECRET_KEY_PREFIX} or {@value #PUBLIC_KEY_PREFIX}, the newest
+     *     first, as it answers endpoint verification challenges.
      * @return The instance.
      * @throws IllegalArgumentException If the endpoint identifier isn't valid, no key is given, or
      *     one isn't valid.
+     * @throws IllegalStateException If the Ed25519 provider can't derive the public key of a
+     *     {@value #SECRET_KEY_PREFIX} key.
      */
     public static StandardWebhooks forEndpoint(String endpointId, String... keys) {
         return forEndpoint(endpointId, List.of(Objects.requireNonNull(keys, "keys")));
@@ -199,10 +203,13 @@ public class StandardWebhooks {
      * @param endpointId The identifier of the endpoint, chosen by the producer and shared with the
      *     consumer, covered by the asymmetric signatures. It can't be empty or contain a dot.
      * @param keys The serialized keys, at least one, prefixed with {@value #SECRET_PREFIX} (or
-     *     without prefix), {@value #SECRET_KEY_PREFIX} or {@value #PUBLIC_KEY_PREFIX}.
+     *     without prefix), {@value #SECRET_KEY_PREFIX} or {@value #PUBLIC_KEY_PREFIX}, the newest
+     *     first, as it answers endpoint verification challenges.
      * @return The instance.
      * @throws IllegalArgumentException If the endpoint identifier isn't valid, no key is given, or
      *     one isn't valid.
+     * @throws IllegalStateException If the Ed25519 provider can't derive the public key of a
+     *     {@value #SECRET_KEY_PREFIX} key.
      */
     public static StandardWebhooks forEndpoint(String endpointId, List<String> keys) {
         if ((endpointId == null) || endpointId.isEmpty() || (endpointId.indexOf('.') >= 0)) {
@@ -372,7 +379,8 @@ public class StandardWebhooks {
      * to {@link #forEndpoint(String, String...)}.
      *
      * @param secrets The serialized secrets, at least one: base64, optionally prefixed with {@value
-     *     #SECRET_PREFIX}. The signer signs with each of them, the verifier accepts any of them.
+     *     #SECRET_PREFIX}. The signer signs with each of them, the verifier accepts any of them,
+     *     and the first one answers endpoint verification challenges.
      * @throws IllegalArgumentException If no secret is given, or one isn't valid.
      */
     public StandardWebhooks(String... secrets) {
@@ -384,7 +392,8 @@ public class StandardWebhooks {
      * to {@link #forEndpoint(String, List)}.
      *
      * @param secrets The serialized secrets, at least one: base64, optionally prefixed with {@value
-     *     #SECRET_PREFIX}. The signer signs with each of them, the verifier accepts any of them.
+     *     #SECRET_PREFIX}. The signer signs with each of them, the verifier accepts any of them,
+     *     and the first one answers endpoint verification challenges.
      * @throws IllegalArgumentException If no secret is given, or one isn't valid.
      */
     public StandardWebhooks(List<String> secrets) {
