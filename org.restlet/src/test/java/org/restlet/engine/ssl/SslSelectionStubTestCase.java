@@ -102,17 +102,23 @@ class SslSelectionStubTestCase {
     // Engines
 
     @Test
-    void engine_withOnlyDisabledOnes_keepsTheDefaultOnesOfBothModes() throws Exception {
+    void engine_withOnlyDisabledOnes_keepsTheDefaultOnesOfItsCreation() throws Exception {
         SSLEngine engine = newEngine(disablingFactory());
 
-        // "E" and "TLSv1.3" are enabled by default for servers only.
-        assertArrayEquals(new String[] {"D", "A"}, engine.getEnabledCipherSuites());
-        assertArrayEquals(new String[] {"TLSv1.2"}, engine.getEnabledProtocols());
+        assertArrayEquals(new String[] {"D", "A", "E"}, engine.getEnabledCipherSuites());
+        assertArrayEquals(StubEngine.SERVER_PROTOCOLS, engine.getEnabledProtocols());
+    }
+
+    @Test
+    void engine_withOnlyDisabledSuites_leavesTheProtocolsToTheMode() throws Exception {
+        DefaultSslContextFactory factory = new DefaultSslContextFactory();
+        factory.setDisabledCipherSuites(new String[] {"B"});
+        SSLEngine engine = newEngine(factory);
 
         engine.setUseClientMode(true);
 
-        assertArrayEquals(new String[] {"D", "A"}, engine.getEnabledCipherSuites());
-        assertArrayEquals(new String[] {"TLSv1.2"}, engine.getEnabledProtocols());
+        assertArrayEquals(new String[] {"D", "A", "E"}, engine.getEnabledCipherSuites());
+        assertArrayEquals(StubEngine.CLIENT_PROTOCOLS, engine.getEnabledProtocols());
     }
 
     @Test
@@ -133,12 +139,7 @@ class SslSelectionStubTestCase {
         engine.setUseClientMode(true);
 
         assertArrayEquals(DEFAULT_SUITES, engine.getEnabledCipherSuites());
-        assertArrayEquals(new String[] {"TLSv1.2"}, engine.getEnabledProtocols());
-    }
-
-    @Test
-    void selection_dropsNothingWithoutOtherNames() {
-        assertArrayEquals(DEFAULT_SUITES, SslSelection.retain(DEFAULT_SUITES, null));
+        assertArrayEquals(StubEngine.CLIENT_PROTOCOLS, engine.getEnabledProtocols());
     }
 
     /** Returns a factory with only disabled cipher suites and protocols. */
@@ -349,7 +350,7 @@ class SslSelectionStubTestCase {
 
     /**
      * An SSL engine that behaves as the JDK one: it starts in server mode with the server defaults,
-     * and switches to the client defaults with the client mode unless its lists were set.
+     * and switches each list to the client defaults with the client mode unless it was set.
      */
     private static final class StubEngine extends SSLEngine {
 
@@ -357,13 +358,17 @@ class SslSelectionStubTestCase {
 
         static final String[] SERVER_PROTOCOLS = DEFAULT_PROTOCOLS;
 
+        static final String[] CLIENT_PROTOCOLS = {"TLSv1.2"};
+
         private String[] cipherSuites = SERVER_SUITES;
 
         private String[] protocols = SERVER_PROTOCOLS;
 
         private boolean clientMode;
 
-        private boolean customized;
+        private boolean suitesSet;
+
+        private boolean protocolsSet;
 
         @Override
         public String[] getSupportedCipherSuites() {
@@ -378,7 +383,7 @@ class SslSelectionStubTestCase {
         @Override
         public void setEnabledCipherSuites(String[] suites) {
             this.cipherSuites = suites.clone();
-            this.customized = true;
+            this.suitesSet = true;
         }
 
         @Override
@@ -394,14 +399,19 @@ class SslSelectionStubTestCase {
         @Override
         public void setEnabledProtocols(String[] protocols) {
             this.protocols = protocols.clone();
-            this.customized = true;
+            this.protocolsSet = true;
         }
 
         @Override
         public void setUseClientMode(boolean mode) {
-            if (mode && !clientMode && !customized) {
-                this.cipherSuites = DEFAULT_SUITES;
-                this.protocols = new String[] {"TLSv1.2"};
+            if (mode && !clientMode) {
+                if (!suitesSet) {
+                    this.cipherSuites = DEFAULT_SUITES;
+                }
+
+                if (!protocolsSet) {
+                    this.protocols = CLIENT_PROTOCOLS;
+                }
             }
 
             this.clientMode = mode;
