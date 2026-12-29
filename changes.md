@@ -80,8 +80,26 @@ Changes log
           given by the `enabledCipherSuites` and `enabledProtocols` parameters or the setters, minus
           the unsupported and disabled ones and the repeated ones: they were passed to the SSL
           sockets and engines in a random order, so a server preferring its own order did not
-          prefer the first suites of the list. Without an enabled list, the order of the supported
+          prefer the first suites of the list. Without an enabled list, the default order of the
           suites and protocols is kept (#1910).
+        - `DefaultSslContextFactory` with only disabled cipher suites or protocols, given by the
+          `disabledCipherSuites` and `disabledProtocols` parameters or the setters, enabled all the
+          other supported ones on the SSL sockets and engines, including those that the JVM leaves
+          disabled by default: disabling a single suite to harden a server made every other
+          supported suite and protocol, such as TLSv1.1, TLSv1 or SSLv3, negotiable, unless
+          `jdk.tls.disabledAlgorithms` excluded it. Without an enabled list, the disabled ones are
+          now removed from the suites and protocols enabled by default, in their order: for an SSL
+          engine, those that it enables when it is created, which are those of the server mode for a
+          JDK engine. The Netty client, which switches such engines to client mode, now takes its
+          lists from the default parameters of the context, which come from a client socket. A
+          subclass overriding `getSelectedCipherSuites` or `getSelectedSslProtocols` receives those
+          default ones in that case. With an enabled list, the selection is unchanged (#1948).
+        - The WebSocket client ignored the cipher suites and protocols of a Restlet SSL context,
+          enabled or disabled, and used those of Netty: a disabled TLSv1.2 stayed enabled. With a
+          Restlet context, it now uses the default parameters of the context, which come from a
+          client socket: the JVM client defaults, minus the disabled ones, when the context has no
+          enabled list. The JVM enables more cipher suites by default than Netty, so such a client
+          now offers more of them, even without any list (#1948).
         - `Request.getOriginalRef()` no longer fails with a `NumberFormatException` on an
           `X-Forwarded-Port` header that holds a list, such as `443,80` sent by chained proxies, or
           a value that is not a port number. The first entry of the list is used, as for

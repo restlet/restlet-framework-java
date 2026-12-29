@@ -41,15 +41,17 @@ import org.restlet.util.Series;
  * <td>String</td>
  * <td>null</td>
  * <td>Whitespace-separated list of disabled cipher suites and/or can be
- * specified multiple times. It affects the cipher suites manually enabled or
- * the default ones.</td>
+ * specified multiple times. It affects the cipher suites manually enabled or,
+ * without them, the ones that the SSL sockets and engines enable by default.</td>
  * </tr>
  * <tr>
  * <td>disabledProtocols</td>
  * <td>String (see Java Secure Socket Extension (JSSE) reference guide)</td>
  * <td>null</td>
  * <td>Whitespace-separated list of disabled SSL/TLS protocol names and/or can
- * be specified multiple times. Used when creating SSL sockets and engines.</td>
+ * be specified multiple times. Used when creating SSL sockets and engines. It
+ * affects the protocols manually enabled or, without them, the ones that the
+ * SSL sockets and engines enable by default.</td>
  * </tr>
  * <tr>
  * <td>enabledCipherSuites</td>
@@ -484,54 +486,64 @@ public class DefaultSslContextFactory extends SslContextFactory {
     }
 
     /**
-     * Returns the selected cipher suites. Each supported suite is kept unless it is disabled or,
-     * when enabled suites are set, absent from them. The order is that of the enabled suites when
-     * they are set, otherwise that of the supported suites: a server honoring its own preference
-     * picks the first one that the client supports. A suite listed several times is kept once.
+     * Returns the selected cipher suites. Each given suite is kept unless it is disabled or, when
+     * enabled suites are set, absent from them. The order is that of the enabled suites when they
+     * are set, otherwise that of the given suites: a server honoring its own preference picks the
+     * first one that the client supports. A suite listed several times is kept once.
      *
-     * @param supportedCipherSuites The initial cipher suites to restrict.
+     * <p>The SSL sockets and engines created with this factory give their supported suites when
+     * enabled suites are set, otherwise the suites that they enable by default, so that disabling
+     * suites never enables one that the JVM leaves disabled (for an engine, in the mode in which it
+     * is created).
+     *
+     * @param cipherSuites The cipher suites to select from.
      * @return The selected cipher suites.
      */
-    public String[] getSelectedCipherSuites(String[] supportedCipherSuites) {
-        return select(supportedCipherSuites, getEnabledCipherSuites(), getDisabledCipherSuites());
+    public String[] getSelectedCipherSuites(String[] cipherSuites) {
+        return select(cipherSuites, getEnabledCipherSuites(), getDisabledCipherSuites());
     }
 
     /**
-     * Returns the selected SSL protocols. Each supported protocol is kept unless it is disabled or,
+     * Returns the selected SSL protocols. Each given protocol is kept unless it is disabled or,
      * when enabled protocols are set, absent from them. The order is that of the enabled protocols
-     * when they are set, otherwise that of the supported protocols. A protocol listed several times
-     * is kept once.
+     * when they are set, otherwise that of the given protocols. A protocol listed several times is
+     * kept once.
      *
-     * @param supportedProtocols The initial SSL protocols to restrict.
+     * <p>The SSL sockets and engines created with this factory give their supported protocols when
+     * enabled protocols are set, otherwise the protocols that they enable by default, so that
+     * disabling protocols never enables one that the JVM leaves disabled (for an engine, in the
+     * mode in which it is created).
+     *
+     * @param protocols The SSL protocols to select from.
      * @return The selected SSL protocols.
      */
-    public String[] getSelectedSslProtocols(String[] supportedProtocols) {
-        return select(supportedProtocols, getEnabledProtocols(), getDisabledProtocols());
+    public String[] getSelectedSslProtocols(String[] protocols) {
+        return select(protocols, getEnabledProtocols(), getDisabledProtocols());
     }
 
     /**
-     * Selects among supported names, in the order of the enabled ones if any.
+     * Selects among the given names, in the order of the enabled ones if any.
      *
-     * @param supported The supported names.
-     * @param enabled The enabled names, in preference order, or null to keep all supported names in
+     * @param names The names to select from.
+     * @param enabled The enabled names, in preference order, or null to keep all the given names in
      *     their order.
      * @param disabled The disabled names, or null.
      * @return The selected names, without duplicates.
      */
-    private static String[] select(String[] supported, String[] enabled, String[] disabled) {
-        if (supported == null) {
+    private static String[] select(String[] names, String[] enabled, String[] disabled) {
+        if (names == null) {
             return new String[0];
         }
 
-        Set<String> supportedSet = new HashSet<>(Arrays.asList(supported));
+        Set<String> givenSet = new HashSet<>(Arrays.asList(names));
         Set<String> disabledSet =
                 (disabled == null)
                         ? Collections.<String>emptySet()
                         : new HashSet<>(Arrays.asList(disabled));
         Set<String> result = new LinkedHashSet<>();
 
-        for (String name : (enabled == null) ? supported : enabled) {
-            if (supportedSet.contains(name) && !disabledSet.contains(name)) {
+        for (String name : (enabled == null) ? names : enabled) {
+            if (givenSet.contains(name) && !disabledSet.contains(name)) {
                 result.add(name);
             }
         }

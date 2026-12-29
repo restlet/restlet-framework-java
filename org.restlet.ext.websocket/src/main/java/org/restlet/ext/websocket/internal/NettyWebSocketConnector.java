@@ -52,6 +52,7 @@ import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -64,6 +65,7 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import org.restlet.engine.connector.AddressRefusedException;
 import org.restlet.engine.netty.FilteringResolverGroup;
+import org.restlet.engine.ssl.DefaultSslContext;
 import org.restlet.ext.websocket.WebSocketSession;
 import org.restlet.util.UnexpectedResponseException;
 
@@ -107,6 +109,19 @@ public final class NettyWebSocketConnector implements AutoCloseable {
     private final Predicate<InetSocketAddress> addressFilter;
 
     /**
+     * Returns the cipher suites and protocols to enable on the client engines of a Restlet SSL
+     * context, from its default parameters given by a client socket. A JDK engine starts in server
+     * mode and keeps the lists that a Restlet context sets on it when it switches to client mode
+     * (#1948). Another context is left to Netty's own defaults.
+     *
+     * @param context The JDK SSL context.
+     * @return The client cipher suites and protocols of a Restlet context, or null.
+     */
+    static SSLParameters clientLists(SSLContext context) {
+        return (context instanceof DefaultSslContext) ? context.getDefaultSSLParameters() : null;
+    }
+
+    /**
      * Constructor.
      *
      * @param sharedGroup The event loop group to share, which this connector never shuts down, or
@@ -139,15 +154,16 @@ public final class NettyWebSocketConnector implements AutoCloseable {
         this.addressFilter = addressFilter;
         try {
             SSLContext jdkContext = (sslContext != null) ? sslContext : SSLContext.getDefault();
+            SSLParameters lists = clientLists(jdkContext);
             this.sslContext =
                     new JdkSslContext(
                             jdkContext,
                             true,
-                            null,
+                            (lists == null) ? null : Arrays.asList(lists.getCipherSuites()),
                             IdentityCipherSuiteFilter.INSTANCE,
                             ApplicationProtocolConfig.DISABLED,
                             ClientAuth.NONE,
-                            null,
+                            (lists == null) ? null : lists.getProtocols(),
                             false);
         } catch (Exception e) {
             throw new IOException("Unable to create the WebSocket SSL context", e);
@@ -164,6 +180,15 @@ public final class NettyWebSocketConnector implements AutoCloseable {
                 ownedGroup
                         ? new MultiThreadIoEventLoopGroup(0, NioIoHandler.newFactory())
                         : sharedGroup;
+    }
+
+    /**
+     * Returns the Netty SSL context used for "wss" URIs.
+     *
+     * @return The Netty SSL context.
+     */
+    SslContext getSslContext() {
+        return sslContext;
     }
 
     /**

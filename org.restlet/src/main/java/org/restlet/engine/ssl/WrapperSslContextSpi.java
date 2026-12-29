@@ -108,6 +108,12 @@ public class WrapperSslContextSpi extends SSLContextSpi {
     /**
      * Initializes the SSL engine with additional parameters from the SSL context factory.
      *
+     * <p>Without an enabled list, the cipher suites and protocols are selected among those that the
+     * engine enables when it is created, which are those of the server mode for a JDK engine. The
+     * engine keeps them if it is then switched to client mode: a client should rather take its
+     * lists from {@link SSLContext#getDefaultSSLParameters()}, which come from a client socket of
+     * this context (#1948).
+     *
      * @param sslEngine The SSL engine to initialize.
      */
     protected void initEngine(SSLEngine sslEngine) {
@@ -117,17 +123,27 @@ public class WrapperSslContextSpi extends SSLContextSpi {
             sslEngine.setWantClientAuth(true);
         }
 
-        if ((getContextFactory().getEnabledCipherSuites() != null)
-                || (getContextFactory().getDisabledCipherSuites() != null)) {
+        DefaultSslContextFactory factory = getContextFactory();
+        String[] enabledCipherSuites = factory.getEnabledCipherSuites();
+
+        if ((enabledCipherSuites != null) || (factory.getDisabledCipherSuites() != null)) {
             sslEngine.setEnabledCipherSuites(
-                    getContextFactory()
-                            .getSelectedCipherSuites(sslEngine.getSupportedCipherSuites()));
+                    factory.getSelectedCipherSuites(
+                            SslSelection.candidates(
+                                    enabledCipherSuites,
+                                    sslEngine::getSupportedCipherSuites,
+                                    sslEngine::getEnabledCipherSuites)));
         }
 
-        if ((getContextFactory().getEnabledProtocols() != null)
-                || (getContextFactory().getDisabledProtocols() != null)) {
+        String[] enabledProtocols = factory.getEnabledProtocols();
+
+        if ((enabledProtocols != null) || (factory.getDisabledProtocols() != null)) {
             sslEngine.setEnabledProtocols(
-                    getContextFactory().getSelectedSslProtocols(sslEngine.getSupportedProtocols()));
+                    factory.getSelectedSslProtocols(
+                            SslSelection.candidates(
+                                    enabledProtocols,
+                                    sslEngine::getSupportedProtocols,
+                                    sslEngine::getEnabledProtocols)));
         }
     }
 }

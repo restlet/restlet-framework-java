@@ -21,13 +21,15 @@ import javax.net.ssl.SNIMatcher;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
+import org.restlet.engine.ssl.DefaultSslContext;
 
 /**
  * Adapts a Restlet-configured JDK {@link SSLContext} to a Netty {@link SslContext}.
  *
  * <p>The Restlet SSL context applies the enabled protocols and cipher suites to the engines it
- * creates. Netty would otherwise reset them to its own defaults, so they are read from a sample
- * engine and passed explicitly.
+ * creates and to its sockets. Netty would otherwise reset them to its own defaults, so they are
+ * read from a sample engine, or from the default parameters (a client socket) of a Restlet client
+ * context, and passed explicitly.
  *
  * <p>This class is internal to the Netty connectors.
  */
@@ -49,20 +51,38 @@ final class NettySsl {
             boolean client,
             ApplicationProtocolConfig alpn,
             ClientAuth clientAuth) {
-        SSLEngine sample = context.createSSLEngine();
-        sample.setUseClientMode(client);
-        List<String> ciphers = Arrays.asList(sample.getEnabledCipherSuites());
-        String[] protocols = sample.getEnabledProtocols();
+        SSLParameters lists = enabledLists(context, client);
 
         return new JdkSslContext(
                 context,
                 client,
-                ciphers,
+                Arrays.asList(lists.getCipherSuites()),
                 IdentityCipherSuiteFilter.INSTANCE,
                 alpn,
                 clientAuth,
-                protocols,
+                lists.getProtocols(),
                 false);
+    }
+
+    /**
+     * Returns the cipher suites and protocols to enable on the engines of a context. A JDK engine
+     * starts in server mode and keeps the lists that a Restlet context sets on it when it switches
+     * to client mode, so the client lists of a Restlet context come from its default parameters,
+     * given by a client socket (#1948). Otherwise, they are read from a sample engine in the right
+     * mode.
+     *
+     * @param context The configured JDK SSL context.
+     * @param client True for a client context.
+     * @return The cipher suites and protocols to enable.
+     */
+    static SSLParameters enabledLists(SSLContext context, boolean client) {
+        if (client && (context instanceof DefaultSslContext)) {
+            return context.getDefaultSSLParameters();
+        }
+
+        SSLEngine sample = context.createSSLEngine();
+        sample.setUseClientMode(client);
+        return new SSLParameters(sample.getEnabledCipherSuites(), sample.getEnabledProtocols());
     }
 
     /**
