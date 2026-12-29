@@ -23,6 +23,14 @@ Changes log
           or `415`, such as a `403` from a gateway allowing known methods only, where it fell back
           to the `initialize` handshake. Select `McpProtocol.VERSION` for such a server, which also
           reaches its earlier revisions (#1900, #1898).
+        - The era-neutral methods of `McpClientAdapter` (`listTools`, `callTool`, `listResources`,
+          `listResourceTemplates`, `readResource`, `listPrompts` and `getPrompt`) now fail the same
+          way with a legacy server as with a modern one: a JSON-RPC error is thrown as the SDK's
+          `io.modelcontextprotocol.modern.McpException`, with the same code, message and data,
+          instead of the legacy `io.modelcontextprotocol.spec.McpError`, and a request for a
+          capability the server didn't declare fails with the `-32601` method not found error a
+          `2026-07-28` server answers with, instead of an `IllegalStateException`. The error codes
+          remain each revision's own, such as `-32002` for a legacy resource not found (#1907).
     - Bugs fixed
         - The MCP client could refuse a call to a legacy server made right after the previous one
           when `maxConcurrentCalls` left no other slot: the call now frees its slot before it hands
