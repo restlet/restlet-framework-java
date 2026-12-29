@@ -26,6 +26,7 @@ import org.restlet.engine.header.HeaderUtils;
 import org.restlet.engine.security.AuthenticatorHelper;
 import org.restlet.engine.security.AuthenticatorUtils;
 import org.restlet.ext.crypto.DigestUtils;
+import org.restlet.security.SecretVerifier;
 import org.restlet.util.Series;
 
 /**
@@ -65,8 +66,10 @@ public class HttpDigestHelper extends AuthenticatorHelper {
             String decodedNonce = new String(Base64.getDecoder().decode(nonce));
             long nonceTimeMS = Long.parseLong(decodedNonce.substring(0, decodedNonce.indexOf(':')));
 
-            if (decodedNonce.equals(
-                    nonceTimeMS + ":" + DigestUtils.toMd5(nonceTimeMS + ":" + secretKey))) {
+            String expectedNonce =
+                    nonceTimeMS + ":" + DigestUtils.toMd5(nonceTimeMS + ":" + secretKey);
+
+            if (SecretVerifier.compare(decodedNonce.toCharArray(), expectedNonce.toCharArray())) {
                 // Valid with regard to the secretKey, now check lifespan
                 return lifespan > (System.currentTimeMillis() - nonceTimeMS);
             }
