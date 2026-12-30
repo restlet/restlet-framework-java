@@ -38,21 +38,22 @@ public class ContentTypeReader extends HeaderReader<ContentType> {
      * @return The content type.
      */
     private ContentType createContentType(StringBuilder mediaType, Series<Parameter> parameters) {
+        // The media type and the parameter names are case-insensitive (RFC 9110 section 8.3.1)
+        MediaType knownType = MediaType.valueOf(mediaType.toString());
+
         // Attempt to extract the character set
         CharacterSet characterSet = null;
 
         if (parameters != null) {
-            String charSet = parameters.getFirstValue("charset");
+            String charSet = parameters.getFirstValue("charset", true);
 
             if (charSet != null) {
-                parameters.removeAll("charset");
+                parameters.removeAll("charset", true);
                 characterSet = new CharacterSet(charSet);
             }
-
-            return new ContentType(new MediaType(mediaType.toString(), parameters), characterSet);
         }
 
-        return new ContentType(new MediaType(mediaType.toString()), null);
+        return new ContentType(new MediaType(knownType, parameters), characterSet);
     }
 
     @Override

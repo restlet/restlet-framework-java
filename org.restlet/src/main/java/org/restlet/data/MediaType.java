@@ -9,6 +9,7 @@
 package org.restlet.data;
 
 import java.io.IOException;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -652,7 +653,8 @@ public final class MediaType extends Metadata {
 
     /**
      * Returns the media type associated with a name. If an existing constant exists, then it is
-     * returned; otherwise a new instance is created.
+     * returned; otherwise a new instance is created. The case of the name is ignored when looking
+     * for a constant, as required by RFC 9110 section 8.3.1.
      *
      * @param name The name.
      * @return The associated media type.
@@ -662,6 +664,9 @@ public final class MediaType extends Metadata {
 
         if (!StringUtils.isNullOrEmpty(name)) {
             result = TYPES.get(name);
+            if (result == null) {
+                result = TYPES.get(name.toLowerCase(Locale.ROOT));
+            }
             if (result == null) {
                 result = new MediaType(name);
             }
