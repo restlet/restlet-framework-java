@@ -167,8 +167,8 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     private final McpWorkers replies;
     private final Set<Request> requests = ConcurrentHashMap.newKeySet();
 
-    /** The calls in flight with a session, failed when an exchange finds that session expired. */
-    private final Map<Request, Call> calls = new ConcurrentHashMap<>();
+    /** The calls on a session, failed when an exchange finds that session expired. */
+    private final Set<Call> calls = ConcurrentHashMap.newKeySet();
 
     private final int maxMessageBytes;
     private final Duration timeout;
@@ -471,16 +471,24 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // The context of the call: the requests the server sends on its stream are answered with
         // it. Its slot is freed before its response is handed over, which may start the next call.
         return Mono.deferContextual(
-                context ->
-                        admission.submit(
-                                release -> exchange(message, active, context, release, answered),
-                                () -> {
-                                    Request request = active.get();
-                                    if (request != null) {
-                                        request.abort();
-                                    }
-                                },
-                                timeout));
+                context -> {
+                    Call call = register(message, context);
+                    Mono<Void> exchange =
+                            admission.submit(
+                                    release ->
+                                            exchange(
+                                                    message, active, context, release, answered,
+                                                    call),
+                                    () -> {
+                                        Request request = active.get();
+                                        if (request != null) {
+                                            request.abort();
+                                        }
+                                    },
+                                    timeout);
+                    // However it ends: refused for want of a slot or cancelled before it starts too
+                    return call == null ? exchange : exchange.doFinally(signal -> ended(call));
+                });
     }
 
     /**
@@ -496,6 +504,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      *     are sent with, or null.
      * @param request The request, aborted when a reply to a server request on its stream finds the
      *     session expired.
+     * @param call The call on a session, or null.
      */
     private record Exchange(
             Object id,
@@ -504,30 +513,50 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             Disposable.Composite answers,
             Runnable release,
             String session,
-            Request request) {}
+            Request request,
+            Call call) {}
 
-    /** A call in flight with a session. */
+    /** A call on a session the server opened, from before its request is sent. */
     private static final class Call {
         private final String session;
-        private final Runnable release;
-        private final Request request;
         private final Unprocessed unprocessed;
+        private Runnable release;
+        private Request request;
         private boolean accepted;
         private boolean orphaned;
 
         /**
          * Creates a call.
          *
-         * @param session The session id it was sent with.
-         * @param release Frees its call slot.
-         * @param request Its request.
+         * @param session The session id it is sent with.
          * @param unprocessed What it learns if its request finds the session expired, or null.
          */
-        private Call(String session, Runnable release, Request request, Unprocessed unprocessed) {
+        private Call(String session, Unprocessed unprocessed) {
             this.session = session;
-            this.release = release;
-            this.request = request;
             this.unprocessed = unprocessed;
+        }
+
+        /**
+         * The worker of the call starts.
+         *
+         * @param slot Frees its call slot.
+         */
+        private synchronized void start(Runnable slot) {
+            release = slot;
+            if (orphaned) {
+                slot.run();
+            }
+        }
+
+        /**
+         * The request is about to be sent.
+         *
+         * @param sent The request.
+         * @return False if the session expired already: the request must not be sent.
+         */
+        private synchronized boolean send(Request sent) {
+            request = sent;
+            return !orphaned;
         }
 
         /** The server accepted the request, and may be processing it. */
@@ -545,30 +574,73 @@ public final class RestletMcpClientTransport implements McpClientTransport {
          * @return True unless already orphaned.
          */
         private synchronized boolean orphan() {
-            release.run();
             if (orphaned) {
                 return false;
             }
             orphaned = true;
+            if (release != null) {
+                release.run();
+            }
             if (!accepted && unprocessed != null) {
                 unprocessed.awaited = true;
             }
             return true;
         }
 
-        /** Aborts the request of the orphaned call: at once, or shortly if it is waited for. */
+        /**
+         * Aborts the request of the orphaned call, if sent: at once, or shortly if it is waited
+         * for.
+         */
         private void abort(Duration wait) {
             if (unprocessed == null || !unprocessed.awaited) {
-                request.abort();
+                abort();
                 return;
             }
             CompletableFuture.delayedExecutor(wait.toMillis(), TimeUnit.MILLISECONDS)
                     .execute(
                             () -> {
                                 if (!unprocessed.ended.isDone()) {
-                                    request.abort();
+                                    abort();
                                 }
                             });
+        }
+
+        private void abort() {
+            Request sent;
+            synchronized (this) {
+                sent = request;
+            }
+            if (sent != null) {
+                sent.abort();
+            }
+        }
+    }
+
+    /**
+     * Registers a request on the session the server opened, if any, before its worker starts: the
+     * SDK client already awaits its answer, and fails it as soon as that session is found expired.
+     *
+     * @param message The message.
+     * @param context The context of its call.
+     * @return The call, or null if the message is none, or has no such session.
+     */
+    private synchronized Call register(McpSchema.JSONRPCMessage message, ContextView context) {
+        String current = session;
+        if (current == null
+                || !(message instanceof McpSchema.JSONRPCRequest rpc)
+                || McpSchema.METHOD_INITIALIZE.equals(rpc.method())) {
+            return null;
+        }
+        Call call = new Call(current, context.getOrDefault(UNPROCESSED, null));
+        calls.add(call);
+        return call;
+    }
+
+    /** A call ended, sent or not. */
+    private void ended(Call call) {
+        calls.remove(call);
+        if (call.unprocessed != null) {
+            call.unprocessed.ended.complete(null);
         }
     }
 
@@ -577,8 +649,12 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             AtomicReference<Request> active,
             ContextView context,
             Runnable release,
-            Exchange answered)
+            Exchange answered,
+            Call call)
             throws IOException {
+        if (call != null) {
+            call.start(release);
+        }
         if (closed || incoming == null) {
             throw new IOException("MCP transport is not connected");
         }
@@ -601,7 +677,14 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         }
         // A reply belongs to the session of the stream that carried the request it answers: sent
         // with a newer one, it would be lost, and the stale call left reading.
-        String sent = answered != null ? answered.session() : getSessionId();
+        // Likewise a call belongs to the session it was registered with: the SDK client fails it
+        // with that session, so it must not run on the next one.
+        String sent;
+        if (answered != null) {
+            sent = answered.session();
+        } else {
+            sent = call != null ? call.session : getSessionId();
+        }
         byte[] bytes = McpMessages.encode(mapper, message, maxMessageBytes);
         Request request =
                 new Request(Method.POST, target, McpModernHttpTransport.repeatable(bytes));
@@ -624,53 +707,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             request.abort();
             throw new IOException("MCP exchange cancelled");
         }
-        // What the request's call learns if it may send it again. A handshake has none.
-        Unprocessed unprocessed =
-                message instanceof McpSchema.JSONRPCRequest && !initializing
-                        ? context.getOrDefault(UNPROCESSED, null)
-                        : null;
-        // A call on a session the server opened is failed with it, once expired
-        Call call =
-                sent != null && owned == null && message instanceof McpSchema.JSONRPCRequest
-                        ? new Call(sent, release, request, unprocessed)
-                        : null;
-        if (call != null) {
-            calls.put(request, call);
-        }
         Response response = null;
         Disposable.Composite exchangeAnswers = Disposables.composite();
         try {
+            if (call != null && !call.send(request)) {
+                expired(sent, call, release, null);
+            }
             response = client.handle(request);
             if (sent != null && expired(response)) {
                 if (sent.equals(owned)) {
                     throw new IOException("MCP session " + sent + " expired");
                 }
-                // The server never processed the request: its call may send it again, on the
-                // session the SDK client opens once it hears of the expiry.
-                if (unprocessed != null) {
-                    unprocessed.found = true;
-                }
-                // The SDK client initializes again as soon as it hears of the expiry: the
-                // handshake must not be refused for want of the slot this exchange still holds.
-                release.run();
-                // Nor for want of the slot of the call this reply answers, whose answer can no
-                // longer come: the SDK client fails it on hearing of the expiry, and it is aborted.
-                // Orphaned below too, unless it is the handshake, which isn't tracked.
-                if (answered != null) {
-                    answered.release().run();
-                }
-                // Nor for want of the slots of the other calls on that session, such as those a
-                // notification follows: the SDK client fails them all on hearing of the expiry.
-                List<Call> stale = orphan(sent, request);
-                try {
-                    expired(sent, unprocessed);
-                } finally {
-                    if (answered != null) {
-                        answered.request().abort();
-                    }
-                    Duration wait = timeout.compareTo(REFUSAL_WAIT) < 0 ? timeout : REFUSAL_WAIT;
-                    stale.forEach(orphaned -> orphaned.abort(wait));
-                }
+                expired(sent, call, release, answered);
             }
             if (!response.getStatus().isSuccess()) {
                 throw new McpHttpStatusException(
@@ -707,17 +755,14 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                             release,
                             // A handshake opens the session its replies are sent with, if any
                             initializing ? getSessionId() : sent,
-                            request));
+                            request,
+                            call));
         } finally {
             exchangeAnswers.dispose();
             if (response != null && response.getEntity() != null) {
                 response.getEntity().release();
             }
             requests.remove(request);
-            calls.remove(request);
-            if (unprocessed != null) {
-                unprocessed.ended.complete(null);
-            }
         }
     }
 
@@ -764,25 +809,6 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             }
         }
         return test.test(new McpLegacyRejection(status, code, text));
-    }
-
-    /**
-     * Frees the slots of the calls sent with an expired session, other than the exchange that found
-     * the expiry, whose answers can no longer come.
-     *
-     * @param expired The expired session id.
-     * @param finding The request that found the expiry.
-     * @return Those calls, to abort once the SDK client has heard of the expiry.
-     */
-    private List<Call> orphan(String expired, Request finding) {
-        List<Call> stale = new ArrayList<>();
-        calls.forEach(
-                (request, call) -> {
-                    if (request != finding && expired.equals(call.session) && call.orphan()) {
-                        stale.add(call);
-                    }
-                });
-        return stale;
     }
 
     /**
@@ -861,21 +887,45 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     }
 
     /**
-     * Fails a request whose session expired. If that session is still the current one, it is
-     * forgotten and the SDK client told, which initializes again at once: the caller frees its call
-     * slot first, and the slots of the calls on that session, else that handshake would be refused
-     * for want of one. A delayed answer for a session already replaced leaves the replacement
-     * alone. Either way, the request's call, if it may be sent again, is told once the SDK client
-     * has heard of the last expiry, and started its new handshake: a request finding the session
-     * forgotten by another one waits until that one has told the SDK client.
+     * Fails a message whose session expired, which the server never processed: refused, or not sent
+     * as another exchange found the expiry first. If that session is still the current one, it is
+     * forgotten and the SDK client told, which initializes again at once. A delayed answer for a
+     * session already replaced leaves the replacement alone. Either way, the message's call, if it
+     * may be sent again, is told once the SDK client has heard of the last expiry, and started its
+     * new handshake: a request finding the session forgotten by another one waits until that one
+     * has told the SDK client.
+     *
+     * <p>That handshake must not be refused for want of a slot: the one this exchange still holds,
+     * that of the call a reply answers, whose answer can no longer come, and those of the other
+     * calls on that session, such as those a notification follows, are freed first. The SDK client
+     * fails all these calls on hearing of the expiry, and their requests are then aborted.
      *
      * @param sent The expired session id.
-     * @param unprocessed What the request's call learns, or null.
+     * @param finding The call whose request found the expiry, or null for another message.
+     * @param release Frees the slot of this exchange.
+     * @param answered The call the message, a reply, answers, or null.
      */
-    private void expired(String sent, Unprocessed unprocessed) throws IOException {
+    private void expired(String sent, Call finding, Runnable release, Exchange answered)
+            throws IOException {
+        // Told before the SDK client fails the call, which may then be sent again
+        Unprocessed unprocessed = finding == null ? null : finding.unprocessed;
+        if (unprocessed != null) {
+            unprocessed.found = true;
+        }
+        release.run();
+        if (answered != null) {
+            answered.release().run();
+        }
         boolean current;
         CompletableFuture<Void> told;
+        List<Call> stale = new ArrayList<>();
+        // At once, for register(): a call is either orphaned here or not on that session
         synchronized (this) {
+            for (Call call : calls) {
+                if (call != finding && sent.equals(call.session) && call.orphan()) {
+                    stale.add(call);
+                }
+            }
             current = sent.equals(session);
             if (current) {
                 session = null;
@@ -897,6 +947,11 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             if (unprocessed != null) {
                 told.whenComplete((done, failure) -> unprocessed.ready.complete(null));
             }
+            if (answered != null) {
+                answered.request().abort();
+            }
+            Duration wait = timeout.compareTo(REFUSAL_WAIT) < 0 ? timeout : REFUSAL_WAIT;
+            stale.forEach(call -> call.abort(wait));
         }
         throw new IOException("MCP session " + sent + " expired", expired);
     }
@@ -981,7 +1036,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             // slot is free, for the call its caller may make next.
             exchange.answers().dispose();
             // Answered, it is left out of an expiry found before its exchange ends
-            calls.remove(exchange.request());
+            if (exchange.call() != null) {
+                calls.remove(exchange.call());
+            }
             exchange.release().run();
         }
         incoming.apply(Mono.just(message)).block(timeout);

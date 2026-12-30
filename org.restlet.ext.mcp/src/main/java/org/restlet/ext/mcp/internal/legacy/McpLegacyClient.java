@@ -412,10 +412,10 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
      * A call sent once more if its request found the session expired, which the server then never
      * processed: once the SDK client has started a new handshake, which the second attempt joins,
      * so that cancelling the call never aborts that handshake. At most once, and only when the
-     * call's own request got the expiry answer: the other calls on the expired session, which the
-     * server may have processed, fail. The SDK client fails a call as soon as another one finds the
-     * session expired: if the server hasn't answered its request yet, its answer is waited for, a
-     * short time, to tell.
+     * call's own request got the expiry answer, or was not sent yet when another one did: the other
+     * calls on the expired session, which the server may have processed, fail. The SDK client fails
+     * a call as soon as another one finds the session expired: if the server hasn't answered its
+     * request yet, its answer is waited for, a short time, to tell.
      */
     private <T> Mono<T> retried(Supplier<Mono<T>> call) {
         if (!retry) {

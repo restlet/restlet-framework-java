@@ -658,6 +658,38 @@ class McpDualEraClientTestCase {
     }
 
     /**
+     * So is a call not sent yet when another one finds the session expired, held by its request
+     * customizer: it is sent on the new session only, never on the expired one.
+     */
+    @Test
+    void sendsAConcurrentRequestNotSentBeforeTheExpiryOnTheNextSession() throws Exception {
+        var customizing = new CountDownLatch(1);
+        var replaced = new CountDownLatch(1);
+        List<String> refused = new CopyOnWriteArrayList<>();
+        Legacy legacy = refusing(refused::add, 404, replaced);
+        McpClientAdapter client =
+                expiring(
+                        legacy.target,
+                        request -> {
+                            if (text(request).contains("late") && customizing.getCount() > 0) {
+                                customizing.countDown();
+                                await(replaced);
+                            }
+                        });
+        legacy.host.expire(client.getLegacySessionId());
+        legacy.host.methods.clear();
+
+        var late = echo(client, "late");
+        await(customizing);
+        assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        assertEquals("echo:late", late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+
+        assertEquals(1, refused.size(), refused.toString());
+        assertEquals(1, legacy.host.methods.stream().filter("initialize"::equals).count());
+        assertEquals(2, legacy.host.methods.stream().filter("tools/call"::equals).count());
+    }
+
+    /**
      * A call the server doesn't refuse, as it may have processed it, fails once another one finds
      * the session expired, and is never sent again: neither one whose stream is open, nor one left
      * without an answer, which is not waited for until the request timeout.
@@ -713,9 +745,15 @@ class McpDualEraClientTestCase {
 
     /** A client replacing the sessions a server refuses with a 404 or {@link #UNKNOWN_SESSION}. */
     private McpClientAdapter expiring(String target) {
+        return expiring(target, request -> {});
+    }
+
+    private McpClientAdapter expiring(
+            String target, java.util.function.Consumer<Request> customizer) {
         return auto(
                 target,
                 adapter -> {
+                    adapter.setRequestCustomizer(customizer);
                     adapter.setLegacySessions(true);
                     adapter.setMaxConcurrentCalls(8);
                     adapter.setLegacySessionExpiry(

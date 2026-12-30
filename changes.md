@@ -36,7 +36,8 @@ Changes log
           the server never processed it, and the client sends it on the session its new
           `initialize` opens, so that the caller sees no failure. A call is sent once more at most,
           and only when its own request got the expiry answer, as each of several concurrent calls
-          may (#1966): the other calls in flight on the expired session still fail.
+          may, or was not sent yet when another one did (#1966): the other calls in flight on the
+          expired session still fail.
           `setLegacyRetryOnExpiry(false)` makes that request fail, as it did before (#1945).
     - Bugs fixed
         - The comparison of secrets by `SecretVerifier.compare()`, used by `LocalVerifier`,
