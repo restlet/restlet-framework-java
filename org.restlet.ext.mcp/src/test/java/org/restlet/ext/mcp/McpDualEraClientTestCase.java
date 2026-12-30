@@ -612,6 +612,446 @@ class McpDualEraClientTestCase {
                 });
     }
 
+    /**
+     * Concurrent calls the server all refuses for their expired session are all sent once more, on
+     * the one session opened next, even those refused after the first one's expiry failed them
+     * (#1966), be it with a {@code 404} or a failure the predicate matches.
+     */
+    @Test
+    void resendsEachConcurrentRequestRefusedForItsExpiredSession() throws Exception {
+        for (int status : new int[] {404, 400}) {
+            int calls = 4;
+            var arrived = new CountDownLatch(calls);
+            var first = new AtomicBoolean(true);
+            var replaced = new CountDownLatch(1);
+            Legacy legacy =
+                    refusing(
+                            text -> {
+                                arrived.countDown();
+                                await(arrived);
+                                // The others are refused once the first one's expiry is handled
+                                if (!first.compareAndSet(true, false)) {
+                                    await(replaced);
+                                }
+                            },
+                            status,
+                            replaced);
+            McpClientAdapter client = expiring(legacy.target);
+            String session = client.getLegacySessionId();
+            legacy.host.expire(session);
+            legacy.host.methods.clear();
+
+            List<CompletableFuture<String>> answers = new ArrayList<>();
+            for (int i = 0; i < calls; i++) {
+                answers.add(echo(client, "c" + i));
+            }
+            for (int i = 0; i < calls; i++) {
+                assertEquals(
+                        "echo:c" + i,
+                        answers.get(i).get(WAIT.toMillis(), TimeUnit.MILLISECONDS),
+                        "refused with a " + status);
+            }
+            assertEquals(1, legacy.host.methods.stream().filter("initialize"::equals).count());
+            assertEquals(calls, legacy.host.methods.stream().filter("tools/call"::equals).count());
+            assertFalse(session.equals(client.getLegacySessionId()));
+        }
+    }
+
+    /**
+     * So is a call not sent yet when another one finds the session expired, held by its request
+     * customizer: it is sent on the new session only, never on the expired one.
+     */
+    @Test
+    void sendsAConcurrentRequestNotSentBeforeTheExpiryOnTheNextSession() throws Exception {
+        var customizing = new CountDownLatch(1);
+        var replaced = new CountDownLatch(1);
+        List<String> refused = new CopyOnWriteArrayList<>();
+        Legacy legacy = refusing(refused::add, 404, replaced);
+        McpClientAdapter client =
+                expiring(
+                        legacy.target,
+                        request -> {
+                            if (text(request).contains("late") && customizing.getCount() > 0) {
+                                customizing.countDown();
+                                await(replaced);
+                            }
+                        });
+        legacy.host.expire(client.getLegacySessionId());
+        legacy.host.methods.clear();
+
+        var late = echo(client, "late");
+        await(customizing);
+        assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+        assertEquals("echo:late", late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+
+        assertEquals(1, refused.size(), refused.toString());
+        assertEquals(1, legacy.host.methods.stream().filter("initialize"::equals).count());
+        assertEquals(2, legacy.host.methods.stream().filter("tools/call"::equals).count());
+    }
+
+    /**
+     * A call the SDK client makes on the expired session once it is forgotten, but before it hears
+     * of the expiry, fails without being sent, neither without a session nor on the next one.
+     */
+    @Test
+    void neverSendsACallMadeWhileItsExpiredSessionIsReplaced() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            seen.add(text(request));
+                                            return CONTINUE;
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        var transport =
+                new org.restlet.ext.mcp.internal.legacy.RestletMcpClientTransport(
+                        connector,
+                        legacy.target,
+                        McpProtocol.DEFAULT_MAX_MESSAGE_BYTES,
+                        4,
+                        WAIT,
+                        request -> {},
+                        List.of(McpProtocol.VERSION),
+                        true,
+                        null);
+        closing.add(() -> transport.closeGracefully().onErrorComplete().block(WAIT));
+        transport.connect(incoming -> incoming).block(WAIT);
+        var late = new AtomicReference<Throwable>();
+        transport.setExceptionHandler(
+                expiry ->
+                        late.set(
+                                transport
+                                        .sendMessage(echoRequest("late"))
+                                        .materialize()
+                                        .map(signal -> String.valueOf(signal.getThrowable()))
+                                        .map(IOException::new)
+                                        .toFuture()
+                                        .join()));
+        var initialize =
+                new McpSchema.JSONRPCRequest(
+                        McpSchema.JSONRPC_VERSION,
+                        McpSchema.METHOD_INITIALIZE,
+                        "init",
+                        Map.of(
+                                "protocolVersion",
+                                McpProtocol.VERSION,
+                                "capabilities",
+                                Map.of(),
+                                "clientInfo",
+                                Map.of("name", "test", "version", "1")));
+        transport.sendMessage(initialize).block(WAIT);
+        String first = transport.getSessionId();
+        legacy.host.expire(first);
+
+        assertThrows(
+                RuntimeException.class,
+                () -> transport.sendMessage(echoRequest("finding")).block(WAIT));
+        assertTrue(late.get().getMessage().contains("MCP session " + first + " expired"));
+        assertEquals(0, seen.stream().filter(text -> text.contains("late")).count());
+
+        // Calls are sent again once the next handshake is answered
+        transport.sendMessage(initialize).block(WAIT);
+        assertFalse(first.equals(transport.getSessionId()));
+        transport.sendMessage(echoRequest("next")).block(WAIT);
+        assertEquals(1, seen.stream().filter(text -> text.contains("next")).count());
+    }
+
+    /**
+     * A call the SDK client fails with the expired session before handing its request to the
+     * transport is sent on the new session, once: the request handed over later is not sent.
+     */
+    @Test
+    void resendsOnceACallFailedBeforeItReachesTheTransport() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            seen.add(text(request));
+                                            return CONTINUE;
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        McpClientAdapter client = expiring(legacy.target);
+        legacy.host.expire(client.getLegacySessionId());
+        var armed = new AtomicBoolean(true);
+        var held = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        holdAwaited(armed, held, resume);
+        try {
+            var late = echo(client, "late");
+            assertTrue(held.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "call held");
+            assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            resume.countDown();
+            assertEquals("echo:late", late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(1, seen.stream().filter(text -> text.contains("late")).count());
+        } finally {
+            resume.countDown();
+            Hooks.resetOnLastOperator("hold");
+        }
+    }
+
+    /**
+     * Holds the next call, once armed, where the SDK client awaits its answer, but has yet to send
+     * it, until {@code resume}: to reset with {@code Hooks.resetOnLastOperator("hold")}.
+     */
+    private static void holdAwaited(
+            AtomicBoolean armed, CountDownLatch held, CountDownLatch resume) {
+        Hooks.onLastOperator(
+                "hold",
+                publisher -> {
+                    if (armed.get()
+                            && StackWalker.getInstance()
+                                    .walk(
+                                            frames ->
+                                                    frames.anyMatch(
+                                                            frame ->
+                                                                    frame.getClassName()
+                                                                                    .endsWith(
+                                                                                            ".McpClientSession")
+                                                                            && frame.getMethodName()
+                                                                                    .startsWith(
+                                                                                            "lambda$sendRequest")))
+                            && armed.compareAndSet(true, false)) {
+                        held.countDown();
+                        await(resume);
+                    }
+                    return publisher;
+                });
+    }
+
+    /**
+     * So is a call that starts once the expiry is found, but before the SDK client hears of it: it
+     * is failed with the expired session too.
+     */
+    @Test
+    void resendsACallStartedBeforeTheSdkClientHearsOfTheExpiry() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            seen.add(text(request));
+                                            return CONTINUE;
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        McpClientAdapter client = expiring(legacy.target);
+        var armed = new AtomicBoolean();
+        var held = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var late = new AtomicReference<CompletableFuture<String>>();
+        // The transport tells the SDK client of the expiry through its exception handler
+        Object transport = field(field(client, "legacy"), "http");
+        var handler = transport.getClass().getDeclaredField("exceptionHandler");
+        handler.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var told = (java.util.function.Consumer<Throwable>) handler.get(transport);
+        java.util.function.Consumer<Throwable> announcing =
+                expiry -> {
+                    if (late.get() == null) {
+                        armed.set(true);
+                        late.set(echo(client, "late"));
+                        await(held);
+                    }
+                    told.accept(expiry);
+                };
+        handler.set(transport, announcing);
+        holdAwaited(armed, held, resume);
+        try {
+            legacy.host.expire(client.getLegacySessionId());
+            assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals(0, held.getCount(), "call held");
+            resume.countDown();
+            assertEquals("echo:late", late.get().get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(1, seen.stream().filter(text -> text.contains("late")).count());
+        } finally {
+            resume.countDown();
+            Hooks.resetOnLastOperator("hold");
+        }
+    }
+
+    private static Object field(Object target, String name) throws ReflectiveOperationException {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static McpSchema.JSONRPCRequest echoRequest(String text) {
+        return new McpSchema.JSONRPCRequest(
+                McpSchema.JSONRPC_VERSION,
+                McpSchema.METHOD_TOOLS_CALL,
+                text,
+                Map.of("name", "echo", "arguments", Map.of("text", text)));
+    }
+
+    /**
+     * A call the server doesn't refuse, as it may have processed it, fails once another one finds
+     * the session expired, and is never sent again: neither one whose stream is open, nor one left
+     * without an answer, which is not waited for until the request timeout.
+     */
+    @Test
+    void neverResendsAConcurrentRequestTheServerDidNotRefuse() throws Exception {
+        var silent = new CountDownLatch(1);
+        var end = new CountDownLatch(1);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                refusing(
+                        text -> {
+                            seen.add(text);
+                            if (text.contains("silent")) {
+                                silent.countDown();
+                                await(end);
+                            }
+                        },
+                        404,
+                        new CountDownLatch(1));
+        McpClientAdapter client = expiring(legacy.target);
+        try {
+            var held = call(client, "hold", "held");
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (!legacy.host.replies.containsKey("hold") && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(legacy.host.replies.containsKey("hold"), "call reached the server");
+            // Forgets the session without ending the held call's stream, which stays open
+            McpStreamableServerSession forgotten =
+                    legacy.host.sessions.remove(client.getLegacySessionId());
+            closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
+            legacy.host.methods.clear();
+            var unanswered = echo(client, "silent");
+            await(silent);
+
+            assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            for (var call : List.of(held, unanswered)) {
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> call.get(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS));
+            }
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            // Only the call refused was sent again, and the next one, on the new session
+            assertEquals(
+                    List.of("initialize", "tools/call", "tools/call"),
+                    legacy.host.methods.stream().toList());
+            assertEquals(1, seen.stream().filter(text -> text.contains("silent")).count());
+        } finally {
+            end.countDown();
+        }
+    }
+
+    /** A client replacing the sessions a server refuses with a 404 or {@link #UNKNOWN_SESSION}. */
+    private McpClientAdapter expiring(String target) {
+        return expiring(target, request -> {});
+    }
+
+    private McpClientAdapter expiring(
+            String target, java.util.function.Consumer<Request> customizer) {
+        return auto(
+                target,
+                adapter -> {
+                    adapter.setRequestCustomizer(customizer);
+                    adapter.setLegacySessions(true);
+                    adapter.setMaxConcurrentCalls(8);
+                    adapter.setLegacySessionExpiry(
+                            rejection -> Integer.valueOf(UNKNOWN_SESSION).equals(rejection.code()));
+                });
+    }
+
+    /** Calls the {@code echo} tool on a thread of its own. */
+    private static CompletableFuture<String> echo(McpClientAdapter client, String text) {
+        return call(client, "echo", text);
+    }
+
+    /** Calls a tool on a thread of its own. */
+    private static CompletableFuture<String> call(
+            McpClientAdapter client, String tool, String text) {
+        var answer = new CompletableFuture<String>();
+        Thread.ofVirtual()
+                .start(
+                        () -> {
+                            try {
+                                answer.complete(text(client.callTool(tool, Map.of("text", text))));
+                            } catch (RuntimeException e) {
+                                answer.completeExceptionally(e);
+                            }
+                        });
+        return answer;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * A sessionful server refusing a request with an unknown session, once held.
+     *
+     * @param hold Holds such a request, given its text.
+     * @param status The status, a {@code 404}, or a {@code 400} naming the session.
+     * @param initialized Counted down by an {@code initialize} once a request was refused.
+     */
+    private Legacy refusing(
+            java.util.function.Consumer<String> hold, int status, CountDownLatch initialized)
+            throws Exception {
+        var refused = new AtomicBoolean();
+        return legacy(
+                restlet -> {
+                    var host = (McpLegacySessionHost) restlet;
+                    Filter refusing =
+                            new Filter() {
+                                @Override
+                                protected int beforeHandle(Request request, Response response) {
+                                    String text = text(request);
+                                    String id =
+                                            request.getHeaders()
+                                                    .getFirstValue(
+                                                            McpProtocol.SESSION_HEADER, true);
+                                    if (id != null && !host.sessions.containsKey(id)) {
+                                        hold.accept(text);
+                                        refused.set(true);
+                                        if (status == 404) {
+                                            response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+                                            return STOP;
+                                        }
+                                        return reject(
+                                                response, UNKNOWN_SESSION, "Session not found");
+                                    }
+                                    if (refused.get() && text.contains("\"initialize\"")) {
+                                        initialized.countDown();
+                                    }
+                                    return CONTINUE;
+                                }
+                            };
+                    refusing.setNext(host);
+                    return refusing;
+                });
+    }
+
     /** Answers a {@code 400} with a JSON-RPC error. */
     private static int reject(Response response, int code, String message) {
         response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
