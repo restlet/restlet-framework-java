@@ -791,7 +791,27 @@ class McpDualEraClientTestCase {
         var armed = new AtomicBoolean(true);
         var held = new CountDownLatch(1);
         var resume = new CountDownLatch(1);
-        // Holds the first call where the SDK client awaits its answer, but has yet to send it
+        holdAwaited(armed, held, resume);
+        try {
+            var late = echo(client, "late");
+            assertTrue(held.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "call held");
+            assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            resume.countDown();
+            assertEquals("echo:late", late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(1, seen.stream().filter(text -> text.contains("late")).count());
+        } finally {
+            resume.countDown();
+            Hooks.resetOnLastOperator("hold");
+        }
+    }
+
+    /**
+     * Holds the next call, once armed, where the SDK client awaits its answer, but has yet to send
+     * it, until {@code resume}: to reset with {@code Hooks.resetOnLastOperator("hold")}.
+     */
+    private static void holdAwaited(
+            AtomicBoolean armed, CountDownLatch held, CountDownLatch resume) {
         Hooks.onLastOperator(
                 "hold",
                 publisher -> {
@@ -813,18 +833,70 @@ class McpDualEraClientTestCase {
                     }
                     return publisher;
                 });
+    }
+
+    /**
+     * So is a call that starts once the expiry is found, but before the SDK client hears of it: it
+     * is failed with the expired session too.
+     */
+    @Test
+    void resendsACallStartedBeforeTheSdkClientHearsOfTheExpiry() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            seen.add(text(request));
+                                            return CONTINUE;
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        McpClientAdapter client = expiring(legacy.target);
+        var armed = new AtomicBoolean();
+        var held = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var late = new AtomicReference<CompletableFuture<String>>();
+        // The transport tells the SDK client of the expiry through its exception handler
+        Object transport = field(field(client, "legacy"), "http");
+        var handler = transport.getClass().getDeclaredField("exceptionHandler");
+        handler.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var told = (java.util.function.Consumer<Throwable>) handler.get(transport);
+        java.util.function.Consumer<Throwable> announcing =
+                expiry -> {
+                    if (late.get() == null) {
+                        armed.set(true);
+                        late.set(echo(client, "late"));
+                        await(held);
+                    }
+                    told.accept(expiry);
+                };
+        handler.set(transport, announcing);
+        holdAwaited(armed, held, resume);
         try {
-            var late = echo(client, "late");
-            assertTrue(held.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "call held");
+            legacy.host.expire(client.getLegacySessionId());
             assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals(0, held.getCount(), "call held");
             resume.countDown();
-            assertEquals("echo:late", late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals("echo:late", late.get().get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
             assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
             assertEquals(1, seen.stream().filter(text -> text.contains("late")).count());
         } finally {
             resume.countDown();
             Hooks.resetOnLastOperator("hold");
         }
+    }
+
+    private static Object field(Object target, String name) throws ReflectiveOperationException {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 
     private static McpSchema.JSONRPCRequest echoRequest(String text) {

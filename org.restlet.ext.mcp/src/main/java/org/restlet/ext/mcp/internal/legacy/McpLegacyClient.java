@@ -419,12 +419,14 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
      */
     private <T> Mono<T> retried(Supplier<Mono<T>> call) {
         if (!retry) {
-            return call.get();
+            return untracked(call);
         }
         return Mono.defer(
                 () -> {
                     var unprocessed = new RestletMcpClientTransport.Unprocessed();
                     var heard = http.heard();
+                    // Found, but the SDK client is yet to hear of it: it may still fail this call
+                    boolean expiring = !heard.isDone();
                     return call.get()
                             .contextWrite(
                                     context ->
@@ -433,7 +435,10 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                                                     unprocessed))
                             .onErrorResume(
                                     // Nothing to resend unless a session expired meanwhile
-                                    failure -> unprocessed.found() || http.heard() != heard,
+                                    failure ->
+                                            unprocessed.found()
+                                                    || expiring
+                                                    || http.heard() != heard,
                                     failure -> resent(unprocessed, call, failure));
                 });
     }
@@ -448,10 +453,10 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
             Supplier<Mono<T>> call,
             Throwable failure) {
         if (unprocessed.found()) {
-            return Mono.fromFuture(unprocessed.ready(), true).then(Mono.defer(call));
+            return Mono.fromFuture(unprocessed.ready(), true).then(untracked(call));
         }
         if (unprocessed.abandon()) {
-            return Mono.fromFuture(http.heard(), true).then(Mono.defer(call));
+            return Mono.fromFuture(http.heard(), true).then(untracked(call));
         }
         return Mono.fromFuture(unprocessed.ended(), true)
                 .then(
@@ -460,6 +465,12 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                                         unprocessed.found()
                                                 ? resent(unprocessed, call, failure)
                                                 : Mono.error(failure)));
+    }
+
+    /** A call that is not sent again, nor taken for another one whose context it is made with. */
+    private static <T> Mono<T> untracked(Supplier<Mono<T>> call) {
+        return Mono.defer(call)
+                .contextWrite(context -> context.delete(RestletMcpClientTransport.UNPROCESSED));
     }
 
     /** A legacy result on the modern types, complete since legacy results have no type. */

@@ -794,7 +794,11 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                     new Exchange(
                             ((McpSchema.JSONRPCRequest) message).id(),
                             initializing,
-                            initializing ? Context.empty() : context,
+                            // Nor is what the call learns of its request that of the calls the
+                            // handlers of the server's requests make with this context
+                            initializing
+                                    ? Context.empty()
+                                    : Context.of(context).delete(UNPROCESSED),
                             exchangeAnswers,
                             release,
                             // A handshake opens the session its replies are sent with, if any

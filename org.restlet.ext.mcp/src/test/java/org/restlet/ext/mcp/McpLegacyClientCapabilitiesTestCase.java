@@ -126,6 +126,45 @@ class McpLegacyClientCapabilitiesTestCase {
         }
     }
 
+    /**
+     * A handler may call another client with the context of the call it answers for, whether that
+     * client sends its requests again on an expired session or not (#1966).
+     */
+    @Test
+    void aHandlerCallsAnotherClientWithItsContext() {
+        for (boolean retry : new boolean[] {false, true}) {
+            McpClientAdapter nested = client(adapter -> adapter.setLegacyRetryOnExpiry(retry));
+            McpClientAdapter client =
+                    client(
+                            adapter -> {
+                                answering(adapter);
+                                adapter.setLegacyRoots(
+                                        () ->
+                                                Mono.deferContextual(
+                                                                context ->
+                                                                        Mono.fromCallable(
+                                                                                () ->
+                                                                                        roots(
+                                                                                                text(
+                                                                                                        nested
+                                                                                                                .callTool(
+                                                                                                                        "roots",
+                                                                                                                        Map
+                                                                                                                                .of(),
+                                                                                                                        context)))))
+                                                        .subscribeOn(
+                                                                reactor.core.scheduler.Schedulers
+                                                                        .boundedElastic()));
+                            });
+
+            assertEquals("file:///refused:-32601", text(client.callTool("roots", Map.of())));
+            if (retry) {
+                host.expire(nested.getLegacySessionId());
+                assertEquals("file:///refused:-32601", text(client.callTool("roots", Map.of())));
+            }
+        }
+    }
+
     /** By default, nothing is declared, and what the server asks is refused. */
     @Test
     void declaresNothingByDefault() {
