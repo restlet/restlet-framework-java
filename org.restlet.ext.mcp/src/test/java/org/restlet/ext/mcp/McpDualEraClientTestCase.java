@@ -690,6 +690,89 @@ class McpDualEraClientTestCase {
     }
 
     /**
+     * A call the SDK client makes on the expired session once it is forgotten, but before it hears
+     * of the expiry, fails without being sent, neither without a session nor on the next one.
+     */
+    @Test
+    void neverSendsACallMadeWhileItsExpiredSessionIsReplaced() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            seen.add(text(request));
+                                            return CONTINUE;
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        var transport =
+                new org.restlet.ext.mcp.internal.legacy.RestletMcpClientTransport(
+                        connector,
+                        legacy.target,
+                        McpProtocol.DEFAULT_MAX_MESSAGE_BYTES,
+                        4,
+                        WAIT,
+                        request -> {},
+                        List.of(McpProtocol.VERSION),
+                        true,
+                        null);
+        closing.add(() -> transport.closeGracefully().onErrorComplete().block(WAIT));
+        transport.connect(incoming -> incoming).block(WAIT);
+        var late = new AtomicReference<Throwable>();
+        transport.setExceptionHandler(
+                expiry ->
+                        late.set(
+                                transport
+                                        .sendMessage(echoRequest("late"))
+                                        .materialize()
+                                        .map(signal -> String.valueOf(signal.getThrowable()))
+                                        .map(IOException::new)
+                                        .toFuture()
+                                        .join()));
+        var initialize =
+                new McpSchema.JSONRPCRequest(
+                        McpSchema.JSONRPC_VERSION,
+                        McpSchema.METHOD_INITIALIZE,
+                        "init",
+                        Map.of(
+                                "protocolVersion",
+                                McpProtocol.VERSION,
+                                "capabilities",
+                                Map.of(),
+                                "clientInfo",
+                                Map.of("name", "test", "version", "1")));
+        transport.sendMessage(initialize).block(WAIT);
+        String first = transport.getSessionId();
+        legacy.host.expire(first);
+
+        assertThrows(
+                RuntimeException.class,
+                () -> transport.sendMessage(echoRequest("finding")).block(WAIT));
+        assertTrue(late.get().getMessage().contains("MCP session " + first + " expired"));
+        assertEquals(0, seen.stream().filter(text -> text.contains("late")).count());
+
+        // Calls are sent again once the next handshake is answered
+        transport.sendMessage(initialize).block(WAIT);
+        assertFalse(first.equals(transport.getSessionId()));
+        transport.sendMessage(echoRequest("next")).block(WAIT);
+        assertEquals(1, seen.stream().filter(text -> text.contains("next")).count());
+    }
+
+    private static McpSchema.JSONRPCRequest echoRequest(String text) {
+        return new McpSchema.JSONRPCRequest(
+                McpSchema.JSONRPC_VERSION,
+                McpSchema.METHOD_TOOLS_CALL,
+                text,
+                Map.of("name", "echo", "arguments", Map.of("text", text)));
+    }
+
+    /**
      * A call the server doesn't refuse, as it may have processed it, fails once another one finds
      * the session expired, and is never sent again: neither one whose stream is open, nor one left
      * without an answer, which is not waited for until the request timeout.

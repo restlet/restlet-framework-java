@@ -183,6 +183,10 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             incoming;
     private volatile Consumer<Throwable> exceptionHandler = error -> {};
     private volatile String session;
+
+    /** The session found expired, until the handshake replacing it is answered, or null. */
+    private String replacing;
+
     private volatile String negotiated;
     private volatile McpLegacyHandshake handshake;
     private volatile McpLegacyHandshake resuming;
@@ -625,14 +629,21 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * @return The call, or null if the message is none, or has no such session.
      */
     private synchronized Call register(McpSchema.JSONRPCMessage message, ContextView context) {
-        String current = session;
+        // A call sent before that handshake is answered is one the SDK client made on the expired
+        // session: it must run on no other, and is failed as those registered in time.
+        String expired = replacing;
+        String current = expired != null ? expired : session;
         if (current == null
                 || !(message instanceof McpSchema.JSONRPCRequest rpc)
                 || McpSchema.METHOD_INITIALIZE.equals(rpc.method())) {
             return null;
         }
         Call call = new Call(current, context.getOrDefault(UNPROCESSED, null));
-        calls.add(call);
+        if (expired != null) {
+            call.orphan();
+        } else {
+            calls.add(call);
+        }
         return call;
     }
 
@@ -928,6 +939,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             }
             current = sent.equals(session);
             if (current) {
+                replacing = sent;
                 session = null;
                 negotiated = null;
                 handshake = null;
@@ -1030,6 +1042,12 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             handshake =
                     handshake(
                             mapper, version, result.get("capabilities"), result.get("serverInfo"));
+        }
+        if (exchange.initializing() && message instanceof McpSchema.JSONRPCResponse) {
+            // Before the SDK client hears of it, and sends calls on the new session
+            synchronized (this) {
+                replacing = null;
+            }
         }
         if (message instanceof McpSchema.JSONRPCResponse) {
             // The call is answered: its handlers left are cancelled, freeing their places, and its
