@@ -324,6 +324,8 @@ public class MediaTypeTestCase {
     public void testValueOf() {
         assertSame(MediaType.APPLICATION_XML,
                 MediaType.valueOf("application/xml"));
+        assertSame(MediaType.APPLICATION_XML,
+                MediaType.valueOf("Application/XML"));
         assertSame(MediaType.ALL, MediaType.valueOf("*/*"));
         final MediaType newType = MediaType
                 .valueOf("application/x-restlet-test");
