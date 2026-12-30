@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -80,8 +81,10 @@ import reactor.util.context.ContextView;
  * stream, are sent on workers of their own: they never wait for a call slot that the exchange they
  * follow still holds. A request, notification or reply that finds the session the server opened
  * expired fails every call on that session, such as the one a reply answers, whose answers can no
- * longer come, and frees their slots for the SDK client's new handshake. A session is expired when
- * the server answers {@code 404}, or with another failure the caller's predicate matches. A request
+ * longer come, and frees their slots for the SDK client's new handshake. Their exchanges are
+ * aborted then, but one the server hasn't answered yet, whose call may be sent again, is first
+ * given a short time to tell whether the server refused it too. A session is expired when the
+ * server answers {@code 404}, or with another failure the caller's predicate matches. A request
  * that finds so tells its call's {@link Unprocessed}, if any, before the SDK client hears of it,
  * and once the SDK client has.
  */
@@ -106,7 +109,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      */
     static final class Unprocessed {
         private volatile boolean found;
+        private volatile boolean awaited;
         private final CompletableFuture<Void> ready = new CompletableFuture<>();
+        private final CompletableFuture<Void> ended = new CompletableFuture<>();
 
         /**
          * Whether the request found its session expired.
@@ -126,7 +131,34 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         CompletableFuture<Void> ready() {
             return ready;
         }
+
+        /**
+         * Whether another exchange found the session expired before the server answered the
+         * request: the call fails before {@link #found()} is known, which it is once {@link
+         * #ended()} completes.
+         *
+         * @return True if so.
+         */
+        boolean awaited() {
+            return awaited;
+        }
+
+        /**
+         * Completes once the exchange of the request ends, shortly after the expiry at the latest
+         * if the request is awaited.
+         *
+         * @return The signal.
+         */
+        CompletableFuture<Void> ended() {
+            return ended;
+        }
     }
+
+    /**
+     * The longest an unanswered request is waited for once another exchange found its session
+     * expired: the server, which knows that session no more, refuses it as fast.
+     */
+    private static final Duration REFUSAL_WAIT = Duration.ofSeconds(2);
 
     private final Client client;
     private final String target;
@@ -474,13 +506,71 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             String session,
             Request request) {}
 
-    /**
-     * A call in flight with a session.
-     *
-     * @param session The session id it was sent with.
-     * @param release Frees its call slot.
-     */
-    private record Call(String session, Runnable release) {}
+    /** A call in flight with a session. */
+    private static final class Call {
+        private final String session;
+        private final Runnable release;
+        private final Request request;
+        private final Unprocessed unprocessed;
+        private boolean accepted;
+        private boolean orphaned;
+
+        /**
+         * Creates a call.
+         *
+         * @param session The session id it was sent with.
+         * @param release Frees its call slot.
+         * @param request Its request.
+         * @param unprocessed What it learns if its request finds the session expired, or null.
+         */
+        private Call(String session, Runnable release, Request request, Unprocessed unprocessed) {
+            this.session = session;
+            this.release = release;
+            this.request = request;
+            this.unprocessed = unprocessed;
+        }
+
+        /** The server accepted the request, and may be processing it. */
+        private synchronized void accept() throws IOException {
+            if (orphaned) {
+                throw new IOException("MCP session " + session + " replaced");
+            }
+            accepted = true;
+        }
+
+        /**
+         * Frees the slot of the call, whose session expired. The call is told if its request is
+         * still to be waited for.
+         *
+         * @return True unless already orphaned.
+         */
+        private synchronized boolean orphan() {
+            release.run();
+            if (orphaned) {
+                return false;
+            }
+            orphaned = true;
+            if (!accepted && unprocessed != null) {
+                unprocessed.awaited = true;
+            }
+            return true;
+        }
+
+        /** Aborts the request of the orphaned call: at once, or shortly if it is waited for. */
+        private void abort(Duration wait) {
+            if (unprocessed == null || !unprocessed.awaited) {
+                request.abort();
+                return;
+            }
+            CompletableFuture.delayedExecutor(wait.toMillis(), TimeUnit.MILLISECONDS)
+                    .execute(
+                            () -> {
+                                if (!unprocessed.ended.isDone()) {
+                                    request.abort();
+                                }
+                            });
+        }
+    }
 
     private void exchange(
             McpSchema.JSONRPCMessage message,
@@ -534,9 +624,18 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             request.abort();
             throw new IOException("MCP exchange cancelled");
         }
+        // What the request's call learns if it may send it again. A handshake has none.
+        Unprocessed unprocessed =
+                message instanceof McpSchema.JSONRPCRequest && !initializing
+                        ? context.getOrDefault(UNPROCESSED, null)
+                        : null;
         // A call on a session the server opened is failed with it, once expired
-        if (sent != null && owned == null && message instanceof McpSchema.JSONRPCRequest) {
-            calls.put(request, new Call(sent, release));
+        Call call =
+                sent != null && owned == null && message instanceof McpSchema.JSONRPCRequest
+                        ? new Call(sent, release, request, unprocessed)
+                        : null;
+        if (call != null) {
+            calls.put(request, call);
         }
         Response response = null;
         Disposable.Composite exchangeAnswers = Disposables.composite();
@@ -547,11 +646,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                     throw new IOException("MCP session " + sent + " expired");
                 }
                 // The server never processed the request: its call may send it again, on the
-                // session the SDK client opens once it hears of the expiry. A handshake has none.
-                Unprocessed unprocessed =
-                        message instanceof McpSchema.JSONRPCRequest && !initializing
-                                ? context.getOrDefault(UNPROCESSED, null)
-                                : null;
+                // session the SDK client opens once it hears of the expiry.
                 if (unprocessed != null) {
                     unprocessed.found = true;
                 }
@@ -566,14 +661,15 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 }
                 // Nor for want of the slots of the other calls on that session, such as those a
                 // notification follows: the SDK client fails them all on hearing of the expiry.
-                List<Request> stale = orphan(sent, request);
+                List<Call> stale = orphan(sent, request);
                 try {
                     expired(sent, unprocessed);
                 } finally {
                     if (answered != null) {
                         answered.request().abort();
                     }
-                    stale.forEach(Request::abort);
+                    Duration wait = timeout.compareTo(REFUSAL_WAIT) < 0 ? timeout : REFUSAL_WAIT;
+                    stale.forEach(orphaned -> orphaned.abort(wait));
                 }
             }
             if (!response.getStatus().isSuccess()) {
@@ -581,6 +677,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                         "MCP HTTP failure: " + response.getStatus(),
                         response.getStatus().getCode(),
                         response.getStatus().getThrowable());
+            }
+            if (call != null) {
+                call.accept();
             }
             String opened = response.getHeaders().getFirstValue(McpProtocol.SESSION_HEADER, true);
             if (opened != null && owned == null) {
@@ -616,6 +715,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
             }
             requests.remove(request);
             calls.remove(request);
+            if (unprocessed != null) {
+                unprocessed.ended.complete(null);
+            }
         }
     }
 
@@ -670,15 +772,14 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      *
      * @param expired The expired session id.
      * @param finding The request that found the expiry.
-     * @return The requests of those calls, to abort once the SDK client has heard of the expiry.
+     * @return Those calls, to abort once the SDK client has heard of the expiry.
      */
-    private List<Request> orphan(String expired, Request finding) {
-        List<Request> stale = new ArrayList<>();
+    private List<Call> orphan(String expired, Request finding) {
+        List<Call> stale = new ArrayList<>();
         calls.forEach(
                 (request, call) -> {
-                    if (request != finding && expired.equals(call.session())) {
-                        call.release().run();
-                        stale.add(request);
+                    if (request != finding && expired.equals(call.session) && call.orphan()) {
+                        stale.add(call);
                     }
                 });
         return stale;

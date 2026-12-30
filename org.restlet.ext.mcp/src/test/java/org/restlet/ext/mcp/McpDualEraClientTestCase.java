@@ -612,6 +612,190 @@ class McpDualEraClientTestCase {
                 });
     }
 
+    /**
+     * Concurrent calls the server all refuses for their expired session are all sent once more, on
+     * the one session opened next, even those refused after the first one's expiry failed them
+     * (#1966), be it with a {@code 404} or a failure the predicate matches.
+     */
+    @Test
+    void resendsEachConcurrentRequestRefusedForItsExpiredSession() throws Exception {
+        for (int status : new int[] {404, 400}) {
+            int calls = 4;
+            var arrived = new CountDownLatch(calls);
+            var first = new AtomicBoolean(true);
+            var replaced = new CountDownLatch(1);
+            Legacy legacy =
+                    refusing(
+                            text -> {
+                                arrived.countDown();
+                                await(arrived);
+                                // The others are refused once the first one's expiry is handled
+                                if (!first.compareAndSet(true, false)) {
+                                    await(replaced);
+                                }
+                            },
+                            status,
+                            replaced);
+            McpClientAdapter client = expiring(legacy.target);
+            String session = client.getLegacySessionId();
+            legacy.host.expire(session);
+            legacy.host.methods.clear();
+
+            List<CompletableFuture<String>> answers = new ArrayList<>();
+            for (int i = 0; i < calls; i++) {
+                answers.add(echo(client, "c" + i));
+            }
+            for (int i = 0; i < calls; i++) {
+                assertEquals(
+                        "echo:c" + i,
+                        answers.get(i).get(WAIT.toMillis(), TimeUnit.MILLISECONDS),
+                        "refused with a " + status);
+            }
+            assertEquals(1, legacy.host.methods.stream().filter("initialize"::equals).count());
+            assertEquals(calls, legacy.host.methods.stream().filter("tools/call"::equals).count());
+            assertFalse(session.equals(client.getLegacySessionId()));
+        }
+    }
+
+    /**
+     * A call the server doesn't refuse, as it may have processed it, fails once another one finds
+     * the session expired, and is never sent again: neither one whose stream is open, nor one left
+     * without an answer, which is not waited for until the request timeout.
+     */
+    @Test
+    void neverResendsAConcurrentRequestTheServerDidNotRefuse() throws Exception {
+        var silent = new CountDownLatch(1);
+        var end = new CountDownLatch(1);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                refusing(
+                        text -> {
+                            seen.add(text);
+                            if (text.contains("silent")) {
+                                silent.countDown();
+                                await(end);
+                            }
+                        },
+                        404,
+                        new CountDownLatch(1));
+        McpClientAdapter client = expiring(legacy.target);
+        try {
+            var held = call(client, "hold", "held");
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (!legacy.host.replies.containsKey("hold") && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(legacy.host.replies.containsKey("hold"), "call reached the server");
+            // Forgets the session without ending the held call's stream, which stays open
+            McpStreamableServerSession forgotten =
+                    legacy.host.sessions.remove(client.getLegacySessionId());
+            closing.add(() -> forgotten.closeGracefully().onErrorComplete().block(WAIT));
+            legacy.host.methods.clear();
+            var unanswered = echo(client, "silent");
+            await(silent);
+
+            assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            for (var call : List.of(held, unanswered)) {
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> call.get(WAIT.toMillis() / 2, TimeUnit.MILLISECONDS));
+            }
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            // Only the call refused was sent again, and the next one, on the new session
+            assertEquals(
+                    List.of("initialize", "tools/call", "tools/call"),
+                    legacy.host.methods.stream().toList());
+            assertEquals(1, seen.stream().filter(text -> text.contains("silent")).count());
+        } finally {
+            end.countDown();
+        }
+    }
+
+    /** A client replacing the sessions a server refuses with a 404 or {@link #UNKNOWN_SESSION}. */
+    private McpClientAdapter expiring(String target) {
+        return auto(
+                target,
+                adapter -> {
+                    adapter.setLegacySessions(true);
+                    adapter.setMaxConcurrentCalls(8);
+                    adapter.setLegacySessionExpiry(
+                            rejection -> Integer.valueOf(UNKNOWN_SESSION).equals(rejection.code()));
+                });
+    }
+
+    /** Calls the {@code echo} tool on a thread of its own. */
+    private static CompletableFuture<String> echo(McpClientAdapter client, String text) {
+        return call(client, "echo", text);
+    }
+
+    /** Calls a tool on a thread of its own. */
+    private static CompletableFuture<String> call(
+            McpClientAdapter client, String tool, String text) {
+        var answer = new CompletableFuture<String>();
+        Thread.ofVirtual()
+                .start(
+                        () -> {
+                            try {
+                                answer.complete(text(client.callTool(tool, Map.of("text", text))));
+                            } catch (RuntimeException e) {
+                                answer.completeExceptionally(e);
+                            }
+                        });
+        return answer;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * A sessionful server refusing a request with an unknown session, once held.
+     *
+     * @param hold Holds such a request, given its text.
+     * @param status The status, a {@code 404}, or a {@code 400} naming the session.
+     * @param initialized Counted down by an {@code initialize} once a request was refused.
+     */
+    private Legacy refusing(
+            java.util.function.Consumer<String> hold, int status, CountDownLatch initialized)
+            throws Exception {
+        var refused = new AtomicBoolean();
+        return legacy(
+                restlet -> {
+                    var host = (McpLegacySessionHost) restlet;
+                    Filter refusing =
+                            new Filter() {
+                                @Override
+                                protected int beforeHandle(Request request, Response response) {
+                                    String text = text(request);
+                                    String id =
+                                            request.getHeaders()
+                                                    .getFirstValue(
+                                                            McpProtocol.SESSION_HEADER, true);
+                                    if (id != null && !host.sessions.containsKey(id)) {
+                                        hold.accept(text);
+                                        refused.set(true);
+                                        if (status == 404) {
+                                            response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+                                            return STOP;
+                                        }
+                                        return reject(
+                                                response, UNKNOWN_SESSION, "Session not found");
+                                    }
+                                    if (refused.get() && text.contains("\"initialize\"")) {
+                                        initialized.countDown();
+                                    }
+                                    return CONTINUE;
+                                }
+                            };
+                    refusing.setNext(host);
+                    return refusing;
+                });
+    }
+
     /** Answers a {@code 400} with a JSON-RPC error. */
     private static int reject(Response response, int code, String message) {
         response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);

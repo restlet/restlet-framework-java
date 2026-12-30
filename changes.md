@@ -35,9 +35,9 @@ Changes log
           kept through `setLegacySessions` or resumed through `setLegacyResumedHandshake`, expired:
           the server never processed it, and the client sends it on the session its new
           `initialize` opens, so that the caller sees no failure. A call is sent once more at most,
-          and only when its own request got the expiry answer: the other calls in flight on the
-          expired session still fail. `setLegacyRetryOnExpiry(false)` makes that request fail, as it
-          did before (#1945).
+          and only when its own request got the expiry answer, as each of several concurrent calls
+          may (#1966): the other calls in flight on the expired session still fail.
+          `setLegacyRetryOnExpiry(false)` makes that request fail, as it did before (#1945).
     - Bugs fixed
         - The comparison of secrets by `SecretVerifier.compare()`, used by `LocalVerifier`,
           `MapVerifier`, `MemoryRealm`, `DigestVerifier` and the Amazon S3 verifier, stopped at the

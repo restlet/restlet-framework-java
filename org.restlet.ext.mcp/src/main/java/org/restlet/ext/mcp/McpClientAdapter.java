@@ -558,11 +558,12 @@ public final class McpClientAdapter implements AutoCloseable {
      * resumed one, expired, on by default. The server never processed it: it answered the session
      * was unknown. The client initializes again without the session, then sends that request on the
      * new one, whatever the method or tool, so that the caller sees no failure. A call is sent once
-     * more at most, and only when its own request got the expiry answer: the other calls in flight
-     * on the expired session, which the server may have processed, fail, and so does a call whose
-     * second attempt finds the new session expired too. Off, the request fails and the next one
-     * uses the new session. An owned session ({@link #setLegacySessionId(String)} alone) is never
-     * replaced, so its expiry always fails the request.
+     * more at most, and only when its own request got the expiry answer, as each of several
+     * concurrent calls may: the other calls in flight on the expired session, which the server may
+     * have processed, fail, those it hasn't answered within 2 seconds of the expiry included, and
+     * so does a call whose second attempt finds the new session expired too. Off, the request fails
+     * and the next one uses the new session. An owned session ({@link #setLegacySessionId(String)}
+     * alone) is never replaced, so its expiry always fails the request.
      *
      * <p><b>Legacy only</b>, over HTTP only, with the same limits as {@link
      * #setLegacySessions(boolean)}: MCP 2026-07-28 removed sessions, and this property goes away

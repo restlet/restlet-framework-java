@@ -413,7 +413,9 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
      * processed: once the SDK client has started a new handshake, which the second attempt joins,
      * so that cancelling the call never aborts that handshake. At most once, and only when the
      * call's own request got the expiry answer: the other calls on the expired session, which the
-     * server may have processed, fail.
+     * server may have processed, fail. The SDK client fails a call as soon as another one finds the
+     * session expired: if the server hasn't answered its request yet, its answer is waited for, a
+     * short time, to tell.
      */
     private <T> Mono<T> retried(Supplier<Mono<T>> call) {
         if (!retry) {
@@ -429,11 +431,28 @@ public final class McpLegacyClient implements McpLegacyEdge.Client {
                                                     RestletMcpClientTransport.UNPROCESSED,
                                                     unprocessed))
                             .onErrorResume(
-                                    failure -> unprocessed.found(),
+                                    failure -> unprocessed.found() || unprocessed.awaited(),
                                     failure ->
-                                            Mono.fromFuture(unprocessed.ready(), true)
-                                                    .then(Mono.defer(call)));
+                                            (unprocessed.found()
+                                                            ? Mono.<Void>empty()
+                                                            : Mono.fromFuture(
+                                                                    unprocessed.ended(), true))
+                                                    .then(
+                                                            Mono.defer(
+                                                                    () ->
+                                                                            unprocessed.found()
+                                                                                    ? resent(
+                                                                                            unprocessed,
+                                                                                            call)
+                                                                                    : Mono.error(
+                                                                                            failure))));
                 });
+    }
+
+    /** Sends a call again once the SDK client has started its new handshake. */
+    private static <T> Mono<T> resent(
+            RestletMcpClientTransport.Unprocessed unprocessed, Supplier<Mono<T>> call) {
+        return Mono.fromFuture(unprocessed.ready(), true).then(Mono.defer(call));
     }
 
     /** A legacy result on the modern types, complete since legacy results have no type. */
