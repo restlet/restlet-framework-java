@@ -34,6 +34,22 @@ class ContentTypeReaderTestCase {
     }
 
     @Test
+    void readValue_knownMediaTypeInAnotherCase_isRecognized() throws IOException {
+        ContentType result = new ContentTypeReader("Application/JSON").readValue();
+        assertEquals(MediaType.APPLICATION_JSON, result.getMediaType());
+
+        result = new ContentTypeReader("Text/HTML; Charset=Utf-8").readValue();
+        assertEquals(MediaType.TEXT_HTML, result.getMediaType());
+        assertEquals(CharacterSet.UTF_8, result.getCharacterSet());
+    }
+
+    @Test
+    void readValue_unknownMediaType_keepsItsCase() throws IOException {
+        ContentType result = new ContentTypeReader("application/vnd.Test+json").readValue();
+        assertEquals("application/vnd.Test+json", result.getMediaType().getName());
+    }
+
+    @Test
     void readValue_withOtherParameter_keepsItOnMediaType() throws IOException {
         ContentType result =
                 new ContentTypeReader("multipart/form-data; boundary=abc123").readValue();

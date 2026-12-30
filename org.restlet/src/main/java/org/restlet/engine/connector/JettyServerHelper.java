@@ -229,7 +229,7 @@ public abstract class JettyServerHelper extends org.restlet.engine.adapter.HttpS
     protected HttpConfiguration createHttpConfiguration() {
         final HttpConfiguration configuration = new HttpConfiguration();
         configuration.setHeaderCacheSize(getHttpHeaderCacheSize());
-        // Give the headers as received, instead of a cached form with another case
+        // Give the header values as received, instead of a cached form with another case
         configuration.setHeaderCacheCaseSensitive(true);
         configuration.setRequestHeaderSize(getHttpRequestHeaderSize());
         configuration.setResponseHeaderSize(getHttpResponseHeaderSize());

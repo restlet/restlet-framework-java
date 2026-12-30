@@ -55,7 +55,9 @@ class JettyServerHeaderCaseTestCase {
 
     @AfterEach
     void stopServer() throws Exception {
-        this.server.stop();
+        if (this.server != null) {
+            this.server.stop();
+        }
         Engine.clearThreadLocalVariables();
         Engine.register(true);
     }

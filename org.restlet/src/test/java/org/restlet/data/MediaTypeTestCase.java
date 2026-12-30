@@ -314,6 +314,7 @@ class MediaTypeTestCase {
     @Test
     void testValueOf() {
         assertSame(APPLICATION_XML, valueOf("application/xml"));
+        assertSame(APPLICATION_XML, valueOf("Application/XML"));
         assertSame(ALL, valueOf("*/*"));
         final MediaType newType = valueOf("application/x-restlet-test");
         assertEquals("application", newType.getMainType());
