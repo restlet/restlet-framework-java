@@ -764,6 +764,69 @@ class McpDualEraClientTestCase {
         assertEquals(1, seen.stream().filter(text -> text.contains("next")).count());
     }
 
+    /**
+     * A call the SDK client fails with the expired session before handing its request to the
+     * transport is sent on the new session, once: the request handed over later is not sent.
+     */
+    @Test
+    void resendsOnceACallFailedBeforeItReachesTheTransport() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        Legacy legacy =
+                legacy(
+                        restlet -> {
+                            Filter recording =
+                                    new Filter() {
+                                        @Override
+                                        protected int beforeHandle(
+                                                Request request, Response response) {
+                                            seen.add(text(request));
+                                            return CONTINUE;
+                                        }
+                                    };
+                            recording.setNext(restlet);
+                            return recording;
+                        });
+        McpClientAdapter client = expiring(legacy.target);
+        legacy.host.expire(client.getLegacySessionId());
+        var armed = new AtomicBoolean(true);
+        var held = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        // Holds the first call where the SDK client awaits its answer, but has yet to send it
+        Hooks.onLastOperator(
+                "hold",
+                publisher -> {
+                    if (armed.get()
+                            && StackWalker.getInstance()
+                                    .walk(
+                                            frames ->
+                                                    frames.anyMatch(
+                                                            frame ->
+                                                                    frame.getClassName()
+                                                                                    .endsWith(
+                                                                                            ".McpClientSession")
+                                                                            && frame.getMethodName()
+                                                                                    .startsWith(
+                                                                                            "lambda$sendRequest")))
+                            && armed.compareAndSet(true, false)) {
+                        held.countDown();
+                        await(resume);
+                    }
+                    return publisher;
+                });
+        try {
+            var late = echo(client, "late");
+            assertTrue(held.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), "call held");
+            assertEquals("echo:a", echo(client, "a").get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            resume.countDown();
+            assertEquals("echo:late", late.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals("echo:b", text(client.callTool("echo", Map.of("text", "b"))));
+            assertEquals(1, seen.stream().filter(text -> text.contains("late")).count());
+        } finally {
+            resume.countDown();
+            Hooks.resetOnLastOperator("hold");
+        }
+    }
+
     private static McpSchema.JSONRPCRequest echoRequest(String text) {
         return new McpSchema.JSONRPCRequest(
                 McpSchema.JSONRPC_VERSION,

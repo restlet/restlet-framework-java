@@ -109,9 +109,30 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      */
     static final class Unprocessed {
         private volatile boolean found;
+
+        /** Whether the request is unanswered while another one found the session expired. */
         private volatile boolean awaited;
+
         private final CompletableFuture<Void> ready = new CompletableFuture<>();
         private final CompletableFuture<Void> ended = new CompletableFuture<>();
+
+        /** Whether the request may be sent: undecided at first, then decided once. */
+        private final AtomicReference<Boolean> sendable = new AtomicReference<>();
+
+        /** Takes the request in charge, unless its call was abandoned: it must not be sent then. */
+        private boolean register() {
+            return sendable.compareAndSet(null, true);
+        }
+
+        /**
+         * Gives up on a request the transport has not taken in charge: it never sends it then, so
+         * the call may be sent again. Otherwise {@link #ended()} completes.
+         *
+         * @return True if so.
+         */
+        boolean abandon() {
+            return sendable.compareAndSet(null, false);
+        }
 
         /**
          * Whether the request found its session expired.
@@ -130,17 +151,6 @@ public final class RestletMcpClientTransport implements McpClientTransport {
          */
         CompletableFuture<Void> ready() {
             return ready;
-        }
-
-        /**
-         * Whether another exchange found the session expired before the server answered the
-         * request: the call fails before {@link #found()} is known, which it is once {@link
-         * #ended()} completes.
-         *
-         * @return True if so.
-         */
-        boolean awaited() {
-            return awaited;
         }
 
         /**
@@ -476,7 +486,16 @@ public final class RestletMcpClientTransport implements McpClientTransport {
         // it. Its slot is freed before its response is handed over, which may start the next call.
         return Mono.deferContextual(
                 context -> {
-                    Call call = register(message, context);
+                    // A handshake is the SDK client's own, even with the context of a call
+                    Unprocessed unprocessed =
+                            message instanceof McpSchema.JSONRPCRequest rpc
+                                            && !McpSchema.METHOD_INITIALIZE.equals(rpc.method())
+                                    ? context.getOrDefault(UNPROCESSED, null)
+                                    : null;
+                    if (unprocessed != null && !unprocessed.register()) {
+                        return Mono.error(new IOException("MCP call sent again already"));
+                    }
+                    Call call = register(message, unprocessed);
                     Mono<Void> exchange =
                             admission.submit(
                                     release ->
@@ -491,7 +510,9 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                                     },
                                     timeout);
                     // However it ends: refused for want of a slot or cancelled before it starts too
-                    return call == null ? exchange : exchange.doFinally(signal -> ended(call));
+                    return call == null && unprocessed == null
+                            ? exchange
+                            : exchange.doFinally(signal -> ended(call, unprocessed));
                 });
     }
 
@@ -625,10 +646,10 @@ public final class RestletMcpClientTransport implements McpClientTransport {
      * SDK client already awaits its answer, and fails it as soon as that session is found expired.
      *
      * @param message The message.
-     * @param context The context of its call.
+     * @param unprocessed What its call learns if it finds the session expired, or null.
      * @return The call, or null if the message is none, or has no such session.
      */
-    private synchronized Call register(McpSchema.JSONRPCMessage message, ContextView context) {
+    private synchronized Call register(McpSchema.JSONRPCMessage message, Unprocessed unprocessed) {
         // A call sent before that handshake is answered is one the SDK client made on the expired
         // session: it must run on no other, and is failed as those registered in time.
         String expired = replacing;
@@ -638,7 +659,7 @@ public final class RestletMcpClientTransport implements McpClientTransport {
                 || McpSchema.METHOD_INITIALIZE.equals(rpc.method())) {
             return null;
         }
-        Call call = new Call(current, context.getOrDefault(UNPROCESSED, null));
+        Call call = new Call(current, unprocessed);
         if (expired != null) {
             call.orphan();
         } else {
@@ -648,11 +669,23 @@ public final class RestletMcpClientTransport implements McpClientTransport {
     }
 
     /** A call ended, sent or not. */
-    private void ended(Call call) {
-        calls.remove(call);
-        if (call.unprocessed != null) {
-            call.unprocessed.ended.complete(null);
+    private void ended(Call call, Unprocessed unprocessed) {
+        if (call != null) {
+            calls.remove(call);
         }
+        if (unprocessed != null) {
+            unprocessed.ended.complete(null);
+        }
+    }
+
+    /**
+     * Completes once the SDK client has heard of the last expiry, and started its new handshake: at
+     * once if none. Each expiry has its own.
+     *
+     * @return The signal.
+     */
+    synchronized CompletableFuture<Void> heard() {
+        return heard;
     }
 
     private void exchange(
