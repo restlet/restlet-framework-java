@@ -8,7 +8,7 @@ use aws.protocols#restJson1
 @restJson1
 service Notes {
     version: "1"
-    operations: [PutNote, GetNote, Upload, RequiredUpload, Wait]
+    operations: [PutNote, GetNote, Upload, Wait]
     errors: [NoteNotFound]
 }
 
@@ -45,26 +45,14 @@ operation GetNote {
 @http(method: "POST", uri: "/upload")
 operation Upload {
     input := {
-        // Defaulted: smithy-java 1.9.1's server validation rejects a required streaming member.
-        // TODO(smithy-java#1440): once smithy-lang/smithy-java#1443 is released, make it required.
+        @required
         @httpPayload
-        body: Payload = ""
+        body: Payload
     }
     output := {
         @httpHeader("x-received")
         received: Long
     }
-}
-
-/// Like Upload, with a required payload, which smithy-java 1.9.1's server always rejects.
-@http(method: "POST", uri: "/required-upload")
-operation RequiredUpload {
-    input := {
-        @required
-        @httpPayload
-        body: Payload
-    }
-    output := {}
 }
 
 /// Blocks until released, interrupted or timed out.

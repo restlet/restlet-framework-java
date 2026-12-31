@@ -41,14 +41,12 @@ import org.restlet.ext.smithy.generated.notes.model.GetNoteOutput;
 import org.restlet.ext.smithy.generated.notes.model.NoteNotFound;
 import org.restlet.ext.smithy.generated.notes.model.PutNoteInput;
 import org.restlet.ext.smithy.generated.notes.model.PutNoteOutput;
-import org.restlet.ext.smithy.generated.notes.model.RequiredUploadOutput;
 import org.restlet.ext.smithy.generated.notes.model.UploadInput;
 import org.restlet.ext.smithy.generated.notes.model.UploadOutput;
 import org.restlet.ext.smithy.generated.notes.model.WaitOutput;
 import org.restlet.ext.smithy.generated.notes.service.GetNoteOperation;
 import org.restlet.ext.smithy.generated.notes.service.Notes;
 import org.restlet.ext.smithy.generated.notes.service.PutNoteOperation;
-import org.restlet.ext.smithy.generated.notes.service.RequiredUploadOperation;
 import org.restlet.ext.smithy.generated.notes.service.UploadOperation;
 import org.restlet.ext.smithy.generated.notes.service.WaitOperation;
 import org.restlet.ext.smithy.generated.notes.service.WaitOperationAsync;
@@ -106,9 +104,6 @@ class SmithyServerAdapterTestCase {
                                             notes.put(input.getId(), input.getText());
                                             return PutNoteOutput.builder().build();
                                         })
-                        .addRequiredUploadOperation(
-                                (RequiredUploadOperation)
-                                        (input, context) -> RequiredUploadOutput.builder().build())
                         .addUploadOperation(
                                 (UploadOperation)
                                         (input, context) -> {
@@ -323,22 +318,6 @@ class SmithyServerAdapterTestCase {
             body.setSize(payload.length);
         }
         assertEquals(413, call(Method.POST, "/upload", body).getStatus().getCode());
-    }
-
-    /**
-     * Pins a smithy-java 1.9.1 bug (smithy-java#1440): its server validation rejects a required
-     * streaming payload. TODO(smithy-java#1440): expect a success once smithy-lang/smithy-java#1443
-     * is released.
-     */
-    @Test
-    void requiredStreamingPayloadsAreRejectedUpstream() throws Exception {
-        start(false);
-        Response response =
-                call(
-                        Method.POST,
-                        "/required-upload",
-                        new StringRepresentation("data", MediaType.APPLICATION_OCTET_STREAM));
-        assertEquals(400, response.getStatus().getCode());
     }
 
     @Test

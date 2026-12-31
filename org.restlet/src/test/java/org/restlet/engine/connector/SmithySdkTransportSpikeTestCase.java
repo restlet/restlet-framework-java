@@ -493,11 +493,11 @@ class SmithySdkTransportSpikeTestCase {
 
     /**
      * Without an explicit transport, the SDK picks the first discovered factory whose message
-     * exchange matches the protocol, after sorting the factories by ascending priority. The JDK
-     * transport is always present, so the Restlet factory must use a negative priority.
+     * exchange matches the protocol, after sorting the factories by descending priority. The JDK
+     * transport (0) is always present, so the Restlet factory must use a positive priority.
      */
     @Test
-    void discoveredFactoriesAreSortedByAscendingPriority() {
+    void discoveredFactoriesAreSortedByDescendingPriority() {
         var names =
                 ClientTransportFactory.load(getClass().getClassLoader()).stream()
                         .map(ClientTransportFactory::name)
@@ -648,9 +648,8 @@ class SmithySdkTransportSpikeTestCase {
 
         @Override
         public byte priority() {
-            // The SDK picks the lowest priority first, contrary to its Javadoc: -1 beats the
-            // JDK transport (0) that every HTTP protocol module brings along.
-            return -1;
+            // The highest priority is picked first: before the java.net.http transport (0).
+            return 1;
         }
 
         @Override
