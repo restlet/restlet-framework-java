@@ -108,9 +108,14 @@ public class ChallengeAuthenticator extends Authenticator {
      * If the credentials are invalid and if the "rechallenge" property is true then {@link
      * #challenge(Response, boolean)} is invoked. Otherwise, {@link #forbid(Response)} is invoked.
      * <br>
+     * The same applies if the identifier is unknown, if the credentials are unsupported or if the
+     * verifier returns an unexpected result.<br>
      * <br>
      * If the credentials are stale, then {@link #challenge(Response, boolean)} is invoked with the
      * "stale" parameter to true.<br>
+     * <br>
+     * If the authentication is optional, none of these methods is invoked. Otherwise, they replace
+     * the status that the verifier may have set on the response.<br>
      * <br>
      * At the end of the process, the {@link ClientInfo#setAuthenticated(boolean)} method is
      * invoked.
@@ -188,6 +193,19 @@ public class ChallengeAuthenticator extends Authenticator {
                     }
                     break;
                 default:
+                    // Unsupported credentials provided, or unexpected result of the verifier
+                    if (loggable) {
+                        getLogger()
+                                .fine("Authentication failed. Unsupported credentials provided.");
+                    }
+
+                    if (!isOptional()) {
+                        if (isRechallenging()) {
+                            challenge(response, false);
+                        } else {
+                            forbid(response);
+                        }
+                    }
             }
         } else {
             getLogger().warning("Authentication failed. No verifier provided.");
