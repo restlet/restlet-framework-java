@@ -40,6 +40,7 @@ import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.NotSslRecordException;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
@@ -74,6 +75,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import org.restlet.Client;
 import org.restlet.Request;
@@ -1665,6 +1667,16 @@ public abstract class NettyClientHelper extends ClientHelper {
             }
             SslHandler sslHandler = new SslHandler(engine);
             sslHandler.setHandshakeTimeoutMillis(getConnectTimeout());
+            // The SSL handler closes the channel before the handler below hears of the failure: the
+            // cause must be reported first, or the close would hide it.
+            sslHandler
+                    .handshakeFuture()
+                    .addListener(
+                            f -> {
+                                if (!f.isSuccess()) {
+                                    ready.tryFailure(handshakeCause(f.cause()));
+                                }
+                            });
             p.addLast("ssl", sslHandler);
             p.addLast(
                     "alpn",
@@ -1710,6 +1722,19 @@ public abstract class NettyClientHelper extends ClientHelper {
             addHttp1Handlers(p);
             ready.trySuccess(ApplicationProtocolNames.HTTP_1_1);
         }
+    }
+
+    /**
+     * Returns the failure of a TLS handshake to report. The message of a {@link
+     * NotSslRecordException} is all the bytes received, in hex: it is replaced.
+     *
+     * @param cause The failure of the handshake.
+     * @return The failure to report.
+     */
+    private static Throwable handshakeCause(Throwable cause) {
+        return (cause instanceof NotSslRecordException)
+                ? new SSLException("Not a TLS record: is the server using plain HTTP on this port?")
+                : cause;
     }
 
     private void addHttp1Handlers(ChannelPipeline p) {
