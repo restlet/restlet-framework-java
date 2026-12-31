@@ -198,7 +198,9 @@ Changes log
         - `ChallengeAuthenticator` ignored the `Verifier.RESULT_UNSUPPORTED` result: the client got
           an empty response with a 200 (OK) status, though the protected resource was not called. It
           now refuses the credentials as invalid ones, with a new challenge or a 403 (Forbidden)
-          status, and does the same with any unexpected result (#1974).
+          status, and does the same with any unexpected result. A status that the verifier set
+          itself before returning such a result was kept; it is now replaced, as for the other
+          results (#1974).
     - Enhancements
         - `McpClientAdapter.listResources()`, `listResourceTemplates()` and `listPrompts()` list
           in both eras, on the modern types, like `listTools()`: a caller no longer needs the

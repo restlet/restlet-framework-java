@@ -413,6 +413,24 @@ class ChallengeAuthenticatorTestCase {
         }
     }
 
+    /** The status set by the verifier is replaced, as for the other results. */
+    @Test
+    void authenticate_unsupportedResult_replacesTheStatusSetByTheVerifier() {
+        ChallengeAuthenticator authenticator =
+                new ChallengeAuthenticator(
+                        null,
+                        false,
+                        ChallengeScheme.HTTP_BASIC,
+                        "realm",
+                        (request, response) -> {
+                            response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+                            return Verifier.RESULT_UNSUPPORTED;
+                        });
+        Response response = new Response(new Request());
+        assertFalse(authenticator.authenticate(response.getRequest(), response));
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+    }
+
     private static Response authenticate(int result, boolean optional, boolean rechallenging) {
         ChallengeAuthenticator authenticator =
                 new ChallengeAuthenticator(
