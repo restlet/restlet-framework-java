@@ -159,7 +159,8 @@ Changes log
         - The Netty HTTPS client reported a failed TLS handshake, for example with a server whose
           certificate is not trusted, as `Connection closed by peer`, without its cause. The
           throwable of the response's status now has the `SSLException` of the handshake among its
-          causes (#1973).
+          causes, and `McpWebhookSender` reports such a failure as `tls_error` instead of
+          `connection_refused` (#1973).
         - An MCP server answers a 2025-11-25-style `initialize` that offers a protocol version it
           does not serve, such as `2025-06-18`, with `protocolVersion: 2025-11-25`, as the version
           negotiation of the specification requires, where it refused it with `-32600` (HTTP

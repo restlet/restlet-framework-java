@@ -98,7 +98,7 @@ class SslHandshakeFailureTestCase {
             context.getParameters().add("truststorePassword", PASSWORD);
             context.getParameters().add("trustStoreType", "PKCS12");
         }
-        context.getParameters().add("transportMode", transportMode);
+        context.getParameters().add("httpClientTransportMode", transportMode);
         context.getParameters().add("connectTimeout", "10000");
         client = new Client(context, Protocol.HTTPS);
         client.start();
@@ -132,7 +132,10 @@ class SslHandshakeFailureTestCase {
         startServer();
         Throwable failure = failure("127.0.0.1", server.getActualPort(), true, "HTTP1_1");
         assertNotNull(causeOf(failure, SSLException.class), failure.toString());
-        assertNotNull(causeOf(failure, CertificateException.class), failure.toString());
+        CertificateException cause = causeOf(failure, CertificateException.class);
+        assertNotNull(cause, failure.toString());
+        // Not an untrusted certificate, which has another message.
+        assertTrue(cause.getMessage().contains("subject alternative names"), cause.getMessage());
     }
 
     @Test
