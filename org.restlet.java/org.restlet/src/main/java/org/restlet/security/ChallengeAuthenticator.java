@@ -135,12 +135,27 @@ public class ChallengeAuthenticator extends Authenticator {
             case Verifier.RESULT_UNKNOWN:
 				unknownIdentifier(response, loggable);
 				break;
-                default:
-                       throw new IllegalStateException("Unexpected value: " + getVerifier().verify(request, response));
-}
+            default:
+                // Unsupported credentials provided, or unexpected result of the verifier
+				unsupportedCredentialsProvided(response, loggable);
+            }
         }
 
         return result;
+	}
+
+	private void unsupportedCredentialsProvided(Response response, boolean loggable) {
+		if (loggable) {
+			getLogger().fine("Authentication failed. Unsupported credentials provided.");
+		}
+
+		if (!isOptional()) {
+			if (isRechallenging()) {
+				challenge(response, false);
+			} else {
+				forbid(response);
+			}
+		}
 	}
 
 	private void unknownIdentifier(Response response, boolean loggable) {
