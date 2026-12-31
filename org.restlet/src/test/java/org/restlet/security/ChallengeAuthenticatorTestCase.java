@@ -394,4 +394,36 @@ class ChallengeAuthenticatorTestCase {
         assertFalse(authenticate(authenticator, "josé", "pässwörd", StandardCharsets.ISO_8859_1));
         assertTrue(authenticate(authenticator, "josé", "pässwörd", StandardCharsets.UTF_8));
     }
+
+    /** Issue #1974: the result was ignored, so that the response had a 200 status. */
+    @Test
+    void authenticate_unsupportedOrUnexpectedResult_refusesTheCredentials() {
+        for (int result : new int[] {Verifier.RESULT_UNSUPPORTED, 42}) {
+            Response rechallenged = authenticate(result, false, true);
+            assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, rechallenged.getStatus());
+            assertEquals(1, rechallenged.getChallengeRequests().size());
+
+            Response forbidden = authenticate(result, false, false);
+            assertEquals(Status.CLIENT_ERROR_FORBIDDEN, forbidden.getStatus());
+            assertTrue(forbidden.getChallengeRequests().isEmpty());
+
+            Response optional = authenticate(result, true, true);
+            assertEquals(Status.SUCCESS_OK, optional.getStatus());
+            assertTrue(optional.getChallengeRequests().isEmpty());
+        }
+    }
+
+    private static Response authenticate(int result, boolean optional, boolean rechallenging) {
+        ChallengeAuthenticator authenticator =
+                new ChallengeAuthenticator(
+                        null,
+                        optional,
+                        ChallengeScheme.HTTP_BASIC,
+                        "realm",
+                        new FixedResultVerifier(result));
+        authenticator.setRechallenging(rechallenging);
+        Response response = new Response(new Request());
+        assertFalse(authenticator.authenticate(response.getRequest(), response));
+        return response;
+    }
 }

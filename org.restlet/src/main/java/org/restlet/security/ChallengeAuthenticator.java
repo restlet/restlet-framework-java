@@ -205,6 +205,19 @@ public class ChallengeAuthenticator extends Authenticator {
                     }
                     break;
                 default:
+                    // Unsupported credentials provided, or unexpected result of the verifier
+                    if (loggable) {
+                        getLogger()
+                                .fine("Authentication failed. Unsupported credentials provided.");
+                    }
+
+                    if (!isOptional()) {
+                        if (isRechallenging()) {
+                            challenge(response, false);
+                        } else {
+                            forbid(response);
+                        }
+                    }
             }
         } else {
             getLogger().warning("Authentication failed. No verifier provided.");
