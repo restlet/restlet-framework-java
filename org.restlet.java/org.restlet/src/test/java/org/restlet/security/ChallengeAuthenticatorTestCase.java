@@ -21,7 +21,7 @@ import org.restlet.data.Status;
 /** Unit tests of the results of the verifier in {@link ChallengeAuthenticator}. */
 class ChallengeAuthenticatorTestCase {
 
-    /** Issue #1974: the result was ignored, so that the response had a 200 status. */
+    /** Issue #1974: version 2.6.1 ignored the result, so that the response had a 200 status. */
     @Test
     void authenticate_unsupportedOrUnexpectedResult_refusesTheCredentials() {
         for (int result : new int[] {Verifier.RESULT_UNSUPPORTED, 42}) {
@@ -37,6 +37,24 @@ class ChallengeAuthenticatorTestCase {
             assertEquals(Status.SUCCESS_OK, optional.getStatus());
             assertTrue(optional.getChallengeRequests().isEmpty());
         }
+    }
+
+    /** The status set by the verifier is replaced, as for the other results. */
+    @Test
+    void authenticate_unsupportedResult_replacesTheStatusSetByTheVerifier() {
+        ChallengeAuthenticator authenticator =
+                new ChallengeAuthenticator(
+                        null,
+                        false,
+                        ChallengeScheme.HTTP_BASIC,
+                        "realm",
+                        (request, response) -> {
+                            response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+                            return Verifier.RESULT_UNSUPPORTED;
+                        });
+        Response response = new Response(new Request());
+        assertFalse(authenticator.authenticate(response.getRequest(), response));
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
     }
 
     private static Response authenticate(int result, boolean optional, boolean rechallenging) {
