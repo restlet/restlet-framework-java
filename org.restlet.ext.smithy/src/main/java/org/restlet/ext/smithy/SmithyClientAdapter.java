@@ -27,7 +27,6 @@ import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.Representation;
-import org.restlet.util.Series;
 import software.amazon.smithy.java.client.core.ClientTransport;
 import software.amazon.smithy.java.client.core.MessageExchange;
 import software.amazon.smithy.java.client.core.error.TransportException;
@@ -224,9 +223,7 @@ public final class SmithyClientAdapter implements ClientTransport<HttpRequest, H
                 RequestBody.of(req.body(), type == null ? null : MediaType.valueOf(type)));
         // Written as serialized, and signed, by the SDK: standard headers included, and a Host
         // naming another authority than the target.
-        var raw = new Series<Header>(Header.class);
-        req.headers().forEachEntry(raw::add);
-        request.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
+        req.headers().forEachEntry((name, value) -> request.getHeaders().add(name, value));
         // The request timeout covers the response head, not the wait for a first body byte.
         request.getAttributes().put(HeaderConstants.ATTRIBUTE_STREAMED_RESPONSE, true);
         return request;

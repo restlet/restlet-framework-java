@@ -65,7 +65,6 @@ import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Protocol;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.OutputRepresentation;
 import org.restlet.util.Series;
 
@@ -909,9 +908,17 @@ public final class RestletServerHost implements InternalServer, AutoCloseable {
     private static void toResponse(Metadata metadata, Response response) {
         var raw = new Series<Header>(Header.class);
         toHttp(metadata, raw);
-        raw.removeIf(header -> FRAMING_HEADERS.contains(header.getName()));
-        if (!raw.isEmpty()) {
-            response.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS, raw);
+        for (Header header : raw) {
+            if (FRAMING_HEADERS.contains(header.getName())) {
+                // The entity and the connector decide of the framing of a gRPC response
+                org.restlet.Context.getCurrentLogger()
+                        .log(
+                                java.util.logging.Level.FINE,
+                                "The gRPC metadata \"{0}\" is not mapped onto the HTTP response: it would break the framing.",
+                                header.getName());
+            } else {
+                response.getHeaders().add(header);
+            }
         }
     }
 

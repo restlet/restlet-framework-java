@@ -7,6 +7,13 @@ Changes log
           expected size is given, where it reported an unknown size (-1). The Netty client then
           sends such a request body with a `Content-Length` header instead of
           `Transfer-Encoding: chunked` (#1882).
+        - Removed the `HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS` and
+          `ATTRIBUTE_RAW_RESPONSE_HEADERS` attributes: since #1198, a header set through
+          `Message.getHeaders()` takes precedence over the Restlet API, so the gRPC and Smithy
+          extensions now use it. The Netty connectors manage the connection and length headers
+          (`Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`,
+          `Upgrade`, `TE`, `Trailer`) themselves: a value set through `getHeaders()` is ignored,
+          with a FINE log (#1866).
         - A header set through `Message.getHeaders()` now takes precedence over the one that the
           Restlet API writes for the same name, whatever the name (`Authorization`, `Accept`,
           `Cache-Control`...), where it was ignored with a warning; the replacement is logged at

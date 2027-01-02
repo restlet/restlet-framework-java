@@ -63,11 +63,8 @@ import org.restlet.Client;
 import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
-import org.restlet.data.Header;
 import org.restlet.data.Protocol;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.engine.netty.NettyClientTransport;
-import org.restlet.util.Series;
 
 /**
  * Tests gRPC calls whose target is a host name known only to the client connector, which routes
@@ -238,12 +235,7 @@ class GrpcHostRoutingTestCase {
                     @Override
                     public void handle(Request request, Response response) {
                         references.add(request.getResourceRef().toString());
-                        @SuppressWarnings("unchecked")
-                        Series<Header> raw =
-                                (Series<Header>)
-                                        request.getAttributes()
-                                                .get(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS);
-                        hosts.add(raw == null ? null : raw.getFirstValue("host"));
+                        hosts.add(request.getHeaders().getFirstValue("host", true));
                         super.handle(request, response);
                     }
                 };

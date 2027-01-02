@@ -52,7 +52,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.net.ssl.SSLPeerUnverifiedException;
@@ -122,20 +121,6 @@ class NettyServerCall {
 
     /** The response headers. */
     private final Series<Header> responseHeaders = new Series<>(Header.class);
-
-    /** Raw response headers that would break the message framing. */
-    private static final Set<String> FRAMING_HEADERS =
-            Set.of(
-                    "content-type",
-                    "content-length",
-                    "content-encoding",
-                    "transfer-encoding",
-                    "connection",
-                    "keep-alive",
-                    "proxy-connection",
-                    "upgrade",
-                    "te",
-                    "trailer");
 
     /** A failure writing the response body that left the connection open, if any. */
     private volatile Throwable bodyFailure;
@@ -539,29 +524,6 @@ class NettyServerCall {
     }
 
     /**
-     * Writes the headers of the {@link HeaderConstants#ATTRIBUTE_RAW_RESPONSE_HEADERS} attribute,
-     * each name replacing the values produced from the Restlet API.
-     */
-    private void addRawHeaders(Response response) {
-        if (!(response.getAttributes().get(HeaderConstants.ATTRIBUTE_RAW_RESPONSE_HEADERS)
-                instanceof Series<?> raw)) {
-            return;
-        }
-        Set<String> replaced = new java.util.HashSet<>();
-        for (Object item : raw) {
-            if (item instanceof Header header) {
-                String name = header.getName().toLowerCase(Locale.ROOT);
-                if (!FRAMING_HEADERS.contains(name)) {
-                    if (replaced.add(name)) {
-                        responseHeaders.removeAll(header.getName(), true);
-                    }
-                    responseHeaders.add(header.getName(), header.getValue());
-                }
-            }
-        }
-    }
-
-    /**
      * Hands the HTTP/1.1 connection over to a protocol upgrade instead of writing the response.
      *
      * @param response The "101 Switching Protocols" response.
@@ -677,8 +639,7 @@ class NettyServerCall {
     private void addResponseHeaders(Response response) {
         try {
             HeaderUtils.addGeneralHeaders(response, responseHeaders);
-            HeaderUtils.addResponseHeaders(response, responseHeaders);
-            addRawHeaders(response);
+            HeaderUtils.addResponseHeaders(response, responseHeaders, NettyManagedHeaders.NAMES);
             if (response.getStatus() != null) {
                 setStatus(response.getStatus().getCode(), response.getStatus().getReasonPhrase());
             }

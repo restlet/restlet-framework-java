@@ -520,13 +520,36 @@ public class HeaderUtils {
      */
     public static void addUserExtensionHeaders(
             Series<Header> existingHeaders, Series<Header> additionalHeaders) {
+        addUserExtensionHeaders(existingHeaders, additionalHeaders, Set.of());
+    }
+
+    /**
+     * Adds the headers set through {@link Message#getHeaders()}, except the ones that the caller
+     * manages itself. The framework lets the user set every header, but a connector knows what its
+     * protocol requires: it hands the names that it manages, and a value set by the user for one of
+     * them is ignored, with a FINE log.
+     *
+     * @param existingHeaders The headers to update.
+     * @param additionalHeaders The headers to add.
+     * @param ignoredNames The lower-case names of the headers that the caller manages itself.
+     */
+    public static void addUserExtensionHeaders(
+            Series<Header> existingHeaders,
+            Series<Header> additionalHeaders,
+            Set<String> ignoredNames) {
         if (additionalHeaders != null) {
             Set<String> replaced = new HashSet<>();
 
             for (Header param : additionalHeaders) {
                 String name = param.getName();
 
-                if (STANDARD_HEADERS.contains(name)) {
+                if (ignoredNames.contains(name.toLowerCase(Locale.ROOT))) {
+                    Context.getCurrentLogger()
+                            .log(
+                                    FINE,
+                                    "The header \"{0}\" set with getHeaders() is ignored: the connector manages it itself.",
+                                    name);
+                } else if (STANDARD_HEADERS.contains(name)) {
                     replaceStandardHeader(existingHeaders, param, replaced);
                 } else if (UNSUPPORTED_STANDARD_HEADERS.contains(name)) {
                     Context.getCurrentLogger()
@@ -656,6 +679,20 @@ public class HeaderUtils {
      * @param headers The {@link Series} to copy the headers to.
      */
     public static void addRequestHeaders(Request request, Series<Header> headers) {
+        addRequestHeaders(request, headers, Set.of());
+    }
+
+    /**
+     * Adds the headers based on the {@link Request} to the given {@link Series}, except the headers
+     * set through {@link Message#getHeaders()} that the caller manages itself.
+     *
+     * @param request The {@link Request} to copy the headers from.
+     * @param headers The {@link Series} to copy the headers to.
+     * @param ignoredNames The lower-case names of the user headers that the caller manages itself.
+     * @see #addUserExtensionHeaders(Series, Series, Set)
+     */
+    public static void addRequestHeaders(
+            Request request, Series<Header> headers, Set<String> ignoredNames) {
         ClientInfo clientInfo = request.getClientInfo();
 
         addRequestPreferencesHeaders(clientInfo, headers);
@@ -705,7 +742,7 @@ public class HeaderUtils {
         // -------------------------------------
         // 4) Add user-defined extension headers
         // -------------------------------------
-        addUserExtensionHeaders(headers, request.getHeaders());
+        addUserExtensionHeaders(headers, request.getHeaders(), ignoredNames);
 
         // ---------------------------------------
         // 5) Add authorization headers at the end
@@ -863,6 +900,20 @@ public class HeaderUtils {
      * @param headers The {@link Series} to copy the headers to.
      */
     public static void addResponseHeaders(Response response, Series<Header> headers) {
+        addResponseHeaders(response, headers, Set.of());
+    }
+
+    /**
+     * Adds the headers based on the {@link Response} to the given {@link Series}, except the
+     * headers set through {@link Message#getHeaders()} that the caller manages itself.
+     *
+     * @param response The {@link Response} to copy the headers from.
+     * @param headers The {@link Series} to copy the headers to.
+     * @param ignoredNames The lower-case names of the user headers that the caller manages itself.
+     * @see #addUserExtensionHeaders(Series, Series, Set)
+     */
+    public static void addResponseHeaders(
+            Response response, Series<Header> headers, Set<String> ignoredNames) {
         addResponseServerMetadataHeaders(response, headers);
         addUnsatisfiedRangeHeader(response, headers);
 
@@ -907,7 +958,7 @@ public class HeaderUtils {
         // 4) Add user-defined extension headers
         // -------------------------------------
 
-        addUserExtensionHeaders(headers, response.getHeaders());
+        addUserExtensionHeaders(headers, response.getHeaders(), ignoredNames);
     }
 
     /**

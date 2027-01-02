@@ -243,7 +243,10 @@ public abstract class Message {
      * the Restlet API would write for the same name, whatever the name: the value of the Restlet
      * API is replaced, with a FINE log. It is up to you to keep it consistent with the rest of the
      * message, for example a {@code Content-Type} with the entity. The connector remains in charge
-     * of what its transport requires, such as the length of the body.
+     * of what its transport requires: the Netty connectors manage themselves the connection and
+     * length headers ({@code Content-Length}, {@code Transfer-Encoding}, {@code Connection}, {@code
+     * Keep-Alive}, {@code Proxy-Connection}, {@code Upgrade}, {@code TE} and {@code Trailer}) and
+     * ignore a value set here for one of them, with a FINE log.
      *
      * <p>The names are matched ignoring case when the message is sent, but {@link
      * Series#getFirstValue(String)} is case-sensitive: use {@link Series#getFirstValue(String,

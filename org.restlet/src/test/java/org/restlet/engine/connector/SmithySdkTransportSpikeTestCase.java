@@ -48,10 +48,8 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Protocol;
 import org.restlet.engine.Engine;
-import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
-import org.restlet.util.Series;
 import software.amazon.smithy.java.aws.client.restjson.RestJsonClientProtocol;
 import software.amazon.smithy.java.client.core.ClientTransport;
 import software.amazon.smithy.java.client.core.ClientTransportFactory;
@@ -582,9 +580,7 @@ class SmithySdkTransportSpikeTestCase {
                                     body, type == null ? null : MediaType.valueOf(type)));
                 }
                 // Written as serialized, and signed, by the SDK: standard headers included.
-                var raw = new Series<Header>(Header.class);
-                request.headers().forEachEntry(raw::add);
-                call.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
+                request.headers().forEachEntry((name, value) -> call.getHeaders().add(name, value));
                 Response response = client.handle(call);
                 org.restlet.data.Status status = response.getStatus();
                 if (status.isConnectorError()) {
