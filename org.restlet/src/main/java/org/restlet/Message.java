@@ -245,9 +245,10 @@ public abstract class Message {
      * message, for example a {@code Content-Type} with the entity. The connector remains in charge
      * of what its transport requires, such as the length of the body.
      *
-     * <p>The names are matched ignoring case when the message is sent, but {@link
-     * Series#getFirstValue(String)} is case-sensitive: use {@link Series#getFirstValue(String,
-     * boolean)} to read a header of a received message.
+     * <p>HTTP header names are case-insensitive, and so are the lookups by name in this series:
+     * {@code getHeaders().getFirstValue("Content-Type")} also finds a header received as {@code
+     * content-type}, as HTTP/2 sends it. Use the {@code ignoreCase} argument of the lookups, for
+     * example {@link Series#getFirstValue(String, boolean)}, to ask for an exact match.
      *
      * @return The HTTP headers.
      */

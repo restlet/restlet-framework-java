@@ -10,14 +10,14 @@ package org.restlet.data;
 
 import java.util.Objects;
 import org.restlet.engine.util.SystemUtils;
-import org.restlet.util.NamedValue;
+import org.restlet.util.CaseInsensitiveNamedValue;
 
 /**
  * Represents an HTTP header.
  *
  * @author Jerome Louvel
  */
-public class Header implements NamedValue<String> {
+public class Header implements CaseInsensitiveNamedValue {
 
     /** The name. */
     private volatile String name;
