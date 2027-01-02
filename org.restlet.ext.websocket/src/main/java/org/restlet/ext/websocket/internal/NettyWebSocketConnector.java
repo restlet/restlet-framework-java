@@ -40,6 +40,7 @@ import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.IdentityCipherSuiteFilter;
 import io.netty.handler.ssl.JdkSslContext;
+import io.netty.handler.ssl.NotSslRecordException;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
@@ -60,6 +61,7 @@ import java.util.function.Predicate;
 import java.util.logging.Logger;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
@@ -343,6 +345,19 @@ public final class NettyWebSocketConnector implements AutoCloseable {
             }
             SslHandler sslHandler = new SslHandler(engine);
             sslHandler.setHandshakeTimeoutMillis(connectTimeoutMs);
+            // Netty's message is all the bytes received, in hex: it is replaced, before the
+            // handlers below hear of the failure.
+            sslHandler
+                    .handshakeFuture()
+                    .addListener(
+                            f -> {
+                                if (f.cause() instanceof NotSslRecordException) {
+                                    ready.tryFailure(
+                                            new SSLException(
+                                                    "Not a TLS record: is the server using plain"
+                                                            + " HTTP on this port?"));
+                                }
+                            });
             p.addLast("ssl", sslHandler);
         }
         p.addLast("http-codec", new HttpClientCodec());
