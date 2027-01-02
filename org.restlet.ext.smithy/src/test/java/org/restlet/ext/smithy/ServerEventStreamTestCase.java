@@ -450,10 +450,9 @@ class ServerEventStreamTestCase {
                                 SubscribeInput.builder().topic("news").count(1).end(end).build());
         try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
             assertEquals("0=e0", text(reader.read()));
-            Notes failure = reader.read();
             assertEquals(
                     "fail".equals(end) ? "out of news" : "raised",
-                    ((Notes.FailureMember) failure).failure().getMessage());
+                    assertThrows(Failure.class, reader::read).getMessage());
         }
     }
 
@@ -683,8 +682,7 @@ class ServerEventStreamTestCase {
         try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
             assertEquals("0=e0", text(reader.read()));
             assertEquals("1=e1", text(reader.read()));
-            assertEquals(
-                    "out of news", ((Notes.FailureMember) reader.read()).failure().getMessage());
+            assertEquals("out of news", assertThrows(Failure.class, reader::read).getMessage());
         }
         EventStream<Notes> events = EventStream.newWriter();
         var call =
@@ -811,7 +809,7 @@ class ServerEventStreamTestCase {
         try (EventStreamReader<Ticks> reader = output.getEvents().asReader()) {
             assertEquals("0=t0", text(reader.read()));
             assertEquals("1=t1", text(reader.read()));
-            assertEquals("off air", ((Ticks.FailureMember) reader.read()).failure().getMessage());
+            assertEquals("off air", assertThrows(RelayFailure.class, reader::read).getMessage());
         }
     }
 

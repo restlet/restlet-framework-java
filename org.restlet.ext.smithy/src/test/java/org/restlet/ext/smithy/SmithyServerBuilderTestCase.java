@@ -39,13 +39,11 @@ import org.restlet.ext.smithy.generated.counter.service.AddOperation;
 import org.restlet.ext.smithy.generated.counter.service.Counter;
 import org.restlet.ext.smithy.generated.notes.model.GetNoteOutput;
 import org.restlet.ext.smithy.generated.notes.model.PutNoteOutput;
-import org.restlet.ext.smithy.generated.notes.model.RequiredUploadOutput;
 import org.restlet.ext.smithy.generated.notes.model.UploadOutput;
 import org.restlet.ext.smithy.generated.notes.model.WaitOutput;
 import org.restlet.ext.smithy.generated.notes.service.GetNoteOperation;
 import org.restlet.ext.smithy.generated.notes.service.Notes;
 import org.restlet.ext.smithy.generated.notes.service.PutNoteOperation;
-import org.restlet.ext.smithy.generated.notes.service.RequiredUploadOperation;
 import org.restlet.ext.smithy.generated.notes.service.UploadOperation;
 import org.restlet.ext.smithy.generated.notes.service.WaitOperation;
 import org.restlet.ext.smithy.internal.RestletServerProvider;
@@ -246,9 +244,6 @@ class SmithyServerBuilderTestCase {
                         .addPutNoteOperation(
                                 (PutNoteOperation)
                                         (input, context) -> PutNoteOutput.builder().build())
-                        .addRequiredUploadOperation(
-                                (RequiredUploadOperation)
-                                        (input, context) -> RequiredUploadOutput.builder().build())
                         .addUploadOperation(
                                 (UploadOperation)
                                         (input, context) -> UploadOutput.builder().build())

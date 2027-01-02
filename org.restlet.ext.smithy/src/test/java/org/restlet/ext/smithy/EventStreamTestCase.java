@@ -57,6 +57,7 @@ import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import org.restlet.ext.smithy.generated.streamer.client.StreamerClient;
 import org.restlet.ext.smithy.generated.streamer.model.ChatInput;
+import org.restlet.ext.smithy.generated.streamer.model.Failure;
 import org.restlet.ext.smithy.generated.streamer.model.Note;
 import org.restlet.ext.smithy.generated.streamer.model.Notes;
 import org.restlet.ext.smithy.generated.streamer.model.PublishInput;
@@ -262,18 +263,17 @@ class EventStreamTestCase {
         }
     }
 
-    /** A modeled error event is read as its member of the union. */
+    /** A modeled error event fails the reader with that error. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void modeledErrorEventIsRead(boolean http2) throws Exception {
+    void modeledErrorEventFailsTheReader(boolean http2) throws Exception {
         StreamerClient client = start(http2);
         var output =
                 client.subscribe(
                         SubscribeInput.builder().topic("news").count(1).end("fail").build());
         try (EventStreamReader<Notes> reader = output.getEvents().asReader()) {
             assertEquals("0=e0", text(reader.read()));
-            assertEquals(
-                    "out of news", ((Notes.FailureMember) reader.read()).failure().getMessage());
+            assertEquals("out of news", assertThrows(Failure.class, reader::read).getMessage());
         }
     }
 

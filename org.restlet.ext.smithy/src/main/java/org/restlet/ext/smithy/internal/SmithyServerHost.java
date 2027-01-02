@@ -66,6 +66,9 @@ public final class SmithyServerHost implements AutoCloseable {
     private static final boolean EVENT_FRAMING =
             isPresent("software.amazon.smithy.java.aws.events.AwsEventEncoderFactory");
 
+    /** The index of the validation handler in the SDK's handler chain. */
+    private static final int VALIDATION_HANDLER = 1;
+
     /** The index of the operation handler in the SDK's handler chain. */
     private static final int OPERATION_HANDLER = 2;
 
@@ -349,12 +352,17 @@ public final class SmithyServerHost implements AutoCloseable {
      * handler, first in the chain, serializes a failure in its after step.
      *
      * @param job The call.
-     * @param events The handler taking the place of the protocol and validation handlers, or null.
+     * @param events The handler taking the place of the protocol handler, or null.
      */
     private void run(HttpJob job, Handler events) {
         var done = new ArrayDeque<Handler>();
         List<Handler> chain =
-                events == null ? handlers : List.of(events, handlers.get(OPERATION_HANDLER));
+                events == null
+                        ? handlers
+                        : List.of(
+                                events,
+                                handlers.get(VALIDATION_HANDLER),
+                                handlers.get(OPERATION_HANDLER));
         for (Handler handler : chain) {
             if (job.isFailure() || job.isCompleted()) {
                 break;
