@@ -236,6 +236,7 @@ class McpStdioTestCase {
 
     @Test
     void unansweredCallFreesItsSlotAfterTheTimeoutAndItsLateReplyIsDropped() throws Exception {
+        exchangeOnce();
         Pipe requests = Pipe.open();
         Pipe responses = Pipe.open();
         var transport =
@@ -273,6 +274,32 @@ class McpStdioTestCase {
             assertEquals(3, ((McpSchema.JSONRPCResponse) delivered.getFirst()).id());
         } finally {
             transport.closeGracefully().block(Duration.ofSeconds(5));
+        }
+    }
+
+    /**
+     * Sends a request and gets its reply, with an ample timeout. The classes of the exchange are
+     * then loaded, which can take longer than the short timeout of a test that runs first.
+     */
+    private static void exchangeOnce() throws Exception {
+        Pipe requests = Pipe.open();
+        Pipe responses = Pipe.open();
+        var transport =
+                new StdioMcpClientTransport(
+                        stream(responses, requests), 1024, 1, Duration.ofSeconds(30));
+        CompletableFuture<McpSchema.JSONRPCMessage> reply = new CompletableFuture<>();
+        try {
+            transport.connect(message -> message.doOnNext(reply::complete)).block();
+            transport
+                    .sendMessage(new McpSchema.JSONRPCRequest("2.0", "ping", 1, Map.of()))
+                    .block(Duration.ofSeconds(30));
+            Channels.newOutputStream(responses.sink())
+                    .write(
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"
+                                    .getBytes(StandardCharsets.UTF_8));
+            reply.get(30, TimeUnit.SECONDS);
+        } finally {
+            transport.closeGracefully().block(Duration.ofSeconds(30));
         }
     }
 
